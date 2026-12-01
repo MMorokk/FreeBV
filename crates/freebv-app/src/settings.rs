@@ -160,6 +160,8 @@ pub struct Settings {
     pub photo_opacity: f32,
     pub search_zoom: bool,
     pub show_info_panel: bool,
+    /// ASUS FZ decryption key the user supplied, as text. FreeBV ships none.
+    pub fz_key: Option<String>,
 }
 
 impl Default for Settings {
@@ -189,6 +191,7 @@ impl Default for Settings {
             photo_opacity: 0.6,
             search_zoom: true,
             show_info_panel: true,
+            fz_key: None,
         }
     }
 }

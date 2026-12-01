@@ -443,28 +443,29 @@ fn apply_description(parts: &mut [PartSpec], text: &str) {
     }
 }
 
-/// Builds FZ containers for tests.
+/// Builds an unencrypted FZ container from content and description text.
+/// [`encrypt`] it to get an encrypted file. Used for tests and tooling.
+pub fn pack(content: &str, description: &str) -> Vec<u8> {
+    use std::io::Write;
+    let zlib = |text: &str| {
+        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        // Writing to a Vec cannot fail.
+        let _ = e.write_all(text.as_bytes());
+        e.finish().unwrap_or_default()
+    };
+    let c = zlib(content);
+    let d = zlib(description);
+    let mut out = vec![0u8; 4];
+    out.extend_from_slice(&c);
+    out.extend_from_slice(&(d.len() as u32).to_le_bytes());
+    out.extend_from_slice(&d);
+    out.extend_from_slice(&(8 + d.len() as u32).to_le_bytes());
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod testutil {
-    use std::io::Write;
-
-    pub fn zlib(text: &str) -> Vec<u8> {
-        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        e.write_all(text.as_bytes()).unwrap();
-        e.finish().unwrap()
-    }
-
-    /// An unencrypted container holding `content` and `description`.
-    pub fn container(content: &str, description: &str) -> Vec<u8> {
-        let c = zlib(content);
-        let d = zlib(description);
-        let mut out = vec![0u8; 4];
-        out.extend_from_slice(&c);
-        out.extend_from_slice(&(d.len() as u32).to_le_bytes());
-        out.extend_from_slice(&d);
-        out.extend_from_slice(&(8 + d.len() as u32).to_le_bytes());
-        out
-    }
+    pub use super::pack as container;
 
     /// A made-up key for tests. It is not the real FZ key.
     pub fn dummy_key() -> super::FzKey {

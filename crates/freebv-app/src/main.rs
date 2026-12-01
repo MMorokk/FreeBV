@@ -9,6 +9,7 @@
 mod app;
 mod camera;
 mod export;
+mod fz_key;
 mod icons;
 mod render;
 mod scene;
