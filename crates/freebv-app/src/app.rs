@@ -1796,16 +1796,27 @@ impl FreeBv {
 
         if response.clicked() {
             let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            // With muted ground on, a click on ground never selects the
+            // ground net: a ground pin selects its part instead, and ground
+            // test points and vias do nothing.
+            let muted = |net: Option<NetId>| self.settings.muted_ground && scene.is_ground(net);
             match hit {
-                Some(Item::Pin(pin)) => self.actions.push(Action::SelectPin(pin)),
+                Some(Item::Pin(pin)) => {
+                    let p = scene.board.pin(pin);
+                    if muted(p.net) {
+                        self.actions.push(Action::SelectPart { part: p.part, add });
+                    } else {
+                        self.actions.push(Action::SelectPin(pin));
+                    }
+                }
                 Some(Item::Part(part)) => self.actions.push(Action::SelectPart { part, add }),
                 Some(Item::Nail(n)) => {
-                    if let Some(net) = scene.board.nails[n].net {
+                    if let Some(net) = scene.board.nails[n].net.filter(|&n| !muted(Some(n))) {
                         self.actions.push(Action::SelectNet(net));
                     }
                 }
                 Some(Item::Via(v)) => {
-                    if let Some(net) = scene.board.vias[v].net {
+                    if let Some(net) = scene.board.vias[v].net.filter(|&n| !muted(Some(n))) {
                         self.actions.push(Action::SelectNet(net));
                     }
                 }
@@ -2717,6 +2728,14 @@ impl FreeBv {
                             "Rotate on load so the long edge is horizontal",
                         );
                         ui.checkbox(&mut s.auto_flip, "Show the side with more pins on load");
+                        ui.checkbox(
+                            &mut s.muted_ground,
+                            "Gray ground pins; clicking them doesn't select the ground net",
+                        )
+                        .on_hover_text(
+                            "Clicking a ground pin selects its part instead. \
+                             Search can still select a ground net.",
+                        );
                     });
                 egui::CollapsingHeader::new("Labels and tooltips")
                     .default_open(true)
@@ -3618,7 +3637,7 @@ mod tests {
 
     /// Drives the whole UI headless over every sample board: selection,
     /// butterfly, flips, rotation, search and the settings window. Checks
-    /// that nothing panics and that clicking a pin selects its net.
+    /// that nothing panics and that clicking a (non-ground) pin selects its net.
     #[test]
     fn ui_smoke_test_on_samples() {
         for path in fixtures() {
@@ -3647,8 +3666,9 @@ mod tests {
                 .find(|(i, p)| {
                     p.side.visible_from(side)
                         && p.net.is_some()
-                        && app.part_active(scene, p.part)
+                        && !scene.is_ground(p.net)
                         && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                        && app.part_active(scene, p.part)
                         && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
                 })
                 .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position), p.net));
@@ -3660,6 +3680,7 @@ mod tests {
                 .iter()
                 .find(|v| {
                     v.net.is_some()
+                        && !scene.is_ground(v.net)
                         && v.side.visible_from(side)
                         && vp.shrink(5.0).contains(xf.to_screen(v.position))
                         && scene
@@ -3870,6 +3891,94 @@ mod tests {
     /// Opens a sample board with its schematic, searches a part from the
     /// board, right clicks the hit in the PDF and checks the board selection.
     /// Needs pdfium; skips without it unless FREEBV_REQUIRE_PDFIUM is set.
+    #[test]
+    fn clicking_ground_pin_selects_part_not_net() {
+        let root = std::env::var_os("FREEBV_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+            });
+        let board = root.join("brd/mlab-ALTIMET02.brd");
+        if !board.is_file() {
+            eprintln!("skipping: no {}", board.display());
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        assert!(app.settings.muted_ground, "on by default");
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        app.open_now(&board).unwrap();
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+
+        // A clickable on-screen pin, ground or not.
+        let find = |app: &FreeBv, ground: bool| {
+            let scene = app.scene.as_ref().unwrap();
+            let (vp, side) = app.main_vp;
+            let xf = Xf::new(app.cam, side, vp);
+            scene
+                .board
+                .pins
+                .iter()
+                .enumerate()
+                .find(|(i, p)| {
+                    p.net.is_some()
+                        && scene.is_ground(p.net) == ground
+                        && p.side.visible_from(side)
+                        && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                        && app.part_active(scene, p.part)
+                        && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+                })
+                .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position)))
+                .expect("pin on screen")
+        };
+
+        let (gnd, at) = find(&app, true);
+        frame(&mut app, click(at, PointerButton::Primary));
+        frame(&mut app, vec![]);
+        let part = app.scene.as_ref().unwrap().board.pin(gnd).part;
+        assert_eq!(app.sel.net, None, "ground net selected by a click");
+        assert_eq!(app.sel.parts, vec![part]);
+
+        // Other pins still select their net. Let the info panel settle first.
+        for _ in 0..5 {
+            frame(&mut app, vec![]);
+        }
+        let (sig, at) = find(&app, false);
+        frame(&mut app, click(at, PointerButton::Primary));
+        eprintln!(
+            "DBG hover={:?} acts={:?}",
+            app.hover_board,
+            app.actions.len()
+        );
+        frame(&mut app, vec![]);
+        assert_eq!(app.sel.pin, Some(sig));
+        assert!(app.sel.net.is_some());
+
+        // Search can still select ground explicitly.
+        let gnd_net = app.scene.as_ref().unwrap().board.pin(gnd).net.unwrap();
+        app.actions.push(Action::SelectNet(gnd_net));
+        frame(&mut app, vec![]);
+        assert_eq!(app.sel.net, Some(gnd_net));
+
+        // With the setting off, a ground pin click selects the net again.
+        app.settings.muted_ground = false;
+        app.actions.push(Action::ClearSelection);
+        for _ in 0..5 {
+            frame(&mut app, vec![]);
+        }
+        let (_, at) = find(&app, true);
+        frame(&mut app, click(at, PointerButton::Primary));
+        frame(&mut app, vec![]);
+        assert_eq!(app.sel.net, Some(gnd_net));
+    }
+
     #[test]
     fn schematic_links_both_ways() {
         let root = std::env::var_os("FREEBV_FIXTURES")
