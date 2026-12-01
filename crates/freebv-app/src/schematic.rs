@@ -79,6 +79,9 @@ pub struct PartFindUi {
 pub struct SchematicPane {
     doc: Option<Doc>,
     pub path: Option<PathBuf>,
+    /// Shown on its own, filling the window (no board open): no dock or
+    /// pop-out controls.
+    pub standalone: bool,
     pub error: Option<String>,
     pub page: usize,
     /// Page point at the middle of the view.
@@ -111,6 +114,7 @@ impl Default for SchematicPane {
         SchematicPane {
             doc: None,
             path: None,
+            standalone: false,
             error: None,
             page: 0,
             center: (0.0, 0.0),
@@ -472,14 +476,20 @@ impl SchematicPane {
         acts: &mut Vec<SchAction>,
     ) {
         ui.horizontal(|ui| {
-            if ui
-                .button("Open PDF…")
-                .on_hover_text("Open a schematic for this board")
-                .clicked()
-            {
+            let tip = if self.standalone {
+                "Open another PDF"
+            } else {
+                "Open a schematic for this board"
+            };
+            if ui.button("Open PDF…").on_hover_text(tip).clicked() {
                 acts.push(SchAction::OpenDialog);
             }
+            let standalone = self.standalone;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if standalone {
+                    ui.menu_button("Options", |ui| self.options_menu(ui, s));
+                    return;
+                }
                 let (label, tip) = if popped {
                     ("Dock", "Put the schematic back in the main window")
                 } else {

@@ -12,6 +12,7 @@ authors.workspace = true
 [dependencies]
 freebv-core.workspace = true
 freebv-formats.workspace = true
+freebv-os.workspace = true
 freebv-pdf = { workspace = true, features = ["serde"] }
 freebv-store.workspace = true
 eframe = { version = "0.37", default-features = false, features = [
@@ -38,6 +39,7 @@ ureq = "3"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 winit = { version = "0.30", default-features = false, features = [
     "wayland-csd-adwaita",
+    "x11",
 ] }
 
 [lints]

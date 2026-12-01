@@ -1,8 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=FreeBV
+GenericName=Boardview Viewer
 Comment=Free and open source PCB boardview viewer
-Exec=freebv %f
+Exec=freebv %F
 Icon=freebv
 Terminal=false
 Categories=Development;Electronics;
+MimeType=application/x-freebv-brd;application/x-freebv-bdv;application/x-freebv-bvr;application/x-freebv-fz;application/x-freebv-cad;application/x-freebv-gcd;application/x-freebv-kicad-pcb;application/x-freebv-asc;application/x-freebv-hyp;application/x-freebv-cvg;application/x-freebv-alg;application/x-freebv-epro;application/pdf;
+StartupWMClass=freebv

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-freebv-brd">
+    <comment>Boardview / Eagle board</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.brd"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-bdv">
+    <comment>BDV boardview</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.bdv"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-bvr">
+    <comment>BVR boardview</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.bvr"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-fz">
+    <comment>ASUS FZ boardview</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.fz"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-cad">
+    <comment>GenCAD board</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.cad"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-gcd">
+    <comment>GenCAD board</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.gcd"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-kicad-pcb">
+    <comment>KiCad board</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.kicad_pcb"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-asc">
+    <comment>PADS ASCII board</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.asc"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-hyp">
+    <comment>HyperLynx board</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.hyp"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-cvg">
+    <comment>IPC-2581 board</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.cvg"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-alg">
+    <comment>Allegro extract</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.alg"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-epro">
+    <comment>EasyEDA Pro project</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.epro"/>
+  </mime-type>
+</mime-info>

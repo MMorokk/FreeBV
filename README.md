@@ -136,8 +136,28 @@ pick a result, which is outlined on the board, and Enter jumps to it. The
 status bar names whatever is under the pointer straight away; the tooltip
 adds detail.
 
-Files open from the start page's recent boards, File > Open, drag and drop,
-or the command line. A photo named `<board>-top.jpg` or `<board>-bottom.jpg` (or
+![A PDF on its own, without a board](docs/screenshots/pdf-alone.png)
+
+Files open from the start page's recent files, File > Open, drag and drop,
+the command line (`freebv board.brd [schematic.pdf]`) or a double click
+once FreeBV is the default app. A PDF on its own (a schematic, a layout)
+fills the window; a PDF opened or dropped with a board open, or together
+with a board, becomes that board's schematic. Drag and drop doesn't work on
+Wayland yet (a winit limitation): File > Default app for file types can
+switch FreeBV to X11 (XWayland), or set `FREEBV_WINDOW_SYSTEM=x11`.
+
+**Default app.** File > Default app for file types makes FreeBV open the
+ticked board types (.brd .bdv .bvr .fz .cad .gcd .kicad_pcb .asc .hyp .cvg
+.alg .epro) and, if ticked, PDFs, for your user only. Installers can do the same
+with `freebv --register-file-types [--pdf] [ext...]` and undo it with
+`freebv --unregister-file-types`. On Linux this writes a desktop entry,
+a MIME package and `~/.config/mimeapps.list` (for an AppImage it points at
+the AppImage). On Windows it writes `HKEY_CURRENT_USER\Software\Classes`;
+Windows keeps the PDF default for the user to pick, so FreeBV opens the
+Default apps page for that. On macOS FreeBV.app declares the types in its
+Info.plist and Launch Services is told to use it.
+
+A photo named `<board>-top.jpg` or `<board>-bottom.jpg` (or
 `.png`) next to the board file is shown under that side. Settings and recent
 files are saved between runs.
 

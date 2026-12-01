@@ -18,6 +18,8 @@ struct Shooter {
     out: PathBuf,
     /// Texture pixels the last frame uploaded.
     tex_px: usize,
+    /// Files being dragged over the window.
+    hovered: Vec<egui::HoveredFile>,
 }
 
 impl Shooter {
@@ -30,6 +32,7 @@ impl Shooter {
             time: 0.0,
             out,
             tex_px: 0,
+            hovered: Vec::new(),
         }
     }
 
@@ -39,6 +42,7 @@ impl Shooter {
             screen_rect: Some(ScreenRect::from_min_size(Pos2::ZERO, SIZE)),
             time: Some(self.time),
             events,
+            hovered_files: self.hovered.clone(),
             ..Default::default()
         };
         let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
@@ -364,6 +368,46 @@ fn shots() {
         s.idle(&mut app, 20);
         s.shoot(&mut app, "10-nc-pins");
     }
+
+    // 11. A PDF on its own, no board.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.open_any(fixture("gencad/stackchan-m5-pantilt-schematic.pdf"));
+    for _ in 0..400 {
+        s.frame(&mut app, vec![]);
+        if app.sch.text().is_some() && app.sch.page_count() > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for _ in 0..200 {
+        s.frame(&mut app, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.shoot(&mut app, "11-pdf-alone");
+
+    // 12. Dragging a board and its schematic over the window.
+    s.hovered = vec![
+        egui::HoveredFile {
+            path: Some(fixture("brd/mlab-ALTIMET02.brd")),
+            ..Default::default()
+        },
+        egui::HoveredFile {
+            path: Some(fixture("brd/mlab-ALTIMET02-schematic.pdf")),
+            ..Default::default()
+        },
+    ];
+    let mut app = new_app();
+    s.idle(&mut app, 3);
+    s.shoot(&mut app, "12-drop-hint");
+    s.hovered.clear();
+
+    // 13. File > Default app: default app for file types.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.actions.push(Action::ShowFileTypes);
+    s.idle(&mut app, 5);
+    s.shoot(&mut app, "13-file-types");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.
