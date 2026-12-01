@@ -1,0 +1,379 @@
+//! Format-independent board model for FreeBV.
+//!
+//! Every file format parser produces a [`Board`], so the viewer never needs to
+//! know which format it opened. The model is deliberately plain data: no GUI
+//! types, no rendering state and no references between structs. Items point at
+//! each other through small index newtypes ([`PartId`], [`PinId`], [`NetId`]).
+//!
+//! # Coordinates
+//!
+//! All coordinates and sizes are in **mils** (thousandths of an inch) as
+//! `f64`, in the board's own coordinate system with +Y pointing up as in the
+//! source file. Parsers convert from the file's units. Bottom-side items keep
+//! the coordinates the file gives them; mirroring for display is a viewer
+//! concern.
+//!
+//! Build a board with [`BoardBuilder`], which interns nets by name and fills in
+//! the cross references and a fallback outline.
+
+mod builder;
+mod geometry;
+
+pub use builder::{BoardBuilder, PartSpec, PinSpec};
+pub use geometry::{Point, Rect};
+
+use std::fmt;
+
+/// Which side of the board an item is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Side {
+    #[default]
+    Top,
+    Bottom,
+    /// Through-hole items that are reachable from both sides.
+    Both,
+}
+
+impl Side {
+    /// True if an item on this side is visible when looking at `view`.
+    pub fn visible_from(self, view: Side) -> bool {
+        self == Side::Both || view == Side::Both || self == view
+    }
+
+    /// The opposite side. `Both` stays `Both`.
+    pub fn flipped(self) -> Side {
+        match self {
+            Side::Top => Side::Bottom,
+            Side::Bottom => Side::Top,
+            Side::Both => Side::Both,
+        }
+    }
+}
+
+/// How a part is mounted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Mount {
+    #[default]
+    Smd,
+    ThroughHole,
+}
+
+macro_rules! id_type {
+    ($(#[$m:meta])* $name:ident) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(pub u32);
+
+        impl $name {
+            /// Index into the matching `Board` vector.
+            pub fn index(self) -> usize {
+                self.0 as usize
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+    };
+}
+
+id_type!(
+    /// Index of a part in [`Board::parts`].
+    PartId
+);
+id_type!(
+    /// Index of a pin in [`Board::pins`].
+    PinId
+);
+id_type!(
+    /// Index of a net in [`Board::nets`].
+    NetId
+);
+
+/// A component on the board (resistor, IC, connector, ...).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// Reference designator, for example `U7000` or `C42`.
+    pub name: String,
+    pub side: Side,
+    pub mount: Mount,
+    /// Placement origin, when the format records one.
+    pub origin: Option<Point>,
+    /// Rotation in degrees counter-clockwise, when the format records one.
+    pub rotation: Option<f64>,
+    /// Component value such as `1uF 16V`, when the format records one.
+    pub value: Option<String>,
+    /// Package or footprint name, when the format records one.
+    pub package: Option<String>,
+    /// Part body outline from the file. Empty when the format has none; the
+    /// viewer then draws a hull around the pins.
+    pub outline: Vec<Point>,
+    /// Pins of this part, in file order.
+    pub pins: Vec<PinId>,
+}
+
+/// A pad or pin of a part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pin {
+    pub part: PartId,
+    /// Pin number or ball name as written in the file (`1`, `A12`, ...).
+    pub number: String,
+    /// Pin function name (`VCC`, `SDA`, ...) when the file has one.
+    pub name: Option<String>,
+    pub position: Point,
+    pub side: Side,
+    /// `None` when the pin is not connected to any net.
+    pub net: Option<NetId>,
+    /// Pad radius in mils, when the file gives one.
+    pub radius: Option<f64>,
+    /// Test probe number, when the file gives one.
+    pub probe: Option<i32>,
+}
+
+/// An electrical net.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Net {
+    pub name: String,
+    /// Every pin on this net, in pin order.
+    pub pins: Vec<PinId>,
+    /// Every test point (nail) on this net.
+    pub nails: Vec<usize>,
+}
+
+impl Net {
+    /// Heuristic: nets named like a ground net (`GND`, `PGND`, `GND_AUDIO`,
+    /// `VSS`, ...). The viewer uses this to skip ground in net webs.
+    pub fn is_ground(&self) -> bool {
+        is_ground_name(&self.name)
+    }
+}
+
+/// Heuristic ground-net check on a bare name. See [`Net::is_ground`].
+pub fn is_ground_name(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    n == "GND"
+        || n == "VSS"
+        || n == "AGND"
+        || n == "DGND"
+        || n == "PGND"
+        || n == "GROUND"
+        || n.starts_with("GND_")
+        || n.ends_with("_GND")
+        || n.starts_with("GND-")
+}
+
+/// A test point ("nail" in bed-of-nails tester terms).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Nail {
+    pub probe: u32,
+    pub position: Point,
+    pub side: Side,
+    pub net: Option<NetId>,
+}
+
+/// One closed or open path of the board outline.
+pub type Path = Vec<Point>;
+
+/// A loaded board.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Board {
+    /// Board outline paths. Usually one closed polygon. When the file has no
+    /// outline, [`BoardBuilder::finish`] puts the pin bounding box here and
+    /// sets [`Board::outline_is_generated`].
+    pub outline: Vec<Path>,
+    pub outline_is_generated: bool,
+    pub parts: Vec<Part>,
+    pub pins: Vec<Pin>,
+    pub nets: Vec<Net>,
+    pub nails: Vec<Nail>,
+}
+
+impl Board {
+    pub fn part(&self, id: PartId) -> &Part {
+        &self.parts[id.index()]
+    }
+
+    pub fn pin(&self, id: PinId) -> &Pin {
+        &self.pins[id.index()]
+    }
+
+    pub fn net(&self, id: NetId) -> &Net {
+        &self.nets[id.index()]
+    }
+
+    /// Looks a part up by reference designator (exact match).
+    pub fn find_part(&self, name: &str) -> Option<PartId> {
+        self.parts
+            .iter()
+            .position(|p| p.name == name)
+            .map(|i| PartId(i as u32))
+    }
+
+    /// Looks a net up by name (exact match).
+    pub fn find_net(&self, name: &str) -> Option<NetId> {
+        self.nets
+            .iter()
+            .position(|n| n.name == name)
+            .map(|i| NetId(i as u32))
+    }
+
+    /// The pin of `part` with pin number `number`.
+    pub fn find_pin(&self, part: PartId, number: &str) -> Option<PinId> {
+        self.part(part)
+            .pins
+            .iter()
+            .copied()
+            .find(|&p| self.pin(p).number == number)
+    }
+
+    /// Net name of a pin, or `None` if unconnected.
+    pub fn pin_net_name(&self, pin: PinId) -> Option<&str> {
+        self.pin(pin).net.map(|n| self.net(n).name.as_str())
+    }
+
+    /// Bounding box of the outline, pins and nails.
+    pub fn bounds(&self) -> Option<Rect> {
+        let pts = self
+            .outline
+            .iter()
+            .flatten()
+            .copied()
+            .chain(self.pins.iter().map(|p| p.position))
+            .chain(self.nails.iter().map(|n| n.position));
+        Rect::from_points(pts)
+    }
+
+    /// Bounding box of a part's pins, or its outline if it has one.
+    pub fn part_bounds(&self, part: PartId) -> Option<Rect> {
+        let p = self.part(part);
+        if !p.outline.is_empty() {
+            return Rect::from_points(p.outline.iter().copied());
+        }
+        Rect::from_points(p.pins.iter().map(|&id| self.pin(id).position))
+    }
+
+    /// Short human-readable summary, for logs and the CLI.
+    pub fn summary(&self) -> BoardSummary {
+        let count = |s: Side| self.parts.iter().filter(|p| p.side == s).count();
+        BoardSummary {
+            parts: self.parts.len(),
+            parts_top: count(Side::Top),
+            parts_bottom: count(Side::Bottom),
+            pins: self.pins.len(),
+            nets: self.nets.len(),
+            nails: self.nails.len(),
+            outline_points: self.outline.iter().map(Vec::len).sum(),
+        }
+    }
+
+    /// Checks internal consistency: every id is in range and every back
+    /// reference matches. Parsers' tests call this; it is cheap enough to run
+    /// on every load in debug builds.
+    pub fn validate(&self) -> Result<(), String> {
+        for (i, part) in self.parts.iter().enumerate() {
+            for &pin in &part.pins {
+                let p = self
+                    .pins
+                    .get(pin.index())
+                    .ok_or(format!("part {i}: bad pin {pin}"))?;
+                if p.part.index() != i {
+                    return Err(format!("pin {pin} lists part {} not {i}", p.part));
+                }
+            }
+        }
+        for (i, pin) in self.pins.iter().enumerate() {
+            let part = self
+                .parts
+                .get(pin.part.index())
+                .ok_or(format!("pin {i}: bad part"))?;
+            if !part.pins.contains(&PinId(i as u32)) {
+                return Err(format!("pin {i} missing from part {}", part.name));
+            }
+            if let Some(net) = pin.net {
+                let n = self
+                    .nets
+                    .get(net.index())
+                    .ok_or(format!("pin {i}: bad net"))?;
+                if !n.pins.contains(&PinId(i as u32)) {
+                    return Err(format!("pin {i} missing from net {}", n.name));
+                }
+            }
+        }
+        for (i, net) in self.nets.iter().enumerate() {
+            for &pin in &net.pins {
+                let p = self
+                    .pins
+                    .get(pin.index())
+                    .ok_or(format!("net {i}: bad pin"))?;
+                if p.net != Some(NetId(i as u32)) {
+                    return Err(format!("net {} lists pin {pin} of another net", net.name));
+                }
+            }
+        }
+        for (i, nail) in self.nails.iter().enumerate() {
+            if let Some(net) = nail.net {
+                let n = self
+                    .nets
+                    .get(net.index())
+                    .ok_or(format!("nail {i}: bad net"))?;
+                if !n.nails.contains(&i) {
+                    return Err(format!("nail {i} missing from net {}", n.name));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Counts returned by [`Board::summary`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoardSummary {
+    pub parts: usize,
+    pub parts_top: usize,
+    pub parts_bottom: usize,
+    pub pins: usize,
+    pub nets: usize,
+    pub nails: usize,
+    pub outline_points: usize,
+}
+
+impl fmt::Display for BoardSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} parts ({} top, {} bottom), {} pins, {} nets, {} test points, {} outline points",
+            self.parts,
+            self.parts_top,
+            self.parts_bottom,
+            self.pins,
+            self.nets,
+            self.nails,
+            self.outline_points
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ground_heuristic() {
+        for n in ["GND", "gnd", "PGND", "GND_AUDIO", "SYS_GND", "VSS"] {
+            assert!(is_ground_name(n), "{n}");
+        }
+        for n in ["PP3V3_S5", "GNDSENSE", "VSSA_SENSE", ""] {
+            assert!(!is_ground_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn side_visibility() {
+        assert!(Side::Both.visible_from(Side::Top));
+        assert!(Side::Top.visible_from(Side::Both));
+        assert!(!Side::Bottom.visible_from(Side::Top));
+        assert_eq!(Side::Top.flipped(), Side::Bottom);
+    }
+}
