@@ -302,6 +302,18 @@ fn shots() {
     );
     s.idle(&mut app, 10);
     s.shoot(&mut app, "09-notes");
+
+    // 10. Not connected pins in blue (U3 pad 4 is "unconnected-(U3-NC-Pad4)").
+    let tf = fixture("brd/thunderfly-TFRPM01.brd");
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.open(tf);
+    s.wait_loaded(&mut app);
+    if let Some(u3) = app.scene.as_ref().and_then(|sc| sc.board.find_part("U3")) {
+        app.actions.push(Action::ZoomPart(u3));
+        s.idle(&mut app, 20);
+        s.shoot(&mut app, "10-nc-pins");
+    }
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.

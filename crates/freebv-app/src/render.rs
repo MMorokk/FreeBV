@@ -31,7 +31,10 @@ pub struct Palette {
     pub part_hull: Color32,
     pub pin: Color32,
     pub pin_ground: Color32,
+    /// Not connected pins (no net, or an `NC_*` net).
     pub pin_nc: Color32,
+    /// Pins with no net when NC coloring is off.
+    pub pin_unconnected: Color32,
     pub pin_selected: Color32,
     pub pin_hover: Color32,
     pub pin1: Color32,
@@ -62,7 +65,8 @@ impl Palette {
             part_hull: Color32::from_rgb(110, 110, 160),
             pin: Color32::from_rgb(205, 80, 80),
             pin_ground: Color32::from_rgb(150, 150, 155),
-            pin_nc: Color32::from_rgb(105, 105, 110),
+            pin_nc: Color32::from_rgb(55, 95, 215),
+            pin_unconnected: Color32::from_rgb(105, 105, 110),
             pin_selected: Color32::from_rgb(255, 235, 60),
             pin_hover: Color32::WHITE,
             pin1: Color32::from_rgb(240, 240, 240),
@@ -93,7 +97,8 @@ impl Palette {
             part_hull: Color32::from_rgb(90, 90, 150),
             pin: Color32::from_rgb(190, 40, 40),
             pin_ground: Color32::from_rgb(105, 105, 105),
-            pin_nc: Color32::from_rgb(150, 150, 150),
+            pin_nc: Color32::from_rgb(40, 80, 205),
+            pin_unconnected: Color32::from_rgb(150, 150, 150),
             pin_selected: Color32::from_rgb(235, 180, 0),
             pin_hover: Color32::BLACK,
             pin1: Color32::from_rgb(20, 20, 20),
@@ -333,8 +338,10 @@ pub fn draw_board(
             let on_hover_net = hl.hover_net.is_some() && pin.net == hl.hover_net;
             let mut color = if on_net {
                 pal.pin_selected
-            } else if pin.net.is_none() {
+            } else if settings.muted_nc && scene.is_nc(pin.net) {
                 pal.pin_nc
+            } else if pin.net.is_none() {
+                pal.pin_unconnected
             } else if settings.muted_ground && scene.is_ground(pin.net) {
                 pal.pin_ground
             } else {
@@ -486,7 +493,7 @@ fn draw_net_lines(
 
     if settings.layers.net_web {
         for &(n, color) in &nets {
-            if scene.ground[n.index()] {
+            if scene.ground[n.index()] || scene.nc[n.index()] {
                 continue;
             }
             let pins = &board.net(n).pins;
