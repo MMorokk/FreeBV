@@ -197,9 +197,11 @@ mod tests {
         let now = write("2.000 V", &mut m);
         assert!(!m.live(now, 4).unwrap().stable);
 
+        // Each write differs in length: a file's modified time can be too
+        // coarse to tell quick rewrites apart (Windows).
         write("OL", &mut m);
-        write("OL ", &mut m);
-        let now = write("OL\n", &mut m);
+        write("OL\n", &mut m);
+        let now = write("OL\n\n", &mut m);
         let live = m.live(now, 4).unwrap();
         assert!(live.value.is_infinite() && live.stable);
 
