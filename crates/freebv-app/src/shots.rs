@@ -364,6 +364,22 @@ fn shots() {
         s.idle(&mut app, 20);
         s.shoot(&mut app, "10-nc-pins");
     }
+
+    // 11. Library search over the sample folders.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.library.show();
+    app.library.add_root(fixture(""));
+    for _ in 0..500 {
+        s.frame(&mut app, vec![]);
+        if !app.library.is_scanning() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    type_text(&mut s, &mut app, "whitequark");
+    s.idle(&mut app, 10);
+    s.shoot(&mut app, "11-library");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.

@@ -14,6 +14,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub mod library;
+
 /// Bumped when the file layout changes incompatibly.
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -407,6 +409,11 @@ impl Store {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Where the library index lives.
+    pub fn library_path(&self) -> PathBuf {
+        self.dir.join("library.json")
     }
 
     /// The state file for a board file.
