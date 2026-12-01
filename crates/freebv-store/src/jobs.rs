@@ -103,7 +103,7 @@ impl Jobs {
             .iter()
             .filter(|j| j.board.as_deref() == Some(board))
             .collect();
-        v.sort_by(|a, b| b.created.cmp(&a.created));
+        v.sort_by_key(|j| std::cmp::Reverse(j.created));
         v
     }
 
