@@ -105,6 +105,8 @@ pub struct Layers {
     pub ghost_cursor: bool,
     pub net_web: bool,
     pub photo: bool,
+    /// Measured values on pins, and a ring on every pin whose net has one.
+    pub readings: bool,
 }
 
 impl Default for Layers {
@@ -136,6 +138,7 @@ impl Default for Layers {
             ghost_cursor: true,
             net_web: true,
             photo: true,
+            readings: true,
         }
     }
 }
@@ -185,6 +188,33 @@ pub struct Settings {
     pub fz_key: Option<String>,
     pub schematic: SchematicSettings,
     pub trace: TraceSettings,
+    pub meter: MeterSettings,
+    /// Value labels appear once a pin is this many pixels in radius.
+    pub reading_label_px: f32,
+}
+
+/// Multimeter link preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeterSettings {
+    pub enabled: bool,
+    /// The text file a meter-logging program writes readings to.
+    pub file: Option<std::path::PathBuf>,
+    /// Readings averaged; this many in a row must agree to be stable.
+    pub window: usize,
+    /// What a volt reading is recorded as (diode mode or voltage).
+    pub quantity: freebv_store::Quantity,
+}
+
+impl Default for MeterSettings {
+    fn default() -> Self {
+        MeterSettings {
+            enabled: false,
+            file: None,
+            window: 5,
+            quantity: freebv_store::Quantity::Diode,
+        }
+    }
 }
 
 /// How the pads of a selected net are joined on screen.
@@ -367,6 +397,8 @@ impl Default for Settings {
             fz_key: None,
             schematic: SchematicSettings::default(),
             trace: TraceSettings::default(),
+            meter: MeterSettings::default(),
+            reading_label_px: 15.0,
         }
     }
 }

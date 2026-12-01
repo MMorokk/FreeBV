@@ -42,6 +42,7 @@ pub struct Palette {
     pub pin_text: Color32,
     pub net_web: Color32,
     pub note: Color32,
+    pub reading: Color32,
     pub nail: Color32,
     pub via: Color32,
     pub drill: Color32,
@@ -74,6 +75,7 @@ impl Palette {
             pin_text: Color32::from_rgb(15, 15, 15),
             net_web: Color32::from_rgba_unmultiplied(255, 235, 60, 170),
             note: Color32::from_rgb(255, 196, 64),
+            reading: Color32::from_rgb(80, 220, 200),
             nail: Color32::from_rgb(80, 200, 220),
             via: Color32::from_rgb(170, 140, 70),
             drill: Color32::from_rgb(10, 10, 12),
@@ -106,6 +108,7 @@ impl Palette {
             pin_text: Color32::WHITE,
             net_web: Color32::from_rgba_unmultiplied(200, 120, 0, 190),
             note: Color32::from_rgb(230, 150, 0),
+            reading: Color32::from_rgb(0, 140, 130),
             nail: Color32::from_rgb(0, 130, 160),
             via: Color32::from_rgb(150, 115, 30),
             drill: Color32::from_rgb(250, 250, 250),
@@ -143,6 +146,8 @@ pub struct Highlight<'a> {
     pub trace: Option<&'a TraceView>,
     /// Parts and pins that have notes.
     pub notes: Option<&'a std::collections::HashSet<Item>>,
+    /// Reading labels of measured nets.
+    pub readings: Option<&'a std::collections::HashMap<NetId, String>>,
 }
 
 fn fade(c: Color32, a: f32) -> Color32 {
@@ -321,6 +326,7 @@ pub fn draw_board(
         // Pins smaller than a few pixels go into one mesh: a zoomed-out big
         // board has tens of thousands of them.
         let mut dots = Mesh::default();
+        let mut reading_labels: Vec<(Pos2, &str)> = Vec::new();
         scene.pins_in(visible, &mut ids);
         for &i in &ids {
             let id = PinId(i);
@@ -401,9 +407,28 @@ pub fn draw_board(
             if rp >= settings.pin_label_px {
                 draw_pin_labels(&painter, scene, settings, pal, id, c, rp, alpha);
             }
+            if let (true, Some(label)) = (
+                layers.readings,
+                hl.readings.and_then(|r| pin.net.and_then(|n| r.get(&n))),
+            ) {
+                let size = rp.max(xf.px(scene.pin_extent[id.index()]));
+                let ring = size.max(1.5) + 1.5;
+                painter.circle_stroke(c, ring, Stroke::new(1.5, fade(pal.reading, alpha)));
+                if size >= settings.reading_label_px {
+                    reading_labels.push((c + egui::vec2(0.0, ring + 2.0), label.as_str()));
+                }
+            }
         }
         if !dots.is_empty() {
             painter.add(Shape::mesh(dots));
+        }
+        // Readings go on top of every pad, under the pin, on a dark plate.
+        for (at, label) in reading_labels {
+            let (mut shape, on_screen) = text_shape(&painter, label, 11.0, pal.reading);
+            let r = Align2::CENTER_TOP.anchor_size(at, on_screen);
+            painter.rect_filled(r.expand(2.0), 3.0, fade(pal.background, 0.85));
+            shape.pos = r.min;
+            painter.add(shape);
         }
     }
 

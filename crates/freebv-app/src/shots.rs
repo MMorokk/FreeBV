@@ -293,7 +293,7 @@ fn shots() {
         }
     }
     app.actions
-        .push(Action::AddNote(freebv_store::Target::net("EN3V3")));
+        .push(Action::AddNote(freebv_store::Target::net("/EN_3V3")));
     s.idle(&mut app, 3);
     type_text(
         &mut s,
@@ -303,7 +303,57 @@ fn shots() {
     s.idle(&mut app, 10);
     s.shoot(&mut app, "09-notes");
 
-    // 10. Not connected pins in blue (U3 pad 4 is "unconnected-(U3-NC-Pad4)").
+    // 10. Readings on the board, the panel and a live meter reading.
+    let mm = std::env::temp_dir().join("freebv-shot-mmdata.txt");
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.settings.meter.enabled = true;
+    app.settings.meter.file = Some(mm.clone());
+    app.settings.meter.window = 3;
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    let scene = app.scene.as_ref().unwrap();
+    let board = &scene.board;
+    let picks = [
+        ("+3V3", freebv_store::Quantity::Diode, 0.312),
+        ("+3V3", freebv_store::Quantity::Voltage, 3.301),
+        ("/EN_3V3", freebv_store::Quantity::Diode, 0.548),
+        ("/EN_3V3", freebv_store::Quantity::Resistance, f64::INFINITY),
+    ];
+    for (net, q, v) in picks {
+        if let Some(n) = board.find_net(net) {
+            app.notes.state.measure(
+                freebv_store::Target::net(&board.net(n).name),
+                q,
+                v,
+                "manual",
+            );
+        }
+    }
+    let target = board.find_net("+3V3");
+    let zoom_pin = target.and_then(|n| {
+        board
+            .net(n)
+            .pins
+            .iter()
+            .copied()
+            .find(|&p| board.part(board.pin(p).part).name.starts_with('U'))
+    });
+    let scene = app.scene.as_ref().unwrap();
+    app.notes.rebuild_marks(scene);
+    if let (Some(n), Some(p)) = (target, zoom_pin) {
+        app.actions.push(Action::SelectNet(n));
+        app.actions.push(Action::ZoomPin(p));
+    }
+    for line in ["0.547 V", "0.548 V", "0.548 V"] {
+        std::fs::write(&mm, format!("{line}\n")).unwrap();
+        s.idle(&mut app, 8);
+    }
+    s.idle(&mut app, 30);
+    s.shoot(&mut app, "10-readings");
+    let _ = std::fs::remove_file(&mm);
+
+    // 10b. Not connected pins in blue (U3 pad 4 is "unconnected-(U3-NC-Pad4)").
     let tf = fixture("brd/thunderfly-TFRPM01.brd");
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
