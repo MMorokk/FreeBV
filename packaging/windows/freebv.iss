@@ -92,10 +92,10 @@ Root: HKA; Subkey: "Software\Classes\{#PdfProgId}\shell\open\command"; ValueType
 ; Every type is listed under Capabilities and "Open with" (harmless). With a
 ; task ticked, the boardview types are also made FreeBV's by default.
 #define Board(str Ext) \
-  "Root: HKA; Subkey: ""Software\FreeBV\Capabilities\FileAssociations""; ValueType: string; ValueName: ""." + Ext + """; ValueData: ""{#BoardProgId}""" + NewLine + \
-  "Root: HKA; Subkey: ""Software\Classes\Applications\{#AppExe}\SupportedTypes""; ValueType: string; ValueName: ""." + Ext + """; ValueData: """"" + NewLine + \
-  "Root: HKA; Subkey: ""Software\Classes\." + Ext + "\OpenWithProgids""; ValueType: string; ValueName: ""{#BoardProgId}""; ValueData: """"; Flags: uninsdeletevalue" + NewLine + \
-  "Root: HKA; Subkey: ""Software\Classes\." + Ext + """; ValueType: string; ValueName: """"; ValueData: ""{#BoardProgId}""; Flags: uninsdeletevalue; Tasks: assocboards" + NewLine
+  "Root: HKA; Subkey: ""Software\FreeBV\Capabilities\FileAssociations""; ValueType: string; ValueName: ""." + Ext + """; ValueData: """ + BoardProgId + """" + NewLine + \
+  "Root: HKA; Subkey: ""Software\Classes\Applications\" + AppExe + "\SupportedTypes""; ValueType: string; ValueName: ""." + Ext + """; ValueData: """"" + NewLine + \
+  "Root: HKA; Subkey: ""Software\Classes\." + Ext + "\OpenWithProgids""; ValueType: string; ValueName: """ + BoardProgId + """; ValueData: """"; Flags: uninsdeletevalue" + NewLine + \
+  "Root: HKA; Subkey: ""Software\Classes\." + Ext + """; ValueType: string; ValueName: """"; ValueData: """ + BoardProgId + """; Flags: uninsdeletevalue; Tasks: assocboards" + NewLine
 #emit Board("brd")
 #emit Board("bvr")
 #emit Board("bdv")
