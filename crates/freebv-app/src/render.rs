@@ -10,7 +10,7 @@ use crate::settings::{HiddenMode, NetLines, Settings};
 use crate::tracing::TraceView;
 
 /// Something on the board the mouse can point at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Item {
     Pin(PinId),
     Part(PartId),
@@ -41,6 +41,7 @@ pub struct Palette {
     pub text: Color32,
     pub pin_text: Color32,
     pub net_web: Color32,
+    pub note: Color32,
     pub nail: Color32,
     pub via: Color32,
     pub drill: Color32,
@@ -72,6 +73,7 @@ impl Palette {
             text: Color32::from_rgb(230, 230, 230),
             pin_text: Color32::from_rgb(15, 15, 15),
             net_web: Color32::from_rgba_unmultiplied(255, 235, 60, 170),
+            note: Color32::from_rgb(255, 196, 64),
             nail: Color32::from_rgb(80, 200, 220),
             via: Color32::from_rgb(170, 140, 70),
             drill: Color32::from_rgb(10, 10, 12),
@@ -103,6 +105,7 @@ impl Palette {
             text: Color32::from_rgb(20, 20, 20),
             pin_text: Color32::WHITE,
             net_web: Color32::from_rgba_unmultiplied(200, 120, 0, 190),
+            note: Color32::from_rgb(230, 150, 0),
             nail: Color32::from_rgb(0, 130, 160),
             via: Color32::from_rgb(150, 115, 30),
             drill: Color32::from_rgb(250, 250, 250),
@@ -138,6 +141,8 @@ pub struct Highlight<'a> {
     /// The selected net's trace: nets reached across link parts, their
     /// colours, link parts and constellation paths.
     pub trace: Option<&'a TraceView>,
+    /// Parts and pins that have notes.
+    pub notes: Option<&'a std::collections::HashSet<Item>>,
 }
 
 fn fade(c: Color32, a: f32) -> Color32 {
@@ -436,6 +441,10 @@ pub fn draw_board(
         draw_net_lines(&painter, xf, scene, settings, hl, pal, net);
     }
 
+    if let Some(marks) = hl.notes {
+        draw_note_marks(&painter, xf, scene, pal, marks);
+    }
+
     // Part labels last so they sit on top of the pins.
     for (id, alpha) in label_parts {
         draw_part_label(&painter, xf, scene, settings, pal, id, alpha);
@@ -544,6 +553,76 @@ fn draw_net_lines(
                 Stroke::new(1.5, pal.background),
             ));
         }
+    }
+}
+
+/// A small folded-page marker on every part and pin that has a note: at the
+/// top-right corner of a part, beside a pin.
+fn draw_note_marks(
+    painter: &Painter,
+    xf: &Xf,
+    scene: &Scene,
+    pal: &Palette,
+    marks: &std::collections::HashSet<Item>,
+) {
+    let board = &scene.board;
+    for &item in marks {
+        let at = match item {
+            Item::Part(p) => {
+                if !board.part(p).side.visible_from(xf.side) {
+                    continue;
+                }
+                let b = scene.parts[p.index()].bounds;
+                let corners = [
+                    b.min,
+                    b.max,
+                    Point::new(b.min.x, b.max.y),
+                    Point::new(b.max.x, b.min.y),
+                ]
+                .map(|c| xf.to_screen(c));
+                let x = corners.iter().map(|c| c.x).fold(f32::MIN, f32::max);
+                let y = corners.iter().map(|c| c.y).fold(f32::MAX, f32::min);
+                Pos2::new(x, y)
+            }
+            Item::Pin(p) => {
+                let pin = board.pin(p);
+                if !pin.side.visible_from(xf.side) {
+                    continue;
+                }
+                let r = xf.px(scene.pin_radius[p.index()]).max(2.0);
+                xf.to_screen(pin.position) + egui::vec2(r * 0.8, -r * 0.8)
+            }
+            _ => continue,
+        };
+        if !xf.viewport.expand(8.0).contains(at) {
+            continue;
+        }
+        note_glyph(painter, at, pal);
+    }
+}
+
+/// A 10 px note glyph centred on `at`.
+pub fn note_glyph(painter: &Painter, at: Pos2, pal: &Palette) {
+    let s = 5.0;
+    let fold = 3.0;
+    let pts = vec![
+        at + egui::vec2(-s, -s),
+        at + egui::vec2(s - fold, -s),
+        at + egui::vec2(s, -s + fold),
+        at + egui::vec2(s, s),
+        at + egui::vec2(-s, s),
+    ];
+    painter.add(Shape::convex_polygon(
+        pts,
+        pal.note,
+        Stroke::new(1.0, pal.background),
+    ));
+    let line = Stroke::new(1.0, pal.background);
+    for dy in [-1.0, 1.5] {
+        painter.line_segment(
+            [at + egui::vec2(-s + 2.0, dy), at + egui::vec2(s - 2.0, dy)],
+            line,
+        );
     }
 }
 

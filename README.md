@@ -18,10 +18,17 @@ macOS also supported.
 | Boardview Raw 1 and 3 | `.bvr` | yes | BVR3 can also be written |
 | GenCAD 1.4 | `.cad` | yes | outline, parts, pins, nets, values |
 | ASUS FZ | `.fz` | yes | encrypted files need a key you supply, see below |
+| KiCad board (KiCad 4 and later) | `.kicad_pcb` | yes | pad shapes, vias, silkscreen, outline |
+| Eagle board, XML (Eagle 6 and later) | `.brd` | yes | pad shapes, vias, silkscreen, outline |
+| PADS PowerPCB / Layout ASCII | `.asc` | yes | pad shapes, vias, decal outlines, board outline |
+| HyperLynx BoardSim | `.hyp` | yes | pad shapes, vias, outline; lists only connected pins |
+| IPC-2581 (B and C), plain or zipped | `.xml`, `.zip` | yes | pad shapes, vias, silkscreen, outline |
+| Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | yes | pad shapes, vias, silkscreen, outline |
 
 Formats are detected from file contents, not the extension, because several
-formats share `.brd` and `.cad`. Planned next: Teboview TVW, PADS
-ASCII, KiCad, Eagle, XZZ and more (see the feature spec).
+formats share `.brd` and `.cad`. Planned next: binary Eagle (5 and
+earlier), Allegro binary, EasyEDA Pro, Teboview TVW,
+XZZ and more (see the feature spec).
 
 ### ASUS FZ keys
 
@@ -59,7 +66,10 @@ cargo run --release -p freebv-app -- path/to/board.brd
 
 Building the viewer and `freebv-pdf` needs Rust 1.95 or newer; the other
 library crates build with 1.80. On Linux the window uses Wayland or X11 at run time and needs no extra
-packages to build.
+packages to build. It runs natively on Wayland whenever `WAYLAND_DISPLAY` is
+set (drawing its own title bar where the compositor doesn't, as on GNOME) and
+falls back to X11 otherwise. To force X11/XWayland, start it with
+`env -u WAYLAND_DISPLAY freebv`.
 
 Try the parsers on a file:
 

@@ -19,17 +19,32 @@
 //! | Boardview Raw 1 and 3 | `.bvr` | [`bvr`] |
 //! | GenCAD 1.4 | `.cad` | [`gencad`] |
 //! | ASUS FZ (key supplied by the user) | `.fz` | [`fz`] |
+//! | KiCad board | `.kicad_pcb` | [`kicad`] |
+//! | Eagle board (XML, version 6 and later) | `.brd` | [`eagle`] |
+//! | PADS PowerPCB ASCII | `.asc` | [`pads`] |
+//! | HyperLynx BoardSim | `.hyp` | [`hyperlynx`] |
+//! | IPC-2581 (plain or zipped) | `.xml`, `.zip`, `.cvg` | [`ipc2581`] |
+//! | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | [`allegro`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
+pub mod allegro;
 pub mod bdv;
 pub mod brd;
 pub mod brd2;
 pub mod bvr;
+pub mod eagle;
 pub mod export;
 pub mod fz;
 pub mod gencad;
+mod geom;
+pub mod hyperlynx;
+pub mod ipc2581;
+pub mod kicad;
+pub mod pads;
+mod sexpr;
 mod text;
+mod zip;
 
 use std::fmt;
 use std::path::Path;
@@ -48,10 +63,16 @@ pub enum Format {
     Bvr3,
     GenCad,
     Fz,
+    KiCad,
+    Eagle,
+    Pads,
+    HyperLynx,
+    Ipc2581,
+    Allegro,
 }
 
 impl Format {
-    pub const ALL: [Format; 7] = [
+    pub const ALL: [Format; 13] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -59,6 +80,12 @@ impl Format {
         Format::Bvr3,
         Format::GenCad,
         Format::Fz,
+        Format::KiCad,
+        Format::Eagle,
+        Format::Pads,
+        Format::HyperLynx,
+        Format::Ipc2581,
+        Format::Allegro,
     ];
 
     pub fn name(self) -> &'static str {
@@ -70,6 +97,12 @@ impl Format {
             Format::Bvr3 => "Boardview Raw 3",
             Format::GenCad => "GenCAD",
             Format::Fz => "ASUS FZ",
+            Format::KiCad => "KiCad",
+            Format::Eagle => "Eagle",
+            Format::Pads => "PADS ASCII",
+            Format::HyperLynx => "HyperLynx",
+            Format::Ipc2581 => "IPC-2581",
+            Format::Allegro => "Allegro extract",
         }
     }
 
@@ -81,6 +114,12 @@ impl Format {
             Format::Bvr1 | Format::Bvr3 => &["bvr"],
             Format::GenCad => &["cad", "gcd"],
             Format::Fz => &["fz"],
+            Format::KiCad => &["kicad_pcb"],
+            Format::Eagle => &["brd"],
+            Format::Pads => &["asc"],
+            Format::HyperLynx => &["hyp"],
+            Format::Ipc2581 => &["xml", "cvg", "zip"],
+            Format::Allegro => &["alg", "txt"],
         }
     }
 
@@ -100,6 +139,12 @@ impl Format {
             Format::Bvr3 => bvr::parse_v3(bytes),
             Format::GenCad => gencad::parse(bytes),
             Format::Fz => fz::parse(bytes, options.fz_key.as_ref()),
+            Format::KiCad => kicad::parse(bytes),
+            Format::Eagle => eagle::parse(bytes),
+            Format::Pads => pads::parse(bytes),
+            Format::HyperLynx => hyperlynx::parse(bytes),
+            Format::Ipc2581 => ipc2581::parse(bytes),
+            Format::Allegro => allegro::parse(bytes),
         }
     }
 }
@@ -152,6 +197,18 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         Some(Format::Bvr3)
     } else if bvr::is_v1(bytes) {
         Some(Format::Bvr1)
+    } else if kicad::is_kicad(bytes) {
+        Some(Format::KiCad)
+    } else if eagle::is_eagle(bytes) {
+        Some(Format::Eagle)
+    } else if pads::is_pads(bytes) {
+        Some(Format::Pads)
+    } else if allegro::is_allegro(bytes) {
+        Some(Format::Allegro)
+    } else if ipc2581::is_ipc2581(bytes) {
+        Some(Format::Ipc2581)
+    } else if hyperlynx::is_hyperlynx(bytes) {
+        Some(Format::HyperLynx)
     } else if gencad::is_gencad(bytes) {
         Some(Format::GenCad)
     } else if fz::is_plain_fz(bytes) {
@@ -227,8 +284,14 @@ mod tests {
     /// Truncated or corrupted input must give an error, never a panic.
     #[test]
     fn no_panics_on_damaged_input() {
-        let samples: [&[u8]; 4] = [
+        let samples: [&[u8]; 10] = [
+            allegro::tests::SAMPLE.as_bytes(),
+            ipc2581::tests::SAMPLE.as_bytes(),
+            hyperlynx::tests::SAMPLE.as_bytes(),
             brd::tests::SAMPLE.as_bytes(),
+            kicad::tests::SAMPLE.as_bytes(),
+            eagle::tests::SAMPLE.as_bytes(),
+            pads::tests::SAMPLE.as_bytes(),
             bvr::tests::V3.as_bytes(),
             b"BRDOUT: 2 10 10\n0 0\nNETS: 1\n1 A\nPARTS: 1\nR1 0 0 1 1 7 1\nPINS: 0\n",
             b"$HEADER\nGENCAD\nUNITS\n$COMPONENTS\nSHAPE\nCOMPONENT\nPLACE 1\n",
@@ -263,6 +326,13 @@ mod tests {
     fn detects_each_format() {
         assert_eq!(detect(brd::tests::SAMPLE.as_bytes()), Some(Format::Brd));
         assert_eq!(detect(b"BRDOUT: 0 0 0\nNETS: 0\n"), Some(Format::Brd2));
+        assert_eq!(detect(kicad::tests::SAMPLE.as_bytes()), Some(Format::KiCad));
+        assert_eq!(detect(eagle::tests::SAMPLE.as_bytes()), Some(Format::Eagle));
+        assert_eq!(detect(pads::tests::SAMPLE.as_bytes()), Some(Format::Pads));
+        assert_eq!(
+            detect(hyperlynx::tests::SAMPLE.as_bytes()),
+            Some(Format::HyperLynx)
+        );
         assert_eq!(detect(b"plain text"), None);
         assert!(matches!(load(b"plain text"), Err(Error::UnknownFormat)));
     }

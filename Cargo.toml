@@ -14,8 +14,10 @@ authors = ["FreeBV contributors"]
 freebv-core = { path = "crates/freebv-core", version = "0.1.0-alpha.1" }
 freebv-formats = { path = "crates/freebv-formats", version = "0.1.0-alpha.1" }
 freebv-pdf = { path = "crates/freebv-pdf", version = "0.1.0-alpha.1" }
+freebv-store = { path = "crates/freebv-store", version = "0.1.0-alpha.1" }
 thiserror = "2"
 flate2 = "1"
+roxmltree = "0.20"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
