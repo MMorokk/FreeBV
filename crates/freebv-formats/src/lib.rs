@@ -18,6 +18,7 @@
 //! | Honhan BDV | `.bdv` | [`bdv`] |
 //! | Boardview Raw 1 and 3 | `.bvr` | [`bvr`] |
 //! | GenCAD 1.4 | `.cad` | [`gencad`] |
+//! | ASUS FZ (key supplied by the user) | `.fz` | [`fz`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
@@ -26,6 +27,7 @@ pub mod brd;
 pub mod brd2;
 pub mod bvr;
 pub mod export;
+pub mod fz;
 pub mod gencad;
 mod text;
 
@@ -33,6 +35,8 @@ use std::fmt;
 use std::path::Path;
 
 use freebv_core::Board;
+
+pub use fz::FzKey;
 
 /// A file format FreeBV can read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,16 +47,18 @@ pub enum Format {
     Bvr1,
     Bvr3,
     GenCad,
+    Fz,
 }
 
 impl Format {
-    pub const ALL: [Format; 6] = [
+    pub const ALL: [Format; 7] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
         Format::Bvr1,
         Format::Bvr3,
         Format::GenCad,
+        Format::Fz,
     ];
 
     pub fn name(self) -> &'static str {
@@ -63,6 +69,7 @@ impl Format {
             Format::Bvr1 => "Boardview Raw 1",
             Format::Bvr3 => "Boardview Raw 3",
             Format::GenCad => "GenCAD",
+            Format::Fz => "ASUS FZ",
         }
     }
 
@@ -73,11 +80,18 @@ impl Format {
             Format::Bdv => &["bdv"],
             Format::Bvr1 | Format::Bvr3 => &["bvr"],
             Format::GenCad => &["cad", "gcd"],
+            Format::Fz => &["fz"],
         }
     }
 
-    /// Parses `bytes` as this format.
+    /// Parses `bytes` as this format, with no options. Encrypted FZ files
+    /// need [`Format::parse_with`].
     pub fn parse(self, bytes: &[u8]) -> Result<Board, Error> {
+        self.parse_with(bytes, &LoadOptions::default())
+    }
+
+    /// Parses `bytes` as this format.
+    pub fn parse_with(self, bytes: &[u8], options: &LoadOptions) -> Result<Board, Error> {
         match self {
             Format::Brd => brd::parse(bytes),
             Format::Brd2 => brd2::parse(bytes),
@@ -85,6 +99,7 @@ impl Format {
             Format::Bvr1 => bvr::parse_v1(bytes),
             Format::Bvr3 => bvr::parse_v3(bytes),
             Format::GenCad => gencad::parse(bytes),
+            Format::Fz => fz::parse(bytes, options.fz_key.as_ref()),
         }
     }
 }
@@ -110,6 +125,12 @@ pub enum Error {
     },
     #[error("{format}: {message}")]
     Invalid { format: Format, message: String },
+    /// The file is an encrypted FZ file and no key was given.
+    #[error("this FZ file is encrypted and needs a decryption key")]
+    FzKeyRequired,
+    /// The given key does not decrypt this FZ file.
+    #[error("the FZ key does not decrypt this file")]
+    FzKeyRejected,
 }
 
 impl Error {
@@ -133,6 +154,8 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         Some(Format::Bvr1)
     } else if gencad::is_gencad(bytes) {
         Some(Format::GenCad)
+    } else if fz::is_plain_fz(bytes) {
+        Some(Format::Fz)
     } else if bdv::is_bdv(bytes) {
         Some(Format::Bdv)
     } else {
@@ -147,10 +170,37 @@ pub struct Loaded {
     pub board: Board,
 }
 
+/// Options for loading a board.
+#[derive(Debug, Clone, Default)]
+pub struct LoadOptions {
+    /// Key for encrypted ASUS FZ files, supplied by the user.
+    pub fz_key: Option<FzKey>,
+}
+
 /// Detects the format of `bytes` and parses it.
 pub fn load(bytes: &[u8]) -> Result<Loaded, Error> {
-    let format = detect(bytes).ok_or(Error::UnknownFormat)?;
-    let board = format.parse(bytes)?;
+    load_with(bytes, None, &LoadOptions::default())
+}
+
+/// Detects the format of `bytes` and parses it. `extension` (without the dot)
+/// is only a fallback for files whose contents cannot be recognised, such as
+/// encrypted FZ files.
+pub fn load_with(
+    bytes: &[u8],
+    extension: Option<&str>,
+    options: &LoadOptions,
+) -> Result<Loaded, Error> {
+    let format = detect(bytes)
+        .or_else(|| {
+            let key = options.fz_key.as_ref()?;
+            fz::key_fits(bytes, key).then_some(Format::Fz)
+        })
+        .or_else(|| {
+            let ext = extension?.to_ascii_lowercase();
+            (ext == "fz").then_some(Format::Fz)
+        })
+        .ok_or(Error::UnknownFormat)?;
+    let board = format.parse_with(bytes, options)?;
     if board.parts.is_empty() && board.pins.is_empty() {
         return Err(Error::invalid(format, "file contains no parts or pins"));
     }
@@ -160,7 +210,14 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, Error> {
 
 /// Reads and parses a file from disk.
 pub fn load_path(path: impl AsRef<Path>) -> Result<Loaded, Error> {
-    load(&std::fs::read(path)?)
+    load_path_with(path, &LoadOptions::default())
+}
+
+/// Reads and parses a file from disk with `options`.
+pub fn load_path_with(path: impl AsRef<Path>, options: &LoadOptions) -> Result<Loaded, Error> {
+    let path = path.as_ref();
+    let ext = path.extension().and_then(|e| e.to_str());
+    load_with(&std::fs::read(path)?, ext, options)
 }
 
 #[cfg(test)]
@@ -184,6 +241,22 @@ mod tests {
                 let _ = load(&damaged);
             }
         }
+    }
+
+    #[test]
+    fn encrypted_fz_by_extension_or_key() {
+        let key = fz::testutil::dummy_key();
+        let mut file = fz::testutil::container(fz::tests::CONTENT, "");
+        fz::encrypt(&mut file, &key);
+        assert!(matches!(load(&file), Err(Error::UnknownFormat)));
+        assert!(matches!(
+            load_with(&file, Some("FZ"), &LoadOptions::default()),
+            Err(Error::FzKeyRequired)
+        ));
+        let opts = LoadOptions { fz_key: Some(key) };
+        let loaded = load_with(&file, None, &opts).unwrap();
+        assert_eq!(loaded.format, Format::Fz);
+        assert_eq!(loaded.board.summary().parts, 3);
     }
 
     #[test]

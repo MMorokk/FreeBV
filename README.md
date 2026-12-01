@@ -17,10 +17,19 @@ macOS also supported.
 | Honhan BDV | `.bdv` | yes | needs real samples to confirm |
 | Boardview Raw 1 and 3 | `.bvr` | yes | BVR3 can also be written |
 | GenCAD 1.4 | `.cad` | yes | outline, parts, pins, nets, values |
+| ASUS FZ | `.fz` | yes | encrypted files need a key you supply, see below |
 
 Formats are detected from file contents, not the extension, because several
-formats share `.brd` and `.cad`. Planned next: ASUS FZ, Teboview TVW, PADS
+formats share `.brd` and `.cad`. Planned next: Teboview TVW, PADS
 ASCII, KiCad, Eagle, XZZ and more (see the feature spec).
+
+### ASUS FZ keys
+
+Most FZ files are encrypted. FreeBV does not include the decryption key and
+never downloads one. If you have a key, FreeBV asks for it the first time you
+open an encrypted file and keeps it in your local settings. A key is 44
+hexadecimal words, for example `0x1234abcd`, separated by spaces, commas or
+new lines. Unencrypted FZ files open without a key.
 
 ## Workspace
 
