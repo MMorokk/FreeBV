@@ -1,0 +1,206 @@
+# Builds FreeBV for Linux, Windows and macOS and publishes a GitHub Release.
+#
+# Trigger: push a tag named v<version>, where <version> is the workspace
+# version in Cargo.toml (for example v0.1.0-alpha.1). Versions with a
+# pre-release suffix (-alpha.N, -beta.N, -rc.N) are published as
+# pre-releases. See docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # Builds the packages without publishing when the release setup changes.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build and publish, e.g. v0.1.0-alpha.1
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ inputs.tag || github.ref_name }}
+  REF: ${{ inputs.tag || github.ref }}
+
+jobs:
+  version:
+    name: Check tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - id: v
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "freebv-app") | .version')
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match workspace version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+  linux:
+    name: Linux x86_64
+    needs: version
+    # Oldest supported runner, so the binary runs on older glibc versions.
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p freebv-app
+      - name: Package tarball
+        run: |
+          name="freebv-$VERSION-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp target/release/freebv README.md LICENSE "dist/$name/"
+          cp packaging/linux/freebv.desktop packaging/freebv.svg "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+      - name: Package AppImage
+        run: |
+          app=dist/FreeBV.AppDir
+          mkdir -p "$app/usr/bin" "$app/usr/share/applications" \
+                   "$app/usr/share/icons/hicolor/scalable/apps"
+          cp target/release/freebv "$app/usr/bin/"
+          cp packaging/linux/freebv.desktop "$app/"
+          cp packaging/linux/freebv.desktop "$app/usr/share/applications/"
+          cp packaging/freebv.svg "$app/"
+          cp packaging/freebv.svg "$app/usr/share/icons/hicolor/scalable/apps/"
+          ln -s usr/bin/freebv "$app/AppRun"
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 \
+            ./appimagetool --no-appstream "$app" "dist/FreeBV-$VERSION-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.tar.gz
+            dist/*.AppImage
+
+  windows:
+    name: Windows x86_64
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p freebv-app
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $name = "freebv-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
+          Copy-Item target/release/freebv.exe, README.md, LICENSE "dist/$name/"
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+
+  macos:
+    name: macOS universal (arm64 + x86_64)
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build both architectures
+        run: |
+          cargo build --release --locked -p freebv-app --target aarch64-apple-darwin
+          cargo build --release --locked -p freebv-app --target x86_64-apple-darwin
+      - name: Package app bundle
+        run: |
+          app=dist/FreeBV.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          lipo -create -output "$app/Contents/MacOS/freebv" \
+            target/aarch64-apple-darwin/release/freebv \
+            target/x86_64-apple-darwin/release/freebv
+          short="${VERSION%%-*}"
+          sed -e "s/@SHORT_VERSION@/$short/" -e "s/@VERSION@/$VERSION/" \
+            packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          # Not notarized: an ad-hoc signature only, so Apple Silicon runs it.
+          codesign --force --deep --sign - "$app"
+          ditto -c -k --keepParent "$app" "dist/freebv-$VERSION-macos-universal.zip"
+          hdiutil create -volname FreeBV -srcfolder "$app" -ov -format UDZO \
+            "dist/freebv-$VERSION-macos-universal.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/*.zip
+            dist/*.dmg
+
+  publish:
+    name: Publish GitHub Release
+    needs: [version, linux, windows, macos]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+      - name: Create or update release
+        run: |
+          cat > notes.md <<EOF
+          Automated build of FreeBV $VERSION.
+
+          | System | Download |
+          |---|---|
+          | Linux x86_64 | \`FreeBV-$VERSION-x86_64.AppImage\` (make it executable and run), or the \`.tar.gz\` |
+          | Windows x86_64 | \`freebv-$VERSION-windows-x86_64.zip\`, unzip and run \`freebv.exe\` |
+          | macOS (Apple Silicon and Intel) | \`.dmg\` or \`.zip\` with \`FreeBV.app\` |
+
+          The macOS build is not notarized. The first time, right-click FreeBV.app and choose Open,
+          or run \`xattr -cr FreeBV.app\`.
+          EOF
+          flags=(--repo "$GITHUB_REPOSITORY" --title "FreeBV $VERSION" --notes-file notes.md --generate-notes)
+          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* --verify-tag "${flags[@]}"
+          fi

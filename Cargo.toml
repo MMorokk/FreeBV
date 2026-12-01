@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2021"
 rust-version = "1.80"
 license = "GPL-3.0-or-later"
@@ -11,8 +11,8 @@ repository = "https://github.com/MMorokk/FreeBV"
 authors = ["FreeBV contributors"]
 
 [workspace.dependencies]
-freebv-core = { path = "crates/freebv-core", version = "0.1.0" }
-freebv-formats = { path = "crates/freebv-formats", version = "0.1.0" }
+freebv-core = { path = "crates/freebv-core", version = "0.1.0-alpha.1" }
+freebv-formats = { path = "crates/freebv-formats", version = "0.1.0-alpha.1" }
 thiserror = "2"
 
 [workspace.lints.rust]
