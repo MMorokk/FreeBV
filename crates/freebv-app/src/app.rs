@@ -4072,6 +4072,112 @@ mod tests {
         assert_eq!(app.sel.net, Some(gnd_net));
     }
 
+    /// Panning or zooming the schematic stays put: the view must not jump
+    /// back to the whole page on later frames.
+    #[test]
+    fn schematic_view_keeps_pan_and_zoom() {
+        let root = std::env::var_os("FREEBV_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+            });
+        let board = root.join("brd/mlab-ALTIMET02.brd");
+        if !board.is_file() {
+            eprintln!("skipping: no {}", board.display());
+            return;
+        }
+        if let Err(e) = freebv_pdf::engine::engine() {
+            if std::env::var_os("FREEBV_REQUIRE_PDFIUM").is_some() {
+                panic!("{e}");
+            }
+            eprintln!("skipping: {e}");
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        app.open_now(&board).unwrap();
+        for _ in 0..3000 {
+            frame(&mut app, vec![]);
+            if app.sch.text().is_some() && app.sch.page_count() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for _ in 0..5 {
+            frame(&mut app, vec![]);
+        }
+        let home = app.sch.view();
+        let vp = app.sch.viewport();
+        let c = vp.center();
+
+        // Wheel zoom (Ctrl+wheel) in the middle of the page.
+        frame(&mut app, vec![Event::PointerMoved(c)]);
+        frame(
+            &mut app,
+            vec![
+                Event::PointerMoved(c),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, 3.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::COMMAND,
+                },
+            ],
+        );
+        let zoomed = app.sch.view();
+        eprintln!("home {home:?} zoomed {zoomed:?}");
+        assert!(zoomed.1 > home.1 * 1.1, "wheel did not zoom");
+
+        // Drag the page.
+        let mut ev = vec![Event::PointerButton {
+            pos: c,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }];
+        frame(&mut app, std::mem::take(&mut ev));
+        for i in 1..=10 {
+            frame(
+                &mut app,
+                vec![Event::PointerMoved(
+                    c + Vec2::new(10.0 * i as f32, 6.0 * i as f32),
+                )],
+            );
+        }
+        frame(
+            &mut app,
+            vec![Event::PointerButton {
+                pos: c + Vec2::new(100.0, 60.0),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let panned = app.sch.view();
+        eprintln!("panned {panned:?}");
+        assert!(panned.0 != zoomed.0, "drag did not pan");
+
+        // Idle frames, long enough for detail renders to land.
+        for _ in 0..200 {
+            frame(
+                &mut app,
+                vec![Event::PointerMoved(c + Vec2::new(100.0, 60.0))],
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let after = app.sch.view();
+        eprintln!("after {after:?}");
+        assert_eq!(after, panned, "the view moved by itself");
+    }
+
     #[test]
     fn schematic_links_both_ways() {
         let root = std::env::var_os("FREEBV_FIXTURES")
