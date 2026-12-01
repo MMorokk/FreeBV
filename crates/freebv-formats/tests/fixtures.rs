@@ -134,3 +134,62 @@ fn whitequark_brd2_matches_bvr3() {
     }
     assert!(compared > 1000, "only {compared} pins compared");
 }
+
+/// (file, vias, silkscreen items) for the GenCAD samples.
+const GENCAD_EXTRAS: &[(&str, usize, usize)] = &[
+    ("gencad/flypi.cad", 12, 528),
+    ("gencad/hexberry-v-20q100.cad", 230, 643),
+    ("gencad/meadow-f7-micro.cad", 493, 398),
+    ("gencad/stackchan-m5-pantilt.cad", 0, 90),
+];
+
+/// GenCAD samples carry pad shapes, vias and silkscreen. Pads must be the
+/// right way round: a pad turned the wrong way on a fine-pitch part covers
+/// its neighbours' centres.
+#[test]
+fn gencad_pads_vias_silkscreen() {
+    for &(rel, vias, silk) in GENCAD_EXTRAS {
+        let Some(b) = load(rel, Format::GenCad) else {
+            continue;
+        };
+        assert_eq!((b.vias.len(), b.silkscreen.len()), (vias, silk), "{rel}");
+        assert!(b.vias.iter().all(|v| v.net.is_some()), "{rel}: via net");
+        let shaped = b.pins.iter().filter(|p| p.shape.is_some()).count();
+        assert!(
+            shaped * 10 >= b.pins.len() * 9,
+            "{rel}: {shaped} shaped pads"
+        );
+        let mut overlapping = Vec::new();
+        for part in &b.parts {
+            for &a in &part.pins {
+                let pa = b.pin(a);
+                let Some(shape) = &pa.shape else { continue };
+                // Pads that share a pin number (thermal pads split in
+                // several, castellations) may overlap on purpose.
+                let hit = part
+                    .pins
+                    .iter()
+                    .map(|&o| b.pin(o))
+                    .any(|o| o.number != pa.number && shape.contains(pa.position, o.position));
+                if hit {
+                    overlapping.push(format!("{}.{}", part.name, pa.number));
+                }
+            }
+        }
+        // hexberry U8: the exposed pad covers paste-only "none" pins.
+        assert!(overlapping.len() <= 4, "{rel}: {overlapping:?}");
+        // Footprint artwork stays near the board. (Texts are not checked:
+        // KiCad exports hidden value texts too, some far off the board.)
+        let outline = freebv_core::Rect::from_points(b.outline.iter().flatten().copied())
+            .unwrap()
+            .expanded(500.0);
+        for s in &b.silkscreen {
+            let p = match &s.kind {
+                freebv_core::SilkKind::Path(p) => p[0],
+                freebv_core::SilkKind::Circle { center, .. } => *center,
+                freebv_core::SilkKind::Text(_) => continue,
+            };
+            assert!(outline.contains(p), "{rel}: silkscreen at {p:?}");
+        }
+    }
+}

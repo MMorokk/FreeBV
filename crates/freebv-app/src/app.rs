@@ -1251,7 +1251,12 @@ impl FreeBv {
                     ui.checkbox(&mut l.pins, "Pins");
                     ui.checkbox(&mut l.pin_fill, "Pin fill");
                     ui.checkbox(&mut l.pin1_marker, "Pin 1 marker");
+                    ui.checkbox(&mut l.pad_shapes, "Pad shapes");
+                    ui.checkbox(&mut l.drills, "Drill holes");
+                    ui.checkbox(&mut l.vias, "Vias");
                     ui.checkbox(&mut l.test_points, "Test points");
+                    ui.checkbox(&mut l.silkscreen, "Silkscreen");
+                    ui.checkbox(&mut l.silk_values, "Silkscreen value texts");
                     ui.separator();
                     ui.checkbox(&mut l.part_names, "Part names");
                     ui.checkbox(&mut l.part_values, "Part values");
@@ -1609,6 +1614,13 @@ impl FreeBv {
                 })
                 .map(Item::Pin)
                 .or_else(|| scene.nail_at(bp, aside, slack).map(Item::Nail))
+                .or_else(|| {
+                    self.settings
+                        .layers
+                        .vias
+                        .then(|| scene.via_at(bp, aside, slack).map(Item::Via))
+                        .flatten()
+                })
                 .or_else(|| scene.part_at(bp, aside, accept_part).map(Item::Part))
         });
         self.hover_board = hit;
@@ -1620,6 +1632,11 @@ impl FreeBv {
                 Some(Item::Part(part)) => self.actions.push(Action::SelectPart { part, add }),
                 Some(Item::Nail(n)) => {
                     if let Some(net) = scene.board.nails[n].net {
+                        self.actions.push(Action::SelectNet(net));
+                    }
+                }
+                Some(Item::Via(v)) => {
+                    if let Some(net) = scene.board.vias[v].net {
                         self.actions.push(Action::SelectNet(net));
                     }
                 }
@@ -2490,6 +2507,31 @@ fn copy_label(ui: &mut egui::Ui, text: &str, acts: &mut Vec<Action>) {
     }
 }
 
+/// Short text for a pad shape, sizes in mm.
+fn pad_description(shape: &freebv_core::PadShape) -> String {
+    use freebv_core::PadShape;
+    let mm = |v: f64| v * 0.0254;
+    match *shape {
+        PadShape::Circle { radius } => format!("round, {:.2} mm", mm(radius * 2.0)),
+        PadShape::Rect { width, height, .. } => {
+            format!("rectangle, {:.2} x {:.2} mm", mm(width), mm(height))
+        }
+        PadShape::Oval { width, height, .. } => {
+            format!("oval, {:.2} x {:.2} mm", mm(width), mm(height))
+        }
+        PadShape::Octagon { width, height, .. } => {
+            format!("octagon, {:.2} x {:.2} mm", mm(width), mm(height))
+        }
+        PadShape::Polygon(ref pts) => {
+            let r = freebv_core::Rect::from_points(pts.iter().copied());
+            match r {
+                Some(r) => format!("custom, {:.2} x {:.2} mm", mm(r.width()), mm(r.height())),
+                None => "custom".into(),
+            }
+        }
+    }
+}
+
 fn item_tooltip(ui: &mut egui::Ui, scene: &Scene, item: Item) {
     let b = &scene.board;
     match item {
@@ -2510,6 +2552,12 @@ fn item_tooltip(ui: &mut egui::Ui, scene: &Scene, item: Item) {
             if let Some(probe) = p.probe {
                 ui.label(format!("Probe: {probe}"));
             }
+            if let Some(shape) = &p.shape {
+                ui.label(format!("Pad: {}", pad_description(shape)));
+            }
+            if let Some(d) = p.drill {
+                ui.label(format!("Drill: {:.1} mil ({:.2} mm)", d, d * 0.0254));
+            }
             if let Some(v) = &part.value {
                 ui.label(format!("Part value: {v}"));
             }
@@ -2524,6 +2572,19 @@ fn item_tooltip(ui: &mut egui::Ui, scene: &Scene, item: Item) {
                 ui.label(format!("Package: {p}"));
             }
             ui.label(format!("{} pins, {:?} side", part.pins.len(), part.side));
+        }
+        Item::Via(i) => {
+            let v = &b.vias[i];
+            ui.strong("Via");
+            ui.label(format!(
+                "Net: {}",
+                v.net
+                    .map(|id| b.net(id).name.as_str())
+                    .unwrap_or("not connected")
+            ));
+            if let Some(d) = v.drill {
+                ui.label(format!("Drill: {:.1} mil ({:.2} mm)", d, d * 0.0254));
+            }
         }
         Item::Nail(i) => {
             let n = &b.nails[i];
@@ -2620,6 +2681,18 @@ fn context_menu(
                 ui.close();
             }
             ui.separator();
+        }
+        Some(Item::Via(i)) => {
+            if let Some(net) = b.vias[i].net {
+                if ui
+                    .button(format!("Select net {}", b.net(net).name))
+                    .clicked()
+                {
+                    acts.push(Action::SelectNet(net));
+                    ui.close();
+                }
+                ui.separator();
+            }
         }
         Some(Item::Nail(i)) => {
             if let Some(net) = b.nails[i].net {
@@ -2944,6 +3017,30 @@ mod tests {
                         && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
                 })
                 .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position), p.net));
+            // Clicking a via (away from any pin) selects its net.
+            let scene = app.scene.as_ref().unwrap();
+            let via = scene
+                .board
+                .vias
+                .iter()
+                .find(|v| {
+                    v.net.is_some()
+                        && v.side.visible_from(side)
+                        && vp.shrink(5.0).contains(xf.to_screen(v.position))
+                        && scene
+                            .pin_at(v.position, side, 3.0 / app.cam.scale, |_| true)
+                            .is_none()
+                        && scene
+                            .nail_at(v.position, side, 3.0 / app.cam.scale)
+                            .is_none()
+                })
+                .map(|v| (xf.to_screen(v.position), v.net));
+            if let Some((at, net)) = via {
+                frame(&mut app, click(at, PointerButton::Primary), Modifiers::NONE);
+                frame(&mut app, vec![], Modifiers::NONE);
+                assert_eq!(app.sel.net, net, "via on {}", path.display());
+            }
+
             if let Some((_, at, net)) = target {
                 frame(&mut app, click(at, PointerButton::Primary), Modifiers::NONE);
                 frame(&mut app, vec![], Modifiers::NONE);
