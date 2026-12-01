@@ -51,12 +51,37 @@ new lines. Unencrypted FZ files open without a key.
 
 All coordinates in the board model are mils (thousandths of an inch).
 
+## Installing
+
+Downloads are on the [Releases](https://github.com/MMorokk/FreeBV/releases) page.
+
+- **Windows:** run `freebv-<version>-windows-x86_64-setup.exe`. It installs for
+  your user without admin rights, adds a Start menu entry and an uninstaller,
+  and can open boardview files and PDFs with FreeBV (unticked by default).
+  The `.zip` is the portable version.
+- **Linux:** `install.sh` (in the release, and in `scripts/`) installs the
+  AppImage for your user under `~/.local`, with a menu entry, icon and file
+  types. No root needed; `--default` also makes FreeBV the default app for
+  boardview files, `--uninstall` removes it. You can also just run the AppImage.
+
+  ```sh
+  bash install.sh        # private repository: GITHUB_TOKEN=... bash install.sh
+  ```
+
+- **NixOS / Nix:** the repository is a flake. See [docs/NIX.md](docs/NIX.md);
+  on NixOS `install.sh` prints the same guide.
+- **macOS:** open the `.dmg` and drag FreeBV to Applications (not notarized
+  yet: right-click and choose Open the first time).
+
 ## Building
 
 ```sh
 cargo build --release
 cargo test
 ```
+
+On NixOS, `nix develop` (or `nix-shell`) gives a shell with the toolchain and
+run-time libraries.
 
 Open the viewer, optionally with a board:
 
