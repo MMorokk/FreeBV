@@ -74,6 +74,7 @@ jobs:
           mkdir -p "dist/$name"
           cp target/release/freebv README.md LICENSE "dist/$name/"
           cp packaging/linux/freebv.desktop packaging/freebv.svg "dist/$name/"
+          scripts/fetch-pdfium.sh "dist/$name" linux-x64
           tar -C dist -czf "dist/$name.tar.gz" "$name"
       - name: Package AppImage
         run: |
@@ -81,6 +82,7 @@ jobs:
           mkdir -p "$app/usr/bin" "$app/usr/share/applications" \
                    "$app/usr/share/icons/hicolor/scalable/apps"
           cp target/release/freebv "$app/usr/bin/"
+          scripts/fetch-pdfium.sh "$app/usr/lib" linux-x64
           cp packaging/linux/freebv.desktop "$app/"
           cp packaging/linux/freebv.desktop "$app/usr/share/applications/"
           cp packaging/freebv.svg "$app/"
@@ -118,6 +120,7 @@ jobs:
           $name = "freebv-$env:VERSION-windows-x86_64"
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
           Copy-Item target/release/freebv.exe, README.md, LICENSE "dist/$name/"
+          bash scripts/fetch-pdfium.sh "dist/$name" win-x64
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
       - uses: actions/upload-artifact@v4
         with:
@@ -150,6 +153,7 @@ jobs:
           lipo -create -output "$app/Contents/MacOS/freebv" \
             target/aarch64-apple-darwin/release/freebv \
             target/x86_64-apple-darwin/release/freebv
+          scripts/fetch-pdfium.sh "$app/Contents/Frameworks" mac-univ
           short="${VERSION%%-*}"
           sed -e "s/@SHORT_VERSION@/$short/" -e "s/@VERSION@/$VERSION/" \
             packaging/macos/Info.plist > "$app/Contents/Info.plist"

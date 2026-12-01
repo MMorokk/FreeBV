@@ -21,10 +21,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Fetch pdfium
+        shell: bash
+        run: scripts/fetch-pdfium.sh "$RUNNER_TEMP/pdfium"
       - name: Build
         run: cargo build --workspace --all-targets --locked
       - name: Test
-        run: cargo test --workspace --locked
+        shell: bash
+        # The schematic tests need pdfium; make them fail rather than skip.
+        env:
+          FREEBV_REQUIRE_PDFIUM: "1"
+        run: FREEBV_PDFIUM="$RUNNER_TEMP/pdfium" cargo test --workspace --locked
 
   lint:
     name: Format and Clippy
@@ -41,7 +48,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   msrv:
-    name: Minimum Rust version (libraries 1.80, app 1.95)
+    name: Minimum Rust version (libraries 1.80, PDF and app 1.95)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,5 +56,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       # The library crates keep a low MSRV; the viewer follows eframe's.
-      - run: cargo +1.80 check --workspace --exclude freebv-app --locked
-      - run: cargo +1.95 check -p freebv-app --locked
+      - run: cargo +1.80 check --workspace --exclude freebv-app --exclude freebv-pdf --locked
+      - run: cargo +1.95 check -p freebv-app -p freebv-pdf --locked

@@ -15,8 +15,9 @@ use crate::camera::{Camera, Xf};
 use crate::fz_key::{FzPrompt, PromptOutcome};
 use crate::render::{self, Highlight, Item, Palette};
 use crate::scene::Scene;
+use crate::schematic::{SchAction, SchematicPane};
 use crate::search::{self, Hit, MatchMode};
-use crate::settings::{FlipAnchor, HiddenMode, MinimapPlace, Settings};
+use crate::settings::{Dock, FlipAnchor, HiddenMode, MinimapPlace, Settings};
 
 const MAX_RECENT: usize = 12;
 const MAX_HISTORY: usize = 50;
@@ -40,7 +41,10 @@ pub enum Action {
     Open(PathBuf),
     SelectPin(PinId),
     SelectNet(NetId),
-    SelectPart { part: PartId, add: bool },
+    SelectPart {
+        part: PartId,
+        add: bool,
+    },
     ClearSelection,
     ViewPart(PartId),
     ZoomPart(PartId),
@@ -65,6 +69,19 @@ pub enum Action {
     ShowSearch,
     ShowMultisearch,
     ShowSettings,
+    /// Search the schematic for a board name. `source` says what it is
+    /// ("part R12").
+    FindInSchematic {
+        text: String,
+        source: String,
+    },
+    /// A name picked in the schematic: select it on the board.
+    PickFromSchematic(String),
+    OpenSchematicDialog,
+    OpenSchematic(PathBuf),
+    CloseSchematic,
+    ToggleSchematic,
+    ShowPartFind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,6 +179,9 @@ pub struct FreeBv {
     toast: Option<(String, f64)>,
     actions: Vec<Action>,
     hover_since: Option<(Item, f64)>,
+    pub sch: SchematicPane,
+    /// A schematic to open on the next frame (needs the egui context).
+    pending_schematic: Option<PathBuf>,
     /// Set by tests and headless runs: never open native dialogs.
     pub headless: bool,
 }
@@ -202,6 +222,8 @@ impl Default for FreeBv {
             toast: None,
             actions: Vec::new(),
             hover_since: None,
+            sch: SchematicPane::default(),
+            pending_schematic: None,
             headless: false,
         }
     }
@@ -301,6 +323,7 @@ impl FreeBv {
 
     fn install(&mut self, scene: Scene, photos: [Option<ColorImage>; 2]) {
         let path = scene.path.clone();
+        let path_for_schematic = path.clone();
         self.recent.retain(|p| p != &path);
         self.recent.insert(0, path);
         self.recent.truncate(MAX_RECENT);
@@ -327,6 +350,36 @@ impl FreeBv {
         self.pending_photos = photos;
         self.pending_fit = true;
         self.error = None;
+        self.auto_schematic(&path_for_schematic);
+    }
+
+    /// Opens the schematic remembered for this board, or a PDF named like it.
+    fn auto_schematic(&mut self, board: &Path) {
+        let s = &self.settings.schematic;
+        let remembered = s
+            .per_board
+            .get(&board.to_string_lossy().into_owned())
+            .filter(|p| p.is_file())
+            .cloned();
+        let pick = remembered.or_else(|| {
+            if s.auto_load {
+                freebv_pdf::auto_schematic(board)
+            } else {
+                None
+            }
+        });
+        match pick {
+            Some(p) if self.sch.path.as_ref() != Some(&p) => {
+                self.pending_schematic = Some(p);
+            }
+            Some(_) => {}
+            None => {
+                // A schematic for another board makes no sense here.
+                if self.sch.is_open() {
+                    self.sch.close();
+                }
+            }
+        }
     }
 
     fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
@@ -577,6 +630,97 @@ impl FreeBv {
                 self.multi.focus = true;
             }
             Action::ShowSettings => self.show_settings = true,
+            Action::FindInSchematic { text, source } => {
+                if !self.sch.is_open() {
+                    self.toast(ctx, "No schematic open: use Schematic > Open PDF");
+                    return;
+                }
+                self.settings.schematic.show = true;
+                self.sch.search(&text, &source, &self.settings.schematic);
+                if self.sch.text().is_some() {
+                    let msg = match (self.sch.hits.len(), &self.sch.variant) {
+                        (0, _) => format!("{source} not found in the schematic"),
+                        (n, Some(v)) => format!("{source}: {n} hits as {v}"),
+                        (n, None) => format!("{source}: {n} hits in the schematic"),
+                    };
+                    self.toast(ctx, msg);
+                }
+            }
+            Action::PickFromSchematic(name) => self.pick_from_schematic(ctx, &name),
+            Action::OpenSchematicDialog => {
+                if self.headless {
+                    return;
+                }
+                let mut dlg = rfd::FileDialog::new()
+                    .set_title("Open schematic")
+                    .add_filter("PDF", &["pdf", "PDF"]);
+                if let Some(dir) = self.scene.as_ref().and_then(|s| s.path.parent()) {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(p) = dlg.pick_file() {
+                    self.apply(ctx, Action::OpenSchematic(p));
+                }
+            }
+            Action::OpenSchematic(p) => {
+                if let Some(scene) = &self.scene {
+                    let key = scene.path.to_string_lossy().into_owned();
+                    self.settings.schematic.per_board.insert(key, p.clone());
+                }
+                self.settings.schematic.show = true;
+                self.sch.open(ctx, p);
+            }
+            Action::CloseSchematic => {
+                if let Some(scene) = &self.scene {
+                    let key = scene.path.to_string_lossy().into_owned();
+                    self.settings.schematic.per_board.remove(&key);
+                }
+                self.sch.close();
+            }
+            Action::ToggleSchematic => {
+                self.settings.schematic.show = !self.settings.schematic.show;
+            }
+            Action::ShowPartFind => {
+                self.sch.part_find.open = true;
+                if self.sch.part_find.folder.is_empty() {
+                    if let Some(dir) = self
+                        .sch
+                        .path
+                        .as_ref()
+                        .or(self.scene.as_ref().map(|s| &s.path))
+                        .and_then(|p| p.parent())
+                    {
+                        self.sch.part_find.folder = dir.display().to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Selects a name picked in the schematic on the board: a part with that
+    /// name, else a net, else a net matching one of the name's variants.
+    fn pick_from_schematic(&mut self, ctx: &egui::Context, name: &str) {
+        let Some(scene) = &self.scene else {
+            self.toast(ctx, format!("{name}: no board open"));
+            return;
+        };
+        match find_on_board(&scene.board, name) {
+            Some(BoardMatch::Part(part)) => {
+                self.apply(ctx, Action::SelectPart { part, add: false });
+                self.apply(ctx, Action::ZoomPart(part));
+                self.toast(ctx, format!("Part {name}"));
+            }
+            Some(BoardMatch::Net(net, how)) => {
+                self.apply(ctx, Action::SelectNet(net));
+                self.apply(ctx, Action::ZoomNet(net));
+                let shown = self.scene.as_ref().map(|s| s.board.net(net).name.clone());
+                let msg = match (how, shown) {
+                    (true, Some(n)) => format!("Net {n} (closest to {name})"),
+                    (_, Some(n)) => format!("Net {n}"),
+                    _ => String::new(),
+                };
+                self.toast(ctx, msg);
+            }
+            None => self.toast(ctx, format!("{name} is not on this board")),
         }
     }
 
@@ -625,6 +769,12 @@ impl FreeBv {
         self.apply_theme(&ctx);
         self.handle_input(&ctx);
 
+        if let Some(p) = self.pending_schematic.take() {
+            self.sch.open(&ctx, p);
+        }
+        self.sch.poll(&ctx, &self.settings.schematic);
+        self.sch.handle_keys(&ctx, &self.settings.schematic);
+
         self.menu_bar(ui);
         self.status_bar(ui);
         if self.settings.show_info_panel && self.scene.is_some() {
@@ -637,8 +787,12 @@ impl FreeBv {
             self.hover_panel = None;
             self.hover_panel_net = None;
         }
+        self.schematic_pane(ui);
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
 
+        let mut sch_acts = Vec::new();
+        self.sch.part_find_window(&ctx, &mut sch_acts);
+        self.sch_actions(&ctx, sch_acts);
         self.search_window(&ctx);
         self.multisearch_window(&ctx);
         self.settings_window(&ctx);
@@ -652,6 +806,115 @@ impl FreeBv {
         }
         if self.zoom_ring.is_some() || self.loading.is_some() {
             ctx.request_repaint();
+        }
+    }
+
+    /// The schematic pane, docked beside the board or in its own window.
+    fn schematic_pane(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let s = &self.settings.schematic;
+        if !s.show {
+            return;
+        }
+        let mut acts = Vec::new();
+        if s.popped_out {
+            let mut dock_back = false;
+            let sch = &mut self.sch;
+            let settings = &mut self.settings.schematic;
+            let title = if sch.path.is_some() {
+                format!("{} - FreeBV", sch.file_name())
+            } else {
+                "Schematic - FreeBV".to_string()
+            };
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("freebv-schematic"),
+                egui::ViewportBuilder::default()
+                    .with_title(title)
+                    .with_inner_size([900.0, 700.0]),
+                |ui, _class| {
+                    egui::CentralPanel::default_margins().show(ui, |ui| {
+                        acts = sch.ui(ui, settings, true);
+                    });
+                    if ui.input(|i| i.viewport().close_requested()) {
+                        dock_back = true;
+                    }
+                },
+            );
+            if dock_back {
+                self.settings.schematic.popped_out = false;
+            }
+        } else {
+            let avail = ui.available_rect_before_wrap();
+            let split = s.split.clamp(0.1, 0.9);
+            let sch = &mut self.sch;
+            let settings = &mut self.settings.schematic;
+            let resp = match settings.dock {
+                Dock::Right | Dock::Left => {
+                    let panel = if settings.dock == Dock::Right {
+                        egui::Panel::right("schematic")
+                    } else {
+                        egui::Panel::left("schematic")
+                    };
+                    panel
+                        .resizable(true)
+                        .default_size(avail.width() * split)
+                        .min_size(200.0)
+                        .show(ui, |ui| acts = sch.ui(ui, settings, false))
+                        .response
+                }
+                Dock::Bottom => {
+                    egui::Panel::bottom("schematic-bottom")
+                        .resizable(true)
+                        .default_size(avail.height() * split)
+                        .min_size(150.0)
+                        .show(ui, |ui| acts = sch.ui(ui, settings, false))
+                        .response
+                }
+            };
+            // Remember the split for the next run.
+            let frac = match settings.dock {
+                Dock::Bottom => resp.rect.height() / avail.height().max(1.0),
+                _ => resp.rect.width() / avail.width().max(1.0),
+            };
+            if frac.is_finite() && frac > 0.05 {
+                settings.split = frac;
+            }
+        }
+        self.sch_actions(&ctx, acts);
+    }
+
+    fn sch_actions(&mut self, ctx: &egui::Context, acts: Vec<SchAction>) {
+        for a in acts {
+            match a {
+                SchAction::Pick(name) => self.actions.push(Action::PickFromSchematic(name)),
+                SchAction::OpenDialog => self.actions.push(Action::OpenSchematicDialog),
+                SchAction::PickFolder => {
+                    if !self.headless {
+                        if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                            self.sch.part_find.folder = d.display().to_string();
+                        }
+                    }
+                }
+                SchAction::OpenHit(hit) => {
+                    // Open the matching board too, if it is not the one shown.
+                    let exts: Vec<&str> = freebv_formats::Format::ALL
+                        .iter()
+                        .flat_map(|f| f.extensions().iter().copied())
+                        .collect();
+                    if let Some(board) = freebv_pdf::board_for_schematic(&hit.path, &exts) {
+                        let same = self.scene.as_ref().is_some_and(|s| s.path == board);
+                        if !same {
+                            self.settings
+                                .schematic
+                                .per_board
+                                .insert(board.to_string_lossy().into_owned(), hit.path.clone());
+                            self.open(board);
+                        }
+                    }
+                    self.settings.schematic.show = true;
+                    self.sch.open_at(ctx, hit.path, hit.page, hit.cluster.rect);
+                }
+            }
         }
     }
 
@@ -1034,6 +1297,59 @@ impl FreeBv {
                         self.actions.push(Action::ClearSelection);
                     }
                 });
+                ui.menu_button("Schematic", |ui| {
+                    if ui.button("Open PDF…").clicked() {
+                        self.actions.push(Action::OpenSchematicDialog);
+                    }
+                    let board = self.scene.as_ref().map(|s| s.path.clone());
+                    ui.add_enabled_ui(board.is_some(), |ui| {
+                        ui.menu_button("PDFs next to this board", |ui| {
+                            let list = board
+                                .as_deref()
+                                .map(freebv_pdf::schematic_candidates)
+                                .unwrap_or_default();
+                            if list.is_empty() {
+                                ui.label("No PDFs in the board's folder");
+                            }
+                            for p in list.into_iter().take(30) {
+                                let name = p
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                let cur = self.sch.path.as_ref() == Some(&p);
+                                if ui.selectable_label(cur, name).clicked() {
+                                    self.actions.push(Action::OpenSchematic(p));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                    if ui
+                        .add_enabled(self.sch.is_open(), egui::Button::new("Close schematic"))
+                        .clicked()
+                    {
+                        self.actions.push(Action::CloseSchematic);
+                    }
+                    ui.separator();
+                    let mut show = self.settings.schematic.show;
+                    if ui.checkbox(&mut show, "Show schematic pane").changed() {
+                        self.actions.push(Action::ToggleSchematic);
+                    }
+                    ui.checkbox(&mut self.settings.schematic.popped_out, "In its own window");
+                    ui.menu_button("Dock", |ui| {
+                        for d in Dock::ALL {
+                            ui.radio_value(&mut self.settings.schematic.dock, d, d.label());
+                        }
+                    });
+                    ui.separator();
+                    if ui.button("Search schematic").clicked() {
+                        self.settings.schematic.show = true;
+                        self.sch.focus_search();
+                    }
+                    if ui.button("Part Find…").clicked() {
+                        self.actions.push(Action::ShowPartFind);
+                    }
+                });
                 ui.menu_button("Help", |ui| {
                     if ui.button("About FreeBV").clicked() {
                         self.show_about = true;
@@ -1331,8 +1647,19 @@ impl FreeBv {
                 }
             }
         }
+        // Right click on a part or pin searches the schematic, when one is
+        // open; Shift+right click (or right click on empty board) still
+        // opens the menu.
+        let mut suppress_menu = false;
         if response.secondary_clicked() {
             self.context_target = hit;
+            let shift = ui.input(|i| i.modifiers.shift);
+            if self.settings.schematic.right_click_search && self.sch.is_open() && !shift {
+                if let Some(a) = hit.and_then(|h| schematic_query(scene, h)) {
+                    self.actions.push(a);
+                    suppress_menu = true;
+                }
+            }
         }
 
         // Draw each side.
@@ -1403,9 +1730,12 @@ impl FreeBv {
         // Context menu.
         let target = self.context_target;
         let mut acts = Vec::new();
-        response.context_menu(|ui| {
-            context_menu(ui, scene, target, &mut acts);
-        });
+        let has_sch = self.sch.is_open();
+        if !suppress_menu {
+            response.context_menu(|ui| {
+                context_menu(ui, scene, target, has_sch, &mut acts);
+            });
+        }
         self.actions.extend(acts);
 
         if self.settings.show_minimap {
@@ -1566,6 +1896,7 @@ impl FreeBv {
         let mut hover_item: Option<Item> = None;
         let mut hover_net: Option<NetId> = None;
         let board_hover = self.hover_board;
+        let has_sch = self.sch.is_open();
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading(scene.file_name());
@@ -1587,6 +1918,17 @@ impl FreeBv {
                     copy_label(ui, &n.name, &mut acts);
                     if ui.small_button("Zoom").clicked() {
                         acts.push(Action::ZoomNet(net));
+                    }
+                    if ui
+                        .add_enabled(has_sch, egui::Button::new("Schematic").small())
+                        .on_hover_text("Find this net in the schematic")
+                        .on_disabled_hover_text("Open a schematic first (Schematic > Open PDF)")
+                        .clicked()
+                    {
+                        acts.push(Action::FindInSchematic {
+                            text: n.name.clone(),
+                            source: format!("Net {}", n.name),
+                        });
                     }
                 });
                 if scene.ground[net.index()] {
@@ -1670,8 +2012,17 @@ impl FreeBv {
                     if ui.small_button("Zoom").on_hover_text("Zoom to this part").clicked() {
                         acts.push(Action::ZoomPart(part));
                     }
-                    ui.add_enabled(false, egui::Button::new("Schematic").small())
-                        .on_disabled_hover_text("Schematic linking arrives with the PDF viewer");
+                    if ui
+                        .add_enabled(has_sch, egui::Button::new("Schematic").small())
+                        .on_hover_text("Find this part in the schematic")
+                        .on_disabled_hover_text("Open a schematic first (Schematic > Open PDF)")
+                        .clicked()
+                    {
+                        acts.push(Action::FindInSchematic {
+                            text: p.name.clone(),
+                            source: format!("Part {}", p.name),
+                        });
+                    }
                     if ui.small_button("Prefix").on_hover_text(format!("Highlight every {} part", info.prefix)).clicked() {
                         acts.push(Action::PrefixGroup(part));
                     }
@@ -2081,9 +2432,12 @@ impl FreeBv {
                     });
                 ui.separator();
                 if ui.button("Restore defaults").clicked() {
-                    // Keep the user's FZ key; it is not a preference.
+                    // Keep the user's own data: the FZ key and the schematic
+                    // chosen for each board are not preferences.
                     let key = s.fz_key.take();
+                    let per_board = std::mem::take(&mut s.schematic.per_board);
                     *s = Settings { fz_key: key, ..Settings::default() };
+                    s.schematic.per_board = per_board;
                 }
             });
         self.show_settings = open;
@@ -2245,8 +2599,24 @@ fn item_tooltip(ui: &mut egui::Ui, scene: &Scene, item: Item) {
     }
 }
 
-fn context_menu(ui: &mut egui::Ui, scene: &Scene, target: Option<Item>, acts: &mut Vec<Action>) {
+fn context_menu(
+    ui: &mut egui::Ui,
+    scene: &Scene,
+    target: Option<Item>,
+    has_sch: bool,
+    acts: &mut Vec<Action>,
+) {
     let b = &scene.board;
+    if let Some(a) = target.and_then(|t| schematic_query(scene, t)) {
+        let label = match &a {
+            Action::FindInSchematic { source, .. } => format!("Find {source} in schematic"),
+            _ => String::new(),
+        };
+        if ui.add_enabled(has_sch, egui::Button::new(label)).clicked() {
+            acts.push(a);
+            ui.close();
+        }
+    }
     match target {
         Some(Item::Pin(pin)) => {
             let p = b.pin(pin);
@@ -2351,6 +2721,90 @@ fn context_menu(ui: &mut egui::Ui, scene: &Scene, target: Option<Item>, acts: &m
             ui.close();
         }
     }
+}
+
+/// The schematic search for a board item: a part's name, or a pin's, test
+/// point's or via's net.
+fn schematic_query(scene: &Scene, item: Item) -> Option<Action> {
+    let b = &scene.board;
+    let (text, source) = match item {
+        Item::Part(p) => {
+            let n = &b.part(p).name;
+            (n.clone(), format!("Part {n}"))
+        }
+        Item::Pin(pin) => match b.pin(pin).net {
+            Some(net) => {
+                let n = &b.net(net).name;
+                (n.clone(), format!("Net {n}"))
+            }
+            None => {
+                let n = &b.part(b.pin(pin).part).name;
+                (n.clone(), format!("Part {n}"))
+            }
+        },
+        Item::Nail(i) => {
+            let n = &b.net(b.nails[i].net?).name;
+            (n.clone(), format!("Net {n}"))
+        }
+        Item::Via(i) => {
+            let n = &b.net(b.vias[i].net?).name;
+            (n.clone(), format!("Net {n}"))
+        }
+    };
+    (!text.is_empty()).then_some(Action::FindInSchematic { text, source })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoardMatch {
+    Part(PartId),
+    /// The net, and whether only a name variant matched.
+    Net(NetId, bool),
+}
+
+/// Finds a name from the schematic on the board.
+fn find_on_board(board: &freebv_core::Board, name: &str) -> Option<BoardMatch> {
+    use freebv_pdf::search::{strip_marks, unescape, variants};
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(i) = board
+        .parts
+        .iter()
+        .position(|p| p.name.eq_ignore_ascii_case(name))
+    {
+        return Some(BoardMatch::Part(PartId(i as u32)));
+    }
+    let norm = |s: &str| {
+        let s = unescape(s);
+        let s = strip_marks(&s);
+        s.rsplit('/').next().unwrap_or(s).to_uppercase()
+    };
+    let key = norm(name);
+    let nets = &board.nets;
+    if let Some(i) = nets
+        .iter()
+        .position(|n| unescape(&n.name).eq_ignore_ascii_case(name))
+        .or_else(|| nets.iter().position(|n| norm(&n.name) == key))
+    {
+        return Some(BoardMatch::Net(NetId(i as u32), false));
+    }
+    for v in variants(name) {
+        let vk = v.name.to_uppercase();
+        let found = nets.iter().position(|n| {
+            let nn = norm(&n.name);
+            if v.suffixed {
+                nn.strip_prefix(&vk)
+                    .is_some_and(|r| r.len() > 1 && r.starts_with('_'))
+            } else {
+                nn == vk
+            }
+        });
+        if let Some(i) = found {
+            return Some(BoardMatch::Net(NetId(i as u32), true));
+        }
+    }
+    None
 }
 
 fn open_in_file_manager(dir: &Path) -> std::io::Result<()> {
@@ -2689,5 +3143,164 @@ mod tests {
         assert_eq!(app.cam.rotation, 1);
         assert_eq!(app.cam.side, Side::Bottom);
         assert_eq!(app.recent.len(), 1);
+    }
+
+    #[test]
+    fn names_from_the_schematic_find_board_items() {
+        use freebv_core::{BoardBuilder, PartSpec, PinSpec};
+        let mut b = BoardBuilder::new();
+        let p = b.add_part(PartSpec::new("R12", Side::Top));
+        b.add_pin(p, PinSpec::at(Point::new(0.0, 0.0)).net("/sensors/SDA"));
+        b.add_pin(p, PinSpec::at(Point::new(10.0, 0.0)).net("PP3V3_S5"));
+        b.add_pin(p, PinSpec::at(Point::new(20.0, 0.0)).net("PP1V8_REG"));
+        b.add_pin(p, PinSpec::at(Point::new(30.0, 0.0)).net("MOSI{slash}SDA"));
+        let board = b.finish();
+        let net = |n: &str| NetId(board.nets.iter().position(|x| x.name == n).unwrap() as u32);
+        assert_eq!(
+            find_on_board(&board, "r12"),
+            Some(BoardMatch::Part(PartId(0)))
+        );
+        assert_eq!(
+            find_on_board(&board, "SDA"),
+            Some(BoardMatch::Net(net("/sensors/SDA"), false))
+        );
+        assert_eq!(
+            find_on_board(&board, "PP3V3_S5"),
+            Some(BoardMatch::Net(net("PP3V3_S5"), false))
+        );
+        // Schematic name longer or shorter than the board's.
+        assert_eq!(
+            find_on_board(&board, "PP3V3_S5_SW"),
+            Some(BoardMatch::Net(net("PP3V3_S5"), true))
+        );
+        assert_eq!(
+            find_on_board(&board, "PP1V8"),
+            Some(BoardMatch::Net(net("PP1V8_REG"), true))
+        );
+        assert_eq!(
+            find_on_board(&board, "MOSI/SDA"),
+            Some(BoardMatch::Net(net("MOSI{slash}SDA"), false))
+        );
+        assert_eq!(find_on_board(&board, "U99"), None);
+        assert_eq!(find_on_board(&board, " "), None);
+    }
+
+    /// Opens a sample board with its schematic, searches a part from the
+    /// board, right clicks the hit in the PDF and checks the board selection.
+    /// Needs pdfium; skips without it unless FREEBV_REQUIRE_PDFIUM is set.
+    #[test]
+    fn schematic_links_both_ways() {
+        let root = std::env::var_os("FREEBV_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+            });
+        let board = root.join("brd/mlab-ALTIMET02.brd");
+        if !board.is_file() {
+            eprintln!("skipping: no {}", board.display());
+            return;
+        }
+        if let Err(e) = freebv_pdf::engine::engine() {
+            if std::env::var_os("FREEBV_REQUIRE_PDFIUM").is_some() {
+                panic!("{e}");
+            }
+            eprintln!("skipping: {e}");
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        app.open_now(&board).unwrap();
+        // The schematic named like the board opens by itself.
+        for _ in 0..3000 {
+            frame(&mut app, vec![]);
+            if app.sch.text().is_some() && app.sch.page_count() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let sch = app.sch.path.clone().expect("schematic opened");
+        assert!(sch
+            .to_string_lossy()
+            .ends_with("mlab-ALTIMET02-schematic.pdf"));
+        assert!(app.sch.text().is_some(), "text extraction did not finish");
+
+        // Board to schematic, as the info panel button does.
+        app.actions.push(Action::FindInSchematic {
+            text: "R2".into(),
+            source: "Part R2".into(),
+        });
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        assert!(!app.sch.hits.is_empty(), "R2 not found in the schematic");
+        assert_eq!(app.sch.hits[0].text, "R2");
+
+        // Schematic to board: right click the hit.
+        let at = app.sch.current_hit_screen().expect("hit on screen");
+        frame(&mut app, click(at, PointerButton::Secondary));
+        frame(&mut app, vec![]);
+        let scene = app.scene.as_ref().unwrap();
+        let names: Vec<&str> = app
+            .sel
+            .parts
+            .iter()
+            .map(|&p| scene.board.part(p).name.as_str())
+            .collect();
+        assert_eq!(names, ["R2"]);
+
+        // Right click on the board searches the schematic.
+        app.sch.hits.clear();
+        let (vp, side) = app.main_vp;
+        let xf = Xf::new(app.cam, side, vp);
+        let gnd = scene
+            .board
+            .pins
+            .iter()
+            .enumerate()
+            .find(|(i, p)| {
+                p.net.is_some_and(|n| scene.board.net(n).name == "GND")
+                    && p.side.visible_from(side)
+                    && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                    && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+            })
+            .map(|(_, p)| xf.to_screen(p.position));
+        if let Some(at) = gnd {
+            frame(&mut app, click(at, PointerButton::Secondary));
+            frame(&mut app, vec![]);
+            assert!(
+                !app.sch.hits.is_empty(),
+                "GND not found from a board right click"
+            );
+            assert!(app
+                .sch
+                .hits
+                .iter()
+                .all(|h| h.text.eq_ignore_ascii_case("GND")));
+        }
+
+        // Paging, hit stepping, every dock position and the pop-out window.
+        frame(&mut app, vec![key(Key::F3, Modifiers::NONE)]);
+        frame(&mut app, vec![key(Key::PageDown, Modifiers::NONE)]);
+        for d in Dock::ALL {
+            app.settings.schematic.dock = d;
+            frame(&mut app, vec![]);
+        }
+        app.settings.schematic.popped_out = true;
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        app.settings.schematic.popped_out = false;
+        app.settings.schematic.invert = true;
+        app.settings.schematic.hit_style = crate::settings::HitStyle::Outline;
+        app.actions.push(Action::ShowPartFind);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        assert!(app.sch.part_find.open);
+        assert!(!app.sch.part_find.folder.is_empty());
     }
 }
