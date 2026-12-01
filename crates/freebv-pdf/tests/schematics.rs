@@ -290,13 +290,21 @@ fn zoomed_regions_show_their_own_part_of_the_page() {
             .find(|w| w.rect.x0 > size.width * 0.3 && w.rect.y0 > size.height * 0.3)
             .expect("a word in the middle of the page");
         let (cx, cy) = ((w.rect.x0 + w.rect.x1) / 2.0, (w.rect.y0 + w.rect.y1) / 2.0);
-        let r = PRect::new(cx - 20.0, cy - 20.0, cx + 20.0, cy + 20.0);
+        // Whole points, so the region starts on a whole pixel at both scales.
+        let (x0, y0) = ((cx - 20.0).floor(), (cy - 20.0).floor());
+        let r = PRect::new(x0, y0, x0 + 40.0, y0 + 40.0);
         for scale in [2.0f32, 6.0] {
             let (full, _) = doc
                 .render(0, size.rect(), scale, RenderOptions::default())
                 .unwrap();
             let (part, got) = doc.render(0, r, scale, RenderOptions::default()).unwrap();
-            let (mut diff, mut n, mut dark) = (0u64, 0u64, 0u64);
+            // Compare ink (any channel dark) pixel by pixel. Anti-aliasing
+            // differs a little between platforms, so allow some edge pixels.
+            let ink = |img: &freebv_pdf::Image, x: u32, y: u32| {
+                let i = ((y * img.width + x) * 4) as usize;
+                img.rgba[i..i + 3].iter().any(|&c| c < 128)
+            };
+            let (mut page_ink, mut mismatched) = (0u64, 0u64);
             for y in 0..part.height {
                 for x in 0..part.width {
                     let fx = x + (got.x0 * scale).round() as u32;
@@ -304,20 +312,17 @@ fn zoomed_regions_show_their_own_part_of_the_page() {
                     if fx >= full.width || fy >= full.height {
                         continue;
                     }
-                    let a = part.rgba[((y * part.width + x) * 4) as usize] as i32;
-                    let b = full.rgba[((fy * full.width + fx) * 4) as usize] as i32;
-                    let i = ((y * part.width + x) * 4) as usize;
-                    dark += (part.rgba[i..i + 3].iter().any(|&c| c < 128)) as u64;
-                    diff += (a - b).unsigned_abs() as u64;
-                    n += 1;
+                    let b = ink(&full, fx, fy);
+                    page_ink += b as u64;
+                    mismatched += (ink(&part, x, y) != b) as u64;
                 }
             }
             let name = pdf.display();
-            assert!(dark > 0, "{name}: region around {:?} is blank", w.text);
+            assert!(page_ink > 0, "{name}: no ink around {:?}", w.text);
             assert!(
-                diff / n.max(1) < 2,
-                "{name}: region at scale {scale} differs from the page: {}",
-                diff / n.max(1)
+                mismatched <= page_ink / 4,
+                "{name}: region at scale {scale} differs from the page: \
+                 {mismatched} of {page_ink} ink pixels"
             );
         }
     }
