@@ -23,3 +23,9 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+
+# egui, epaint, wgpu and the PDF and image decoders are many times slower
+# unoptimised, so a plain `cargo run` felt laggy. Dependencies are optimised
+# in dev builds too; the workspace's own crates stay quick to rebuild.
+[profile.dev.package."*"]
+opt-level = 2

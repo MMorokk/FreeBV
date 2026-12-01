@@ -200,6 +200,16 @@ pub struct FreeBv {
     themed: bool,
     /// Last window title sent, so it is only sent when it changes.
     title: String,
+    /// Associated nets and links of the selected net, worked out once per
+    /// selection instead of every frame.
+    net_lists: Option<NetLists>,
+}
+
+/// The info panel's lists for one selected net.
+struct NetLists {
+    net: NetId,
+    associated: Vec<NetId>,
+    links: Vec<(PartId, Option<NetId>)>,
 }
 
 impl Default for FreeBv {
@@ -244,6 +254,7 @@ impl Default for FreeBv {
             headless: false,
             show_shortcuts: false,
             themed: false,
+            net_lists: None,
             title: String::new(),
         }
     }
@@ -363,6 +374,7 @@ impl FreeBv {
         };
         self.scene = Some(scene);
         self.search.cache = Default::default();
+        self.net_lists = None;
         self.sel = Selection::default();
         self.extra_parts.clear();
         self.history.clear();
@@ -1757,7 +1769,8 @@ impl FreeBv {
             self.cam.pan_pixels(aside, avp, response.drag_delta());
         }
         if let Some(p) = hover_pos {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let line_px = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+            let (scroll, zoom) = ui.input(|i| wheel_and_pinch(i, line_px));
             let mut factor = zoom as f64;
             if scroll != 0.0 {
                 factor *= self.settings.zoom_step.powf(scroll as f64 / 50.0);
@@ -2211,6 +2224,16 @@ impl FreeBv {
 
     fn info_panel(&mut self, ui: &mut egui::Ui) {
         let Some(scene) = &self.scene else { return };
+        if let Some(net) = self.sel.net {
+            if self.net_lists.as_ref().map(|l| l.net) != Some(net) {
+                self.net_lists = Some(NetLists {
+                    net,
+                    associated: scene.associated_nets(net),
+                    links: scene.links_on_net(net),
+                });
+            }
+        }
+        let net_lists = self.net_lists.as_ref();
         let board = &scene.board;
         let mut acts: Vec<Action> = Vec::new();
         let mut hover_item: Option<Item> = None;
@@ -2254,12 +2277,14 @@ impl FreeBv {
                 if scene.ground[net.index()] {
                     ui.label(RichText::new("Ground net: no net web.").small().italics());
                 }
-                let assoc = scene.associated_nets(net);
+                let lists = net_lists.filter(|l| l.net == net);
+                let assoc = lists.map_or(&[][..], |l| &l.associated[..]);
                 if !assoc.is_empty() {
                     egui::CollapsingHeader::new(format!("Associated nets ({})", assoc.len()))
                         .default_open(true)
                         .show(ui, |ui| {
-                            for a in assoc {
+                            lazy_rows(ui, assoc.len(), |ui, i| {
+                                let a = assoc[i];
                                 let r = ui.selectable_label(false, &board.net(a).name);
                                 if r.hovered() {
                                     hover_net = Some(a);
@@ -2267,15 +2292,16 @@ impl FreeBv {
                                 if r.clicked() {
                                     acts.push(Action::SelectNet(a));
                                 }
-                            }
+                            });
                         });
                 }
-                let links = scene.links_on_net(net);
+                let links = lists.map_or(&[][..], |l| &l.links[..]);
                 if !links.is_empty() {
                     egui::CollapsingHeader::new(format!("Links on the net ({})", links.len()))
                         .default_open(false)
                         .show(ui, |ui| {
-                            for (part, other) in links {
+                            lazy_rows(ui, links.len(), |ui, i| {
+                                let (part, other) = links[i];
                                 let other = other.map(|o| board.net(o).name.as_str()).unwrap_or("not connected");
                                 let txt = format!("{}  ->  {}", board.part(part).name, other);
                                 let r = ui.selectable_label(board_hover == Some(Item::Part(part)), txt);
@@ -2286,13 +2312,14 @@ impl FreeBv {
                                     acts.push(Action::SelectPart { part, add: false });
                                     acts.push(Action::ViewPart(part));
                                 }
-                            }
+                            });
                         });
                 }
                 egui::CollapsingHeader::new(format!("Pins on the net ({})", n.pins.len()))
                     .default_open(true)
                     .show(ui, |ui| {
-                        for &pin in n.pins.iter().take(2000) {
+                        lazy_rows(ui, n.pins.len().min(2000), |ui, i| {
+                            let pin = n.pins[i];
                             let p = board.pin(pin);
                             let mut txt = format!("{}.{}", board.part(p.part).name, p.number);
                             if let Some(name) = p.name.as_ref().filter(|n| **n != p.number) {
@@ -2309,7 +2336,7 @@ impl FreeBv {
                                 acts.push(Action::SelectPin(pin));
                                 acts.push(Action::CentrePin(pin));
                             }
-                        }
+                        });
                         if n.pins.len() > 2000 {
                             ui.label(format!("… and {} more", n.pins.len() - 2000));
                         }
@@ -2374,7 +2401,8 @@ impl FreeBv {
                     .id_salt(("pins-of", part.0))
                     .default_open(p.pins.len() <= 16)
                     .show(ui, |ui| {
-                        for &pin in &p.pins {
+                        lazy_rows(ui, p.pins.len(), |ui, i| {
+                            let pin = p.pins[i];
                             let pn = board.pin(pin);
                             let net = board.pin_net_name(pin).unwrap_or("—");
                             let txt = format!("{}  {}", pn.number, net);
@@ -2385,7 +2413,7 @@ impl FreeBv {
                             if r.clicked() {
                                 acts.push(Action::SelectPin(pin));
                             }
-                        }
+                        });
                     });
                 ui.separator();
             }
@@ -3346,6 +3374,71 @@ fn context_menu(
         if ui.button(label).clicked() {
             acts.push(act);
             ui.close();
+        }
+    }
+}
+
+/// Mouse wheel movement (points, up is positive) and pinch zoom factor
+/// this frame, for zooming the board.
+///
+/// egui's `smooth_scroll_delta` spreads each wheel notch over about a
+/// tenth of a second, and Ctrl+wheel goes through the same smoothing into
+/// `zoom_delta`. On the board that read as zoom lagging behind the wheel,
+/// so the wheel events are read directly. `line_px` is egui's
+/// `line_scroll_speed`, points per wheel line. Shift+wheel stays unused, as
+/// before.
+pub(crate) fn wheel_and_pinch(i: &egui::InputState, line_px: f32) -> (f32, f32) {
+    let mut scroll = 0.0;
+    let mut pinch = 1.0;
+    for e in &i.events {
+        match e {
+            egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                phase: egui::TouchPhase::Move,
+                ..
+            } if !modifiers.shift => {
+                scroll += match unit {
+                    egui::MouseWheelUnit::Point => delta.y,
+                    egui::MouseWheelUnit::Line => delta.y * line_px,
+                    egui::MouseWheelUnit::Page => delta.y * i.viewport_rect().height(),
+                };
+            }
+            egui::Event::Zoom(f) => pinch *= f,
+            _ => {}
+        }
+    }
+    let pinch = i.multi_touch().map_or(pinch, |t| t.zoom_delta);
+    (scroll, pinch)
+}
+
+/// Draws rows `0..n` of a list with `row`, but only the rows inside the
+/// clip rect: the others just take their height. A ground net's pin list
+/// is thousands of labels that used to be laid out every frame.
+///
+/// Every row is assumed to be as tall as the first one.
+fn lazy_rows(ui: &mut egui::Ui, n: usize, mut row: impl FnMut(&mut egui::Ui, usize)) {
+    if n == 0 {
+        return;
+    }
+    let top = ui.cursor().min.y;
+    row(ui, 0);
+    let step = (ui.cursor().min.y - top).max(1.0);
+    let mut i = 1;
+    while i < n {
+        let y = ui.cursor().min.y;
+        let clip = ui.clip_rect();
+        if y + step < clip.min.y {
+            let k = (((clip.min.y - y) / step) as usize).clamp(1, n - i);
+            ui.add_space(k as f32 * step);
+            i += k;
+        } else if y > clip.max.y {
+            ui.add_space((n - i) as f32 * step);
+            break;
+        } else {
+            row(ui, i);
+            i += 1;
         }
     }
 }

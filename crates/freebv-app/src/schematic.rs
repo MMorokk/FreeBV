@@ -732,20 +732,24 @@ impl SchematicPane {
         }
         let hover = response.hover_pos();
         if let Some(p) = hover {
-            let (scroll, zoom, ctrl) =
-                ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.command));
-            if (zoom - 1.0).abs() > 1e-4 {
-                self.zoom_by(zoom, Some(p));
+            let line_px = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+            let (wheel, pinch, scroll, ctrl) = ui.input(|i| {
+                let (wheel, pinch) = crate::app::wheel_and_pinch(i, line_px);
+                (wheel, pinch, i.smooth_scroll_delta, i.modifiers.command)
+            });
+            if (pinch - 1.0).abs() > 1e-4 {
+                self.zoom_by(pinch, Some(p));
             }
-            // egui turns Ctrl+wheel into zoom_delta already; plain wheel
-            // arrives as scroll.
-            if scroll != Vec2::ZERO && !ctrl {
-                if s.wheel_zooms {
-                    self.zoom_by(s.zoom_rate.powf(scroll.y / 50.0), Some(p));
-                } else {
-                    self.center.0 -= scroll.x / self.zoom;
-                    self.center.1 -= scroll.y / self.zoom;
+            // Wheel zoom (Ctrl+wheel, or the plain wheel when set to zoom)
+            // follows the wheel at once; wheel panning keeps egui's
+            // smoothing.
+            if ctrl || s.wheel_zooms {
+                if wheel != 0.0 {
+                    self.zoom_by(s.zoom_rate.powf(wheel / 50.0), Some(p));
                 }
+            } else if scroll != Vec2::ZERO {
+                self.center.0 -= scroll.x / self.zoom;
+                self.center.1 -= scroll.y / self.zoom;
             }
         }
         if response.hovered() || response.has_focus() {

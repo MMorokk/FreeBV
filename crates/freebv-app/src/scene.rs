@@ -161,18 +161,29 @@ impl Grid {
         }
     }
 
-    /// Ids whose cells touch `r`. May contain duplicates for items that span
-    /// several cells.
+    /// Ids whose cells touch `r`, each once, in ascending order.
     pub fn query(&self, r: Rect, out: &mut Vec<u32>) {
+        self.query_cells(r, out);
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    /// Ids in the cells `r` touches, in cell order. Each id appears once
+    /// when every item was put in a single cell ([`Grid::insert_point`]).
+    fn query_cells(&self, r: Rect, out: &mut Vec<u32>) {
         out.clear();
         let (x0, y0, x1, y1) = self.cell_range(r);
         for y in y0..=y1 {
-            for x in x0..=x1 {
-                out.extend_from_slice(&self.cells[y * self.cols + x]);
+            let row = y * self.cols;
+            for cell in &self.cells[row + x0..=row + x1] {
+                out.extend_from_slice(cell);
             }
         }
-        out.sort_unstable();
-        out.dedup();
+    }
+
+    /// Puts an item in the one cell holding `p`.
+    fn insert_point(&mut self, p: Point, id: u32) {
+        self.insert(Rect { min: p, max: p }, id);
     }
 }
 
@@ -286,16 +297,13 @@ impl Scene {
             })
             .collect();
 
+        // Pins go in the cell of their centre only, and queries grow by
+        // the largest pad instead: no id is listed twice, so a query needs
+        // no sort or dedup. Zoomed out on a big board that sort was half
+        // the cost of drawing the pins.
         let mut pin_grid = Grid::new(bounds, board.pins.len());
         for (i, pin) in board.pins.iter().enumerate() {
-            let r = pin_extent[i];
-            pin_grid.insert(
-                Rect {
-                    min: Point::new(pin.position.x - r, pin.position.y - r),
-                    max: Point::new(pin.position.x + r, pin.position.y + r),
-                },
-                i as u32,
-            );
+            pin_grid.insert_point(pin.position, i as u32);
         }
         let mut part_grid = Grid::new(bounds, board.parts.len());
         for (i, info) in parts.iter().enumerate() {
@@ -369,9 +377,11 @@ impl Scene {
             .unwrap_or_else(|| self.path.display().to_string())
     }
 
-    /// Pins whose pads touch `r`.
+    /// Pins whose pads may touch `r` (a superset: callers test the pads),
+    /// each once, in no particular order.
     pub fn pins_in(&self, r: Rect, out: &mut Vec<u32>) {
-        self.pin_grid.query(r, out);
+        self.pin_grid
+            .query_cells(r.expanded(self.max_pin_radius), out);
     }
 
     /// Parts whose bounds touch `r`.
@@ -477,6 +487,7 @@ impl Scene {
     /// "links" (series resistors, inductors, fuses) shown in the info panel.
     pub fn links_on_net(&self, net: NetId) -> Vec<(PartId, Option<NetId>)> {
         let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for &pin in &self.board.net(net).pins {
             let part_id = self.board.pin(pin).part;
             let part = self.board.part(part_id);
@@ -488,7 +499,7 @@ impl Scene {
             if other_net == Some(net) {
                 continue;
             }
-            if !out.iter().any(|(p, _)| *p == part_id) {
+            if seen.insert(part_id) {
                 out.push((part_id, other_net));
             }
         }
