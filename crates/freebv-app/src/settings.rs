@@ -185,6 +185,7 @@ pub struct Settings {
     pub fz_key: Option<String>,
     pub schematic: SchematicSettings,
     pub trace: TraceSettings,
+    pub updates: crate::update::UpdateSettings,
 }
 
 /// How the pads of a selected net are joined on screen.
@@ -367,6 +368,7 @@ impl Default for Settings {
             fz_key: None,
             schematic: SchematicSettings::default(),
             trace: TraceSettings::default(),
+            updates: Default::default(),
         }
     }
 }
