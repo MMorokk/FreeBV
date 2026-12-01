@@ -6,7 +6,8 @@ use freebv_core::{NetId, PartId, PinId, Point, Side, SilkKind};
 
 use crate::camera::Xf;
 use crate::scene::{PadGeom, Scene, NAIL_RADIUS};
-use crate::settings::{HiddenMode, Settings};
+use crate::settings::{HiddenMode, NetLines, Settings};
+use crate::tracing::TraceView;
 
 /// Something on the board the mouse can point at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +130,9 @@ pub struct Highlight<'a> {
     pub hover: Option<Item>,
     /// Nets hovered in the info panel.
     pub hover_net: Option<NetId>,
+    /// The selected net's trace: nets reached across link parts, their
+    /// colours, link parts and constellation paths.
+    pub trace: Option<&'a TraceView>,
 }
 
 fn fade(c: Color32, a: f32) -> Color32 {
@@ -303,7 +307,6 @@ pub fn draw_board(
     }
 
     // Pins.
-    let net_pin_count = hl.net.map(|n| board.net(n).pins.len()).unwrap_or(0);
     if layers.pins {
         // Pins smaller than a few pixels go into one mesh: a zoomed-out big
         // board has tens of thousands of them.
@@ -332,6 +335,11 @@ pub fn draw_board(
             } else {
                 pal.pin
             };
+            if !on_net {
+                if let Some(tc) = hl.trace.and_then(|t| t.color_of(pin.net)) {
+                    color = tc;
+                }
+            }
             if on_hover_net && !on_net {
                 color = pal.part_highlight;
             }
@@ -417,44 +425,118 @@ pub fn draw_board(
         }
     }
 
-    // Net web: from the clicked pin (or the first pin) to every other pin on
-    // the net. Ground nets have hundreds of pins and are skipped.
-    if let (true, Some(net)) = (layers.net_web, hl.net) {
-        if !scene.ground[net.index()] && net_pin_count > 1 {
-            let pins = &board.net(net).pins;
+    if let Some(net) = hl.net {
+        draw_net_lines(&painter, xf, scene, settings, hl, pal, net);
+    }
+
+    // Part labels last so they sit on top of the pins.
+    for (id, alpha) in label_parts {
+        draw_part_label(&painter, xf, scene, settings, pal, id, alpha);
+    }
+}
+
+/// Lines joining the pads of the selected net and of the nets traced from
+/// it: a web from the clicked pad, or a constellation path. Ground nets
+/// have hundreds of pins and get no lines. Link parts crossed by the trace
+/// get a diamond in the colour of the net they lead to.
+fn draw_net_lines(
+    painter: &Painter,
+    xf: &Xf,
+    scene: &Scene,
+    settings: &Settings,
+    hl: &Highlight<'_>,
+    pal: &Palette,
+    net: NetId,
+) {
+    let board = &scene.board;
+    let width = settings.trace.line_width.clamp(0.5, 6.0);
+    let seg = |a: Point, a_side: Side, b: Point, b_side: Side, color: Color32| {
+        let (pa, pb) = (xf.to_screen(a), xf.to_screen(b));
+        if a_side.visible_from(xf.side) && b_side.visible_from(xf.side) {
+            painter.line_segment([pa, pb], Stroke::new(width, color));
+        } else {
+            painter.extend(Shape::dashed_line(
+                &[pa, pb],
+                Stroke::new((width - 0.2).max(0.5), fade(color, 0.6)),
+                6.0,
+                5.0,
+            ));
+        }
+    };
+
+    let trace = hl.trace.filter(|t| t.start == net);
+    let mut nets: Vec<(NetId, Color32)> = vec![(net, pal.net_web)];
+    if let Some(t) = trace {
+        nets.extend(t.trace.nets.iter().skip(1).map(|tn| {
+            (
+                tn.net,
+                t.colors.get(&tn.net).copied().unwrap_or(pal.net_web),
+            )
+        }));
+    }
+
+    if settings.layers.net_web {
+        for &(n, color) in &nets {
+            if scene.ground[n.index()] {
+                continue;
+            }
+            let pins = &board.net(n).pins;
+            if pins.len() < 2 {
+                continue;
+            }
+            let path = trace
+                .filter(|_| settings.trace.lines == NetLines::Constellation)
+                .and_then(|t| t.paths.iter().find(|(pn, _)| *pn == n))
+                .map(|(_, p)| p)
+                .filter(|p| !p.is_empty());
+            if let Some(path) = path {
+                for w in path.windows(2) {
+                    let (a, b) = (board.pin(w[0]), board.pin(w[1]));
+                    seg(a.position, a.side, b.position, b.side, color);
+                }
+                continue;
+            }
             let from = hl
                 .pin
-                .filter(|p| board.pin(*p).net == Some(net))
+                .filter(|p| board.pin(*p).net == Some(n))
                 .or_else(|| {
                     pins.iter()
                         .copied()
                         .find(|p| board.pin(*p).side.visible_from(xf.side))
                 })
                 .unwrap_or(pins[0]);
-            let a = xf.to_screen(board.pin(from).position);
+            let a = board.pin(from);
             for &p in pins {
                 if p == from {
                     continue;
                 }
-                let pin = board.pin(p);
-                let b = xf.to_screen(pin.position);
-                if pin.side.visible_from(xf.side) {
-                    painter.line_segment([a, b], Stroke::new(1.2, pal.net_web));
-                } else {
-                    painter.extend(Shape::dashed_line(
-                        &[a, b],
-                        Stroke::new(1.0, fade(pal.net_web, 0.6)),
-                        6.0,
-                        5.0,
-                    ));
-                }
+                let b = board.pin(p);
+                seg(a.position, a.side, b.position, b.side, color);
             }
         }
     }
 
-    // Part labels last so they sit on top of the pins.
-    for (id, alpha) in label_parts {
-        draw_part_label(&painter, xf, scene, settings, pal, id, alpha);
+    // Diamonds on the link parts the trace crossed.
+    if let Some(t) = trace {
+        for &(part, _, color) in &t.links {
+            let p = board.part(part);
+            if !p.side.visible_from(xf.side) {
+                continue;
+            }
+            let c = xf.to_screen(scene.parts[part.index()].bounds.center());
+            let r = 7.0;
+            let pts = vec![
+                c + egui::vec2(0.0, -r),
+                c + egui::vec2(r, 0.0),
+                c + egui::vec2(0.0, r),
+                c + egui::vec2(-r, 0.0),
+            ];
+            painter.add(Shape::convex_polygon(
+                pts,
+                fade(color, 0.85),
+                Stroke::new(1.5, pal.background),
+            ));
+        }
     }
 }
 

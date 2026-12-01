@@ -257,6 +257,20 @@ fn shots() {
     app2.actions.push(Action::ToggleButterfly);
     s.idle(&mut app2, 4);
     s.shoot(&mut app2, "07-light-butterfly");
+
+    // 8. Net tracing: 3V3 followed two links deep, constellation lines.
+    let hex = fixture("gencad/hexberry-v-20q100.cad");
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.open(hex);
+    s.wait_loaded(&mut app);
+    if let Some(net) = app.scene.as_ref().and_then(|sc| sc.board.find_net("3V3")) {
+        app.settings.trace.depth = 2;
+        app.settings.trace.lines = crate::settings::NetLines::Constellation;
+        app.actions.push(Action::SelectNet(net));
+        s.idle(&mut app, 20);
+        s.shoot(&mut app, "08-net-trace");
+    }
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.

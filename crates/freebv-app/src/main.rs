@@ -19,6 +19,7 @@ mod settings;
 #[cfg(test)]
 mod softshot;
 mod theme;
+mod tracing;
 
 use std::path::Path;
 use std::process::ExitCode;

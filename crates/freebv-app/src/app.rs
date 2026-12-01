@@ -17,7 +17,10 @@ use crate::render::{self, Highlight, Item, Palette};
 use crate::scene::Scene;
 use crate::schematic::{SchAction, SchematicPane};
 use crate::search::{self, Hit, MatchMode};
-use crate::settings::{Dock, FlipAnchor, HiddenMode, MinimapPlace, Settings};
+use crate::settings::{
+    Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, Settings, TraceSettings,
+};
+use crate::tracing::TraceView;
 
 const MAX_RECENT: usize = 12;
 const MAX_HISTORY: usize = 50;
@@ -85,6 +88,10 @@ pub enum Action {
     ToggleSchematic,
     ShowPartFind,
     ShowShortcuts,
+    /// Mycelium: follow the selected net across this many link parts.
+    SetTraceDepth(u8),
+    CycleTraceDepth,
+    ToggleConstellation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +210,8 @@ pub struct FreeBv {
     /// Associated nets and links of the selected net, worked out once per
     /// selection instead of every frame.
     net_lists: Option<NetLists>,
+    /// The selected net's Mycelium trace and constellation paths.
+    trace: Option<TraceView>,
 }
 
 /// The info panel's lists for one selected net.
@@ -255,6 +264,7 @@ impl Default for FreeBv {
             show_shortcuts: false,
             themed: false,
             net_lists: None,
+            trace: None,
             title: String::new(),
         }
     }
@@ -375,6 +385,7 @@ impl FreeBv {
         self.scene = Some(scene);
         self.search.cache = Default::default();
         self.net_lists = None;
+        self.trace = None;
         self.sel = Selection::default();
         self.extra_parts.clear();
         self.history.clear();
@@ -660,6 +671,30 @@ impl FreeBv {
                     self.toast(ctx, format!("Could not open folder: {e}"));
                 }
             }
+            Action::SetTraceDepth(d) => {
+                self.settings.trace.depth = d.min(TraceSettings::MAX_DEPTH);
+            }
+            Action::CycleTraceDepth => {
+                let t = &mut self.settings.trace;
+                t.depth = (t.depth + 1) % (TraceSettings::MAX_DEPTH + 1);
+                let msg = match t.depth {
+                    0 => "Net tracing off".to_string(),
+                    d => format!(
+                        "Net tracing: {d} link{} deep",
+                        if d == 1 { "" } else { "s" }
+                    ),
+                };
+                self.toast(ctx, msg);
+            }
+            Action::ToggleConstellation => {
+                let t = &mut self.settings.trace;
+                t.lines = match t.lines {
+                    NetLines::Web => NetLines::Constellation,
+                    NetLines::Constellation => NetLines::Web,
+                };
+                let label = t.lines.label();
+                self.toast(ctx, format!("Net lines: {label}"));
+            }
             Action::CycleHidden => {
                 self.settings.hidden_mode = self.settings.hidden_mode.next();
                 let label = self.settings.hidden_mode.label();
@@ -825,6 +860,7 @@ impl FreeBv {
         self.sch.poll(&ctx, &self.settings.schematic);
         self.sch.handle_keys(&ctx, &self.settings.schematic);
 
+        self.refresh_trace();
         self.menu_bar(ui);
         self.status_bar(ui);
         if self.settings.show_info_panel && self.scene.is_some() {
@@ -857,6 +893,24 @@ impl FreeBv {
         }
         if self.zoom_ring.is_some() || self.loading.is_some() {
             ctx.request_repaint();
+        }
+    }
+
+    /// Rebuilds the selected net's trace when the selection or the
+    /// tracing settings changed.
+    fn refresh_trace(&mut self) {
+        let (Some(scene), Some(net)) = (&self.scene, self.sel.net) else {
+            self.trace = None;
+            return;
+        };
+        let key = (net, self.settings.trace, self.settings.dark);
+        if self.trace.as_ref().map(|t| &t.key) != Some(&key) {
+            self.trace = Some(TraceView::build(
+                scene,
+                net,
+                &self.settings.trace,
+                self.settings.dark,
+            ));
         }
     }
 
@@ -1188,6 +1242,12 @@ impl FreeBv {
             if i.key_pressed(Key::H) {
                 acts.push(Action::CycleHidden);
             }
+            if i.key_pressed(Key::T) {
+                acts.push(Action::CycleTraceDepth);
+            }
+            if i.key_pressed(Key::C) {
+                acts.push(Action::ToggleConstellation);
+            }
             if i.key_pressed(Key::Escape) {
                 acts.push(Action::ClearSelection);
             }
@@ -1326,6 +1386,23 @@ impl FreeBv {
                     if ui.checkbox(&mut b, "Butterfly view (B)").changed() {
                         self.actions.push(Action::ToggleButterfly);
                     }
+                    ui.menu_button("Net tracing", |ui| {
+                        let t = &mut self.settings.trace;
+                        ui.label(RichText::new("Follow the net across links (T)").small());
+                        for (d, label) in [
+                            (0, "Off: just the net"),
+                            (1, "1 link"),
+                            (2, "2 links"),
+                            (3, "3 links"),
+                        ] {
+                            ui.radio_value(&mut t.depth, d, label);
+                        }
+                        ui.separator();
+                        ui.label(RichText::new("Net lines (C)").small());
+                        for m in [NetLines::Web, NetLines::Constellation] {
+                            ui.radio_value(&mut t.lines, m, m.label());
+                        }
+                    });
                     ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
                     ui.checkbox(&mut self.settings.dark, "Dark theme");
@@ -1354,7 +1431,7 @@ impl FreeBv {
                     ui.checkbox(&mut l.pin_names, "Pin names");
                     ui.checkbox(&mut l.net_names, "Pin net names");
                     ui.separator();
-                    ui.checkbox(&mut l.net_web, "Net web");
+                    ui.checkbox(&mut l.net_web, "Net lines");
                     ui.checkbox(&mut l.grid, "Grid");
                     ui.checkbox(&mut l.centrelines, "Centrelines");
                     ui.checkbox(&mut l.origin, "Origin");
@@ -1870,6 +1947,7 @@ impl FreeBv {
             extra_parts: &self.extra_parts,
             hover,
             hover_net: self.hover_panel_net.or(search_net),
+            trace: self.trace.as_ref(),
         };
         let now = ui.input(|i| i.time);
         for &(vp, side) in &vps {
@@ -2286,7 +2364,49 @@ impl FreeBv {
                     }
                 });
                 if scene.ground[net.index()] {
-                    ui.label(RichText::new("Ground net: no net web.").small().italics());
+                    ui.label(RichText::new("Ground net: no net lines or tracing.").small().italics());
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label("Trace")
+                            .on_hover_text("Follow the net across fuses, inductors, jumpers and low-ohm resistors (T)");
+                        for d in 0..=TraceSettings::MAX_DEPTH {
+                            let label = if d == 0 { "off".to_string() } else { d.to_string() };
+                            if ui.selectable_label(self.settings.trace.depth == d, label).clicked() {
+                                acts.push(Action::SetTraceDepth(d));
+                            }
+                        }
+                    });
+                }
+                if let Some(t) = self.trace.as_ref().filter(|t| t.start == net && t.trace.nets.len() > 1) {
+                    let traced = &t.trace.nets[1..];
+                    egui::CollapsingHeader::new(format!("Traced nets ({})", traced.len()))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for tn in traced {
+                                ui.horizontal(|ui| {
+                                    let color = t.colors.get(&tn.net).copied().unwrap_or(Color32::GRAY);
+                                    swatch(ui, color);
+                                    let via = tn.via.map(|p| board.part(p).name.as_str()).unwrap_or("");
+                                    let r = ui.selectable_label(false, &board.net(tn.net).name)
+                                        .on_hover_text(format!("{} link{} away, through {via}", tn.depth, if tn.depth == 1 { "" } else { "s" }));
+                                    if r.hovered() {
+                                        hover_net = Some(tn.net);
+                                    }
+                                    if r.clicked() {
+                                        acts.push(Action::SelectNet(tn.net));
+                                    }
+                                    let vr = ui.selectable_label(tn.via.is_some_and(|p| board_hover == Some(Item::Part(p))), RichText::new(format!("via {via}")).small());
+                                    if let Some(p) = tn.via {
+                                        if vr.hovered() {
+                                            hover_item = Some(Item::Part(p));
+                                        }
+                                        if vr.clicked() {
+                                            acts.push(Action::ViewPart(p));
+                                        }
+                                    }
+                                });
+                            }
+                        });
                 }
                 let lists = net_lists.filter(|l| l.net == net);
                 let assoc = lists.map_or(&[][..], |l| &l.associated[..]);
@@ -2296,7 +2416,11 @@ impl FreeBv {
                         .show(ui, |ui| {
                             lazy_rows(ui, assoc.len(), |ui, i| {
                                 let a = assoc[i];
-                                let r = ui.selectable_label(false, &board.net(a).name);
+                                let name = &board.net(a).name;
+                                let r = ui.horizontal(|ui| {
+                                    swatch(ui, crate::tracing::net_color(name, ui.visuals().dark_mode));
+                                    ui.selectable_label(false, name)
+                                }).inner;
                                 if r.hovered() {
                                     hover_net = Some(a);
                                 }
@@ -2809,6 +2933,41 @@ impl FreeBv {
                                 }
                             });
                     });
+                egui::CollapsingHeader::new("Net tracing")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let t = &mut s.trace;
+                        egui::Grid::new("trace").num_columns(2).show(ui, |ui| {
+                            ui.label("Net lines");
+                            egui::ComboBox::from_id_salt("net_lines")
+                                .selected_text(t.lines.label())
+                                .show_ui(ui, |ui| {
+                                    for m in [NetLines::Web, NetLines::Constellation] {
+                                        ui.selectable_value(&mut t.lines, m, m.label());
+                                    }
+                                });
+                            ui.end_row();
+                            ui.label("Line thickness");
+                            ui.add(egui::Slider::new(&mut t.line_width, 0.5..=6.0));
+                            ui.end_row();
+                            ui.label("Links to follow");
+                            ui.add(egui::Slider::new(&mut t.depth, 0..=TraceSettings::MAX_DEPTH));
+                            ui.end_row();
+                        });
+                        ui.label("Parts that count as links:");
+                        ui.checkbox(&mut t.fuses, "Fuses (F, PF)");
+                        ui.checkbox(&mut t.inductors, "Inductors and ferrite beads (L, FB)");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut t.resistors, "Resistors up to");
+                            ui.add(
+                                egui::DragValue::new(&mut t.max_ohms)
+                                    .range(0.0..=100.0)
+                                    .speed(0.05)
+                                    .suffix(" Ω"),
+                            );
+                        });
+                        ui.checkbox(&mut t.jumpers, "Jumpers and net ties (JP, XW, SJ)");
+                    });
                 egui::CollapsingHeader::new("Look")
                     .default_open(true)
                     .show(ui, |ui| {
@@ -2962,6 +3121,8 @@ impl FreeBv {
                     ("M".into(), "Mirror"),
                     ("B".into(), "Butterfly: both sides at once"),
                     ("H".into(), "Hidden parts: hide / dim / show"),
+                    ("T".into(), "Net tracing: 0 to 3 links deep"),
+                    ("C".into(), "Net lines: web / constellation"),
                 ],
             ),
             (
@@ -3016,6 +3177,12 @@ impl FreeBv {
             self.show_shortcuts = false;
         }
     }
+}
+
+/// A small square of a net's colour.
+fn swatch(ui: &mut egui::Ui, color: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+    ui.painter().rect_filled(r, 2.0, color);
 }
 
 /// One line about the item under the pointer, for the status bar.
@@ -3924,6 +4091,56 @@ mod tests {
         assert_eq!(scene.board.part(p.part).name, "U4");
         assert_eq!(p.number, "37");
         assert_eq!(app.sel.net, p.net);
+    }
+
+    #[test]
+    fn trace_keys_follow_links() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("hexberry-v-20q100.cad"))
+        else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+        let net = app.scene.as_ref().unwrap().board.find_net("3V3").unwrap();
+        app.actions.push(Action::SelectNet(net));
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.trace.as_ref().unwrap().trace.nets.len(), 1);
+
+        // T: one link deep reaches the rails behind the inductors.
+        frame(&mut app, vec![key(Key::T, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.settings.trace.depth, 1);
+        let t = app.trace.as_ref().unwrap();
+        assert!(t.trace.nets.len() > 3, "{:?}", t.trace.nets);
+        assert_eq!(t.links.len(), t.trace.nets.len() - 1);
+
+        // C: constellation paths visit every pad of each net once.
+        frame(&mut app, vec![key(Key::C, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        let scene = app.scene.as_ref().unwrap();
+        let t = app.trace.as_ref().unwrap();
+        assert_eq!(t.paths.len(), t.trace.nets.len());
+        for (n, path) in &t.paths {
+            assert_eq!(path.len(), scene.board.net(*n).pins.len());
+        }
+
+        // Three more presses wrap back to off.
+        for _ in 0..3 {
+            frame(&mut app, vec![key(Key::T, Modifiers::NONE)]);
+        }
+        assert_eq!(app.settings.trace.depth, 0);
     }
 
     #[test]
