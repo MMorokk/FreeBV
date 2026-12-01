@@ -41,10 +41,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   msrv:
-    name: Minimum Rust version (1.80)
+    name: Minimum Rust version (libraries 1.80, app 1.95)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.80
+      - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --workspace --locked
+      # The library crates keep a low MSRV; the viewer follows eframe's.
+      - run: cargo +1.80 check --workspace --exclude freebv-app --locked
+      - run: cargo +1.95 check -p freebv-app --locked

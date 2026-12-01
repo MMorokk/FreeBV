@@ -1,0 +1,2432 @@
+//! The viewer window: menus, toolbar, board canvas, info panel, search,
+//! settings and status bar.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+
+use egui::{
+    Color32, ColorImage, Key, KeyboardShortcut, Modifiers, Pos2, Rect as ScreenRect, RichText,
+    Sense, Vec2,
+};
+use freebv_core::{NetId, PartId, PinId, Point, Rect, Side};
+
+use crate::camera::{Camera, Xf};
+use crate::render::{self, Highlight, Item, Palette};
+use crate::scene::Scene;
+use crate::search::{self, Hit, MatchMode};
+use crate::settings::{FlipAnchor, HiddenMode, MinimapPlace, Settings};
+
+const MAX_RECENT: usize = 12;
+const MAX_HISTORY: usize = 50;
+const ZOOM_RING_SECONDS: f64 = 0.7;
+
+/// Storage keys.
+const KEY_SETTINGS: &str = "freebv.settings";
+const KEY_RECENT: &str = "freebv.recent";
+
+const SC_OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+const SC_SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+const SC_MULTI: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::M);
+const SC_SCREENSHOT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::PrintScreen);
+const SC_SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+
+/// Everything that changes app state goes through here, so UI code can
+/// borrow the scene immutably and queue changes.
+#[derive(Debug, Clone)]
+pub enum Action {
+    OpenDialog,
+    Open(PathBuf),
+    SelectPin(PinId),
+    SelectNet(NetId),
+    SelectPart { part: PartId, add: bool },
+    ClearSelection,
+    ViewPart(PartId),
+    ZoomPart(PartId),
+    ZoomNet(NetId),
+    CentrePin(PinId),
+    PrefixGroup(PartId),
+    Copy(String),
+    Fit,
+    Rotate(i32),
+    FlipSide(Option<Pos2>),
+    FlipVertical,
+    Mirror,
+    ToggleButterfly,
+    Zoom(f64),
+    Pan(Vec2),
+    JumpTo(Point),
+    Screenshot,
+    ExportSvg,
+    ExportBvr,
+    OpenFolder,
+    CycleHidden,
+    ShowSearch,
+    ShowMultisearch,
+    ShowSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryItem {
+    Part(PartId),
+    Net(NetId),
+}
+
+#[derive(Debug, Default, Clone)]
+struct Selection {
+    net: Option<NetId>,
+    pin: Option<PinId>,
+    parts: Vec<PartId>,
+}
+
+struct SearchUi {
+    open: bool,
+    queries: [String; 3],
+    columns: usize,
+    mode: MatchMode,
+    parts: bool,
+    nets: bool,
+    active: usize,
+    cursor: usize,
+    focus: bool,
+}
+
+impl Default for SearchUi {
+    fn default() -> Self {
+        SearchUi {
+            open: false,
+            queries: Default::default(),
+            columns: 1,
+            mode: MatchMode::Substring,
+            parts: true,
+            nets: true,
+            active: 0,
+            cursor: 0,
+            focus: false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct MultiUi {
+    open: bool,
+    text: String,
+    include_ground: bool,
+    focus: bool,
+}
+
+type LoadResult = Result<(Scene, [Option<ColorImage>; 2]), String>;
+
+/// The whole viewer.
+pub struct FreeBv {
+    pub settings: Settings,
+    pub recent: Vec<PathBuf>,
+    pub scene: Option<Scene>,
+    pub cam: Camera,
+    pub butterfly: bool,
+    sel: Selection,
+    extra_parts: Vec<PartId>,
+    history: Vec<HistoryItem>,
+    hover_board: Option<Item>,
+    hover_panel: Option<Item>,
+    hover_panel_net: Option<NetId>,
+    loading: Option<(PathBuf, Receiver<LoadResult>)>,
+    error: Option<String>,
+    search: SearchUi,
+    multi: MultiUi,
+    show_settings: bool,
+    show_about: bool,
+    zoom_ring: Option<(Point, f64, f64)>,
+    context_target: Option<Item>,
+    pending_fit: bool,
+    /// Viewport and side of the main (or left) view, from the last frame.
+    main_vp: (ScreenRect, Side),
+    /// Viewport and side under the pointer, from the last frame.
+    active_vp: Option<(ScreenRect, Side)>,
+    pointer_board: Option<Point>,
+    photos: [Option<egui::TextureHandle>; 2],
+    pending_photos: [Option<ColorImage>; 2],
+    screenshot: Option<Receiver<Arc<ColorImage>>>,
+    toast: Option<(String, f64)>,
+    actions: Vec<Action>,
+    hover_since: Option<(Item, f64)>,
+    /// Set by tests and headless runs: never open native dialogs.
+    pub headless: bool,
+}
+
+impl Default for FreeBv {
+    fn default() -> Self {
+        FreeBv {
+            settings: Settings::default(),
+            recent: Vec::new(),
+            scene: None,
+            cam: Camera::default(),
+            butterfly: false,
+            sel: Selection::default(),
+            extra_parts: Vec::new(),
+            history: Vec::new(),
+            hover_board: None,
+            hover_panel: None,
+            hover_panel_net: None,
+            loading: None,
+            error: None,
+            search: SearchUi::default(),
+            multi: MultiUi::default(),
+            show_settings: false,
+            show_about: false,
+            zoom_ring: None,
+            context_target: None,
+            pending_fit: false,
+            main_vp: (
+                ScreenRect::from_min_size(Pos2::ZERO, Vec2::splat(800.0)),
+                Side::Top,
+            ),
+            active_vp: None,
+            pointer_board: None,
+            photos: [None, None],
+            pending_photos: [None, None],
+            screenshot: None,
+            toast: None,
+            actions: Vec::new(),
+            hover_since: None,
+            headless: false,
+        }
+    }
+}
+
+/// Reads, parses and prepares a board. Runs on a worker thread.
+pub fn load_scene(path: &Path) -> LoadResult {
+    let loaded = freebv_formats::load_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let scene = Scene::new(loaded.board, path.to_path_buf(), loaded.format);
+    Ok((scene, load_photos(path)))
+}
+
+/// Looks for `<name>-top.jpg` / `<name>-bottom.jpg` (or .png) next to the
+/// board file.
+fn load_photos(path: &Path) -> [Option<ColorImage>; 2] {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
+        return [None, None];
+    };
+    let stem = stem.to_string_lossy();
+    let find = |suffix: &str| -> Option<ColorImage> {
+        for ext in ["jpg", "jpeg", "png"] {
+            let p = dir.join(format!("{stem}-{suffix}.{ext}"));
+            if p.is_file() {
+                let img = image::open(&p).ok()?.to_rgba8();
+                let size = [img.width() as usize, img.height() as usize];
+                return Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()));
+            }
+        }
+        None
+    };
+    [find("top"), find("bottom")]
+}
+
+impl FreeBv {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> FreeBv {
+        let mut app = FreeBv::default();
+        if let Some(storage) = cc.storage {
+            if let Some(s) = eframe::get_value(storage, KEY_SETTINGS) {
+                app.settings = s;
+            }
+            if let Some(r) = eframe::get_value::<Vec<PathBuf>>(storage, KEY_RECENT) {
+                app.recent = r;
+            }
+        }
+        app.prune_recent();
+        app
+    }
+
+    pub fn save_to(&self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, KEY_SETTINGS, &self.settings);
+        eframe::set_value(storage, KEY_RECENT, &self.recent);
+    }
+
+    fn prune_recent(&mut self) {
+        self.recent.retain(|p| p.is_file());
+    }
+
+    /// Starts loading `path` in the background.
+    pub fn open(&mut self, path: PathBuf) {
+        let (tx, rx) = channel();
+        let p = path.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(load_scene(&p));
+        });
+        self.loading = Some((path, rx));
+    }
+
+    /// Loads `path` on this thread. Used by tests.
+    #[cfg(test)]
+    pub fn open_now(&mut self, path: &Path) -> Result<(), String> {
+        let r = load_scene(path)?;
+        self.install(r.0, r.1);
+        Ok(())
+    }
+
+    fn install(&mut self, scene: Scene, photos: [Option<ColorImage>; 2]) {
+        let path = scene.path.clone();
+        self.recent.retain(|p| p != &path);
+        self.recent.insert(0, path);
+        self.recent.truncate(MAX_RECENT);
+        let b = scene.bounds;
+        self.cam = Camera {
+            rotation: if self.settings.auto_rotate && b.height() > b.width() * 1.05 {
+                1
+            } else {
+                0
+            },
+            side: if self.settings.auto_flip {
+                scene.busier_side()
+            } else {
+                Side::Top
+            },
+            ..Camera::default()
+        };
+        self.scene = Some(scene);
+        self.sel = Selection::default();
+        self.extra_parts.clear();
+        self.history.clear();
+        self.zoom_ring = None;
+        self.photos = [None, None];
+        self.pending_photos = photos;
+        self.pending_fit = true;
+        self.error = None;
+    }
+
+    fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), ctx.input(|i| i.time)));
+    }
+
+    fn part_active(&self, scene: &Scene, id: PartId) -> bool {
+        self.settings.hidden_mode == HiddenMode::ShownActive
+            || scene.parts[id.index()]
+                .hide_reason(&self.settings.hide_rules())
+                .is_none()
+    }
+
+    fn push_history(&mut self, item: HistoryItem) {
+        self.history.retain(|h| *h != item);
+        self.history.insert(0, item);
+        self.history.truncate(MAX_HISTORY);
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        let (vp, vside) = self.active_vp.unwrap_or(self.main_vp);
+        let centre = vp.center();
+        match action {
+            Action::OpenDialog => {
+                if self.headless {
+                    return;
+                }
+                let mut dlg = rfd::FileDialog::new().set_title("Open board");
+                let mut exts: Vec<&str> = freebv_formats::Format::ALL
+                    .iter()
+                    .flat_map(|f| f.extensions().iter().copied())
+                    .collect();
+                exts.sort_unstable();
+                exts.dedup();
+                dlg = dlg
+                    .add_filter("Boardview files", &exts)
+                    .add_filter("All files", &["*"]);
+                if let Some(dir) = self.recent.first().and_then(|p| p.parent()) {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(p) = dlg.pick_file() {
+                    self.open(p);
+                }
+            }
+            Action::Open(p) => self.open(p),
+            Action::SelectPin(pin) => {
+                let Some(scene) = &self.scene else { return };
+                let p = scene.board.pin(pin);
+                let (net, part) = (p.net, p.part);
+                self.sel.pin = Some(pin);
+                self.sel.net = net;
+                self.sel.parts = vec![part];
+                if let Some(n) = net {
+                    self.push_history(HistoryItem::Net(n));
+                }
+            }
+            Action::SelectNet(net) => {
+                self.sel.net = Some(net);
+                self.sel.pin = None;
+                self.push_history(HistoryItem::Net(net));
+            }
+            Action::SelectPart { part, add } => {
+                if add {
+                    if let Some(i) = self.sel.parts.iter().position(|p| *p == part) {
+                        self.sel.parts.remove(i);
+                    } else {
+                        self.sel.parts.push(part);
+                    }
+                } else {
+                    self.sel.parts = vec![part];
+                    self.sel.pin = None;
+                    self.sel.net = None;
+                }
+                self.push_history(HistoryItem::Part(part));
+            }
+            Action::ClearSelection => {
+                self.sel = Selection::default();
+                self.extra_parts.clear();
+            }
+            Action::ViewPart(part) => {
+                let Some(scene) = &self.scene else { return };
+                let r = scene.parts[part.index()].bounds;
+                let side = scene.board.part(part).side;
+                let _ = scene;
+                self.show_side(side);
+                self.cam.center = r.center();
+            }
+            Action::ZoomPart(part) => {
+                let Some(scene) = &self.scene else { return };
+                let r = scene.parts[part.index()].bounds;
+                let side = scene.board.part(part).side;
+                let _ = scene;
+                self.show_side(side);
+                self.zoom_to(ctx, r, 6.0);
+            }
+            Action::ZoomNet(net) => {
+                let Some(scene) = &self.scene else { return };
+                let board = &scene.board;
+                let pins = &board.net(net).pins;
+                let Some(r) = Rect::from_points(pins.iter().map(|&p| board.pin(p).position)) else {
+                    return;
+                };
+                let top = pins
+                    .iter()
+                    .filter(|&&p| board.pin(p).side != Side::Bottom)
+                    .count();
+                let side = if top * 2 >= pins.len() {
+                    Side::Top
+                } else {
+                    Side::Bottom
+                };
+                if !self.butterfly {
+                    self.show_side(side);
+                }
+                self.zoom_to(ctx, r, 2.0);
+            }
+            Action::CentrePin(pin) => {
+                let Some(scene) = &self.scene else { return };
+                let p = scene.board.pin(pin);
+                let (pos, side) = (p.position, p.side);
+                let r = scene.pin_radius[pin.index()];
+                self.show_side(side);
+                self.cam.center = pos;
+                self.zoom_ring = Some((pos, r, ctx.input(|i| i.time)));
+            }
+            Action::PrefixGroup(part) => {
+                let Some(scene) = &self.scene else { return };
+                let prefix = scene.parts[part.index()].prefix.clone();
+                self.extra_parts = (0..scene.board.parts.len())
+                    .filter(|&i| scene.parts[i].prefix == prefix)
+                    .map(|i| PartId(i as u32))
+                    .collect();
+                let n = self.extra_parts.len();
+                self.toast(ctx, format!("{n} parts with prefix {prefix}"));
+            }
+            Action::Copy(text) => {
+                ctx.copy_text(text.clone());
+                self.toast(ctx, format!("Copied {text}"));
+            }
+            Action::Fit => self.fit(),
+            Action::Rotate(q) => {
+                let anchor = if self.butterfly { vp.center() } else { centre };
+                self.cam.rotate(q, vside, vp, anchor);
+            }
+            Action::FlipSide(at) => {
+                let anchor = match (self.settings.flip_anchor, at) {
+                    (FlipAnchor::Pointer, Some(p)) => p,
+                    _ => self.main_vp.0.center(),
+                };
+                self.cam.flip_side(self.main_vp.0, anchor);
+            }
+            Action::FlipVertical => self
+                .cam
+                .flip_vertical(self.main_vp.0, self.main_vp.0.center()),
+            Action::Mirror => self
+                .cam
+                .toggle_mirror(self.main_vp.0, self.main_vp.0.center()),
+            Action::ToggleButterfly => {
+                self.butterfly = !self.butterfly;
+                self.pending_fit = true;
+            }
+            Action::Zoom(f) => self.cam.zoom_at(f, vside, vp, centre),
+            Action::Pan(d) => self.cam.pan_pixels(vside, vp, d),
+            Action::JumpTo(p) => self.cam.center = p,
+            Action::Screenshot => {
+                let (tx, rx) = channel();
+                let c = ctx.clone();
+                ctx.request_screenshot(move |img| {
+                    let _ = tx.send(img);
+                    c.request_repaint();
+                });
+                self.screenshot = Some(rx);
+            }
+            Action::ExportSvg => {
+                let Some(scene) = &self.scene else { return };
+                if self.headless {
+                    return;
+                }
+                let side = self.cam.side;
+                let name = format!(
+                    "{}-{}.svg",
+                    scene.path.file_stem().unwrap_or_default().to_string_lossy(),
+                    if side == Side::Bottom {
+                        "bottom"
+                    } else {
+                        "top"
+                    }
+                );
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_file_name(&name)
+                    .add_filter("SVG", &["svg"])
+                    .save_file()
+                {
+                    let msg = match std::fs::write(&p, crate::export::svg(scene, side)) {
+                        Ok(()) => format!("Saved {}", p.display()),
+                        Err(e) => format!("Could not save {}: {e}", p.display()),
+                    };
+                    self.toast(ctx, msg);
+                }
+            }
+            Action::ExportBvr => {
+                let Some(scene) = &self.scene else { return };
+                if self.headless {
+                    return;
+                }
+                let name = format!(
+                    "{}.bvr",
+                    scene.path.file_stem().unwrap_or_default().to_string_lossy()
+                );
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_file_name(&name)
+                    .add_filter("BVR3", &["bvr"])
+                    .save_file()
+                {
+                    let text = freebv_formats::export::bvr3::write(&scene.board);
+                    let msg = match std::fs::write(&p, text) {
+                        Ok(()) => format!("Saved {}", p.display()),
+                        Err(e) => format!("Could not save {}: {e}", p.display()),
+                    };
+                    self.toast(ctx, msg);
+                }
+            }
+            Action::OpenFolder => {
+                let Some(dir) = self
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.path.parent().map(Path::to_path_buf))
+                else {
+                    return;
+                };
+                if let Err(e) = open_in_file_manager(&dir) {
+                    self.toast(ctx, format!("Could not open folder: {e}"));
+                }
+            }
+            Action::CycleHidden => {
+                self.settings.hidden_mode = self.settings.hidden_mode.next();
+                let label = self.settings.hidden_mode.label();
+                self.toast(ctx, label);
+            }
+            Action::ShowSearch => {
+                self.search.open = true;
+                self.search.focus = true;
+            }
+            Action::ShowMultisearch => {
+                self.multi.open = true;
+                self.multi.focus = true;
+            }
+            Action::ShowSettings => self.show_settings = true,
+        }
+    }
+
+    /// Makes sure `side` is the one shown (single view only).
+    fn show_side(&mut self, side: Side) {
+        if !self.butterfly && side != Side::Both && side != self.cam.side {
+            let c = self.cam.center;
+            self.cam.side = side;
+            self.cam.center = c;
+        }
+    }
+
+    fn zoom_to(&mut self, ctx: &egui::Context, r: Rect, margin_factor: f64) {
+        let size = r.width().max(r.height()).max(60.0);
+        let rr = Rect {
+            min: Point::new(
+                r.center().x - size * margin_factor / 2.0,
+                r.center().y - size * margin_factor / 2.0,
+            ),
+            max: Point::new(
+                r.center().x + size * margin_factor / 2.0,
+                r.center().y + size * margin_factor / 2.0,
+            ),
+        };
+        let vp = self.main_vp.0;
+        if self.settings.search_zoom {
+            self.cam.fit(rr, vp);
+        } else {
+            self.cam.center = r.center();
+        }
+        self.zoom_ring = Some((r.center(), size / 2.0, ctx.input(|i| i.time)));
+    }
+
+    fn fit(&mut self) {
+        if let Some(scene) = &self.scene {
+            self.cam.fit(scene.bounds, self.main_vp.0);
+        }
+    }
+
+    // ------------------------------------------------------------------- frame
+
+    /// Runs one frame of the whole UI.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.poll_background(&ctx);
+        self.apply_theme(&ctx);
+        self.handle_input(&ctx);
+
+        self.menu_bar(ui);
+        self.status_bar(ui);
+        if self.settings.show_info_panel && self.scene.is_some() {
+            egui::Panel::right("info")
+                .resizable(true)
+                .default_size(300.0)
+                .min_size(220.0)
+                .show(ui, |ui| self.info_panel(ui));
+        } else {
+            self.hover_panel = None;
+            self.hover_panel_net = None;
+        }
+        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+
+        self.search_window(&ctx);
+        self.multisearch_window(&ctx);
+        self.settings_window(&ctx);
+        self.about_window(&ctx);
+        self.error_window(&ctx);
+
+        let actions = std::mem::take(&mut self.actions);
+        for a in actions {
+            self.apply(&ctx, a);
+        }
+        if self.zoom_ring.is_some() || self.loading.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn apply_theme(&self, ctx: &egui::Context) {
+        let theme = if self.settings.dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        ctx.set_theme(theme);
+        let delay = self.settings.tooltip_delay;
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = delay);
+    }
+
+    fn poll_background(&mut self, ctx: &egui::Context) {
+        if let Some((path, rx)) = &self.loading {
+            match rx.try_recv() {
+                Ok(Ok((scene, photos))) => {
+                    self.loading = None;
+                    self.install(scene, photos);
+                }
+                Ok(Err(e)) => {
+                    let p = path.clone();
+                    self.loading = None;
+                    self.error = Some(e);
+                    self.recent.retain(|r| r != &p || r.is_file());
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.loading = None;
+                    self.error = Some("Loading stopped unexpectedly.".into());
+                }
+            }
+        }
+        for (i, img) in self.pending_photos.iter_mut().enumerate() {
+            if let Some(img) = img.take() {
+                let name = if i == 0 { "photo-top" } else { "photo-bottom" };
+                self.photos[i] = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR));
+            }
+        }
+        if let Some(rx) = &self.screenshot {
+            if let Ok(img) = rx.try_recv() {
+                self.screenshot = None;
+                self.save_screenshot(ctx, &img);
+            }
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if let Some(path) = dropped
+            .into_iter()
+            .map(|f| f.path().to_path_buf())
+            .find(|p| !p.as_os_str().is_empty())
+        {
+            self.open(path);
+        }
+    }
+
+    fn save_screenshot(&mut self, ctx: &egui::Context, img: &ColorImage) {
+        let bytes = match crate::export::png(img) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toast(ctx, format!("Screenshot failed: {e}"));
+                return;
+            }
+        };
+        let default_name = self
+            .scene
+            .as_ref()
+            .map(|s| {
+                format!(
+                    "{}.png",
+                    s.path.file_stem().unwrap_or_default().to_string_lossy()
+                )
+            })
+            .unwrap_or_else(|| "freebv.png".into());
+        let target = if self.headless {
+            None
+        } else {
+            rfd::FileDialog::new()
+                .set_file_name(&default_name)
+                .add_filter("PNG", &["png"])
+                .save_file()
+        };
+        if let Some(p) = target {
+            let msg = match std::fs::write(&p, bytes) {
+                Ok(()) => format!("Saved {}", p.display()),
+                Err(e) => format!("Could not save {}: {e}", p.display()),
+            };
+            self.toast(ctx, msg);
+        }
+    }
+
+    fn handle_input(&mut self, ctx: &egui::Context) {
+        let (open, search, multi, shot, settings) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&SC_OPEN),
+                i.consume_shortcut(&SC_SEARCH),
+                i.consume_shortcut(&SC_MULTI),
+                i.consume_shortcut(&SC_SCREENSHOT) || i.key_pressed(Key::F12),
+                i.consume_shortcut(&SC_SETTINGS),
+            )
+        });
+        if open {
+            self.actions.push(Action::OpenDialog);
+        }
+        if search {
+            self.actions.push(Action::ShowSearch);
+        }
+        if multi {
+            self.actions.push(Action::ShowMultisearch);
+        }
+        if shot {
+            self.actions.push(Action::Screenshot);
+        }
+        if settings {
+            self.actions.push(Action::ShowSettings);
+        }
+        if ctx.egui_wants_keyboard_input() || self.scene.is_none() {
+            return;
+        }
+        let s = &self.settings;
+        let vp = self.active_vp.unwrap_or(self.main_vp).0;
+        let mut acts = Vec::new();
+        ctx.input(|i| {
+            let shift = i.modifiers.shift;
+            let plain = !i.modifiers.command && !i.modifiers.alt;
+            let mult = if shift { s.pan_shift_multiplier } else { 1.0 };
+            let step_x = vp.width() * s.pan_step * mult;
+            let step_y = vp.height() * s.pan_step * mult;
+            if i.key_pressed(Key::ArrowLeft) {
+                acts.push(Action::Pan(Vec2::new(step_x, 0.0)));
+            }
+            if i.key_pressed(Key::ArrowRight) {
+                acts.push(Action::Pan(Vec2::new(-step_x, 0.0)));
+            }
+            if i.key_pressed(Key::ArrowUp) {
+                acts.push(Action::Pan(Vec2::new(0.0, step_y)));
+            }
+            if i.key_pressed(Key::ArrowDown) {
+                acts.push(Action::Pan(Vec2::new(0.0, -step_y)));
+            }
+            let zs = if shift {
+                s.zoom_step_large
+            } else {
+                s.zoom_step
+            };
+            if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
+                acts.push(Action::Zoom(zs));
+            }
+            if i.key_pressed(Key::Minus) {
+                acts.push(Action::Zoom(1.0 / zs));
+            }
+            if !plain {
+                return;
+            }
+            if i.key_pressed(Key::Home) || i.key_pressed(Key::F) {
+                acts.push(Action::Fit);
+            }
+            if i.key_pressed(Key::Comma) {
+                acts.push(Action::Rotate(1));
+            }
+            if i.key_pressed(Key::Period) {
+                acts.push(Action::Rotate(-1));
+            }
+            if i.key_pressed(Key::Space) {
+                acts.push(Action::FlipSide(i.pointer.hover_pos()));
+            }
+            if i.key_pressed(Key::V) {
+                acts.push(Action::FlipVertical);
+            }
+            if i.key_pressed(Key::M) {
+                acts.push(Action::Mirror);
+            }
+            if i.key_pressed(Key::B) {
+                acts.push(Action::ToggleButterfly);
+            }
+            if i.key_pressed(Key::H) {
+                acts.push(Action::CycleHidden);
+            }
+            if i.key_pressed(Key::Escape) {
+                acts.push(Action::ClearSelection);
+            }
+        });
+        self.actions.extend(acts);
+    }
+
+    // ------------------------------------------------------------- menu & bars
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("menu").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Open…")
+                                .shortcut_text(ui.ctx().format_shortcut(&SC_OPEN)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::OpenDialog);
+                    }
+                    ui.menu_button("Open recent", |ui| {
+                        self.prune_recent();
+                        if self.recent.is_empty() {
+                            ui.label("No recent files");
+                        }
+                        for p in self.recent.clone() {
+                            let name = p
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            if ui
+                                .button(name)
+                                .on_hover_text(p.display().to_string())
+                                .clicked()
+                            {
+                                self.actions.push(Action::Open(p));
+                            }
+                        }
+                        if !self.recent.is_empty() {
+                            ui.separator();
+                            if ui.button("Clear list").clicked() {
+                                self.recent.clear();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    let loaded = self.scene.is_some();
+                    if ui
+                        .add_enabled(loaded, egui::Button::new("Export SVG…"))
+                        .clicked()
+                    {
+                        self.actions.push(Action::ExportSvg);
+                    }
+                    if ui
+                        .add_enabled(loaded, egui::Button::new("Export BVR…"))
+                        .clicked()
+                    {
+                        self.actions.push(Action::ExportBvr);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Screenshot…")
+                                .shortcut_text(ui.ctx().format_shortcut(&SC_SCREENSHOT)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::Screenshot);
+                    }
+                    ui.separator();
+                    if ui
+                        .add(
+                            egui::Button::new("Settings…")
+                                .shortcut_text(ui.ctx().format_shortcut(&SC_SETTINGS)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowSettings);
+                    }
+                    ui.separator();
+                    if ui.button("Quit").clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button("View", |ui| {
+                    let mut acts = Vec::new();
+                    let mut a = |ui: &mut egui::Ui, label: &str, key: &str, act: Action| {
+                        if ui
+                            .add(egui::Button::new(label).shortcut_text(key))
+                            .clicked()
+                        {
+                            acts.push(act);
+                        }
+                    };
+                    a(ui, "Fit board", "F / Home", Action::Fit);
+                    a(ui, "Zoom in", "+", Action::Zoom(self.settings.zoom_step));
+                    a(
+                        ui,
+                        "Zoom out",
+                        "-",
+                        Action::Zoom(1.0 / self.settings.zoom_step),
+                    );
+                    a(
+                        ui,
+                        "Zoom in (large)",
+                        "Shift++",
+                        Action::Zoom(self.settings.zoom_step_large),
+                    );
+                    a(
+                        ui,
+                        "Zoom out (large)",
+                        "Shift+-",
+                        Action::Zoom(1.0 / self.settings.zoom_step_large),
+                    );
+                    ui.separator();
+                    a(ui, "Rotate left", "<", Action::Rotate(1));
+                    a(ui, "Rotate right", ">", Action::Rotate(-1));
+                    a(
+                        ui,
+                        "Flip side (horizontal)",
+                        "Space",
+                        Action::FlipSide(None),
+                    );
+                    a(ui, "Flip vertical", "V", Action::FlipVertical);
+                    a(ui, "Mirror", "M", Action::Mirror);
+                    a(
+                        ui,
+                        self.settings.hidden_mode.label(),
+                        "H",
+                        Action::CycleHidden,
+                    );
+                    self.actions.extend(acts);
+                    ui.separator();
+                    let mut b = self.butterfly;
+                    if ui.checkbox(&mut b, "Butterfly view (B)").changed() {
+                        self.actions.push(Action::ToggleButterfly);
+                    }
+                    ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
+                    ui.checkbox(&mut self.settings.show_minimap, "Minimap");
+                    ui.checkbox(&mut self.settings.dark, "Dark theme");
+                });
+                ui.menu_button("Layers", |ui| {
+                    let l = &mut self.settings.layers;
+                    ui.checkbox(&mut l.board_fill, "Board fill");
+                    ui.checkbox(&mut l.board_outline, "Board outline");
+                    ui.checkbox(&mut l.photo, "Board photo");
+                    ui.checkbox(&mut l.part_fill, "Part fill");
+                    ui.checkbox(&mut l.part_outline, "Part outline");
+                    ui.checkbox(&mut l.part_hull, "Part hull (pad outline)");
+                    ui.checkbox(&mut l.pins, "Pins");
+                    ui.checkbox(&mut l.pin_fill, "Pin fill");
+                    ui.checkbox(&mut l.pin1_marker, "Pin 1 marker");
+                    ui.checkbox(&mut l.test_points, "Test points");
+                    ui.separator();
+                    ui.checkbox(&mut l.part_names, "Part names");
+                    ui.checkbox(&mut l.part_values, "Part values");
+                    ui.checkbox(&mut l.pin_numbers, "Pin numbers");
+                    ui.checkbox(&mut l.pin_names, "Pin names");
+                    ui.checkbox(&mut l.net_names, "Pin net names");
+                    ui.separator();
+                    ui.checkbox(&mut l.net_web, "Net web");
+                    ui.checkbox(&mut l.grid, "Grid");
+                    ui.checkbox(&mut l.centrelines, "Centrelines");
+                    ui.checkbox(&mut l.origin, "Origin");
+                    ui.checkbox(&mut l.side_label, "Side label");
+                    ui.checkbox(&mut l.ghost_cursor, "Ghost cursor");
+                });
+                ui.menu_button("Search", |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new("Find part or net…")
+                                .shortcut_text(ui.ctx().format_shortcut(&SC_SEARCH)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowSearch);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Multisearch…")
+                                .shortcut_text(ui.ctx().format_shortcut(&SC_MULTI)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowMultisearch);
+                    }
+                    if ui
+                        .add(egui::Button::new("Clear selection").shortcut_text("Esc"))
+                        .clicked()
+                    {
+                        self.actions.push(Action::ClearSelection);
+                    }
+                });
+                ui.menu_button("Help", |ui| {
+                    if ui.button("About FreeBV").clicked() {
+                        self.show_about = true;
+                    }
+                });
+            });
+            ui.horizontal(|ui| self.toolbar(ui));
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        use crate::icons::{button, Icon};
+        let mut tool = |ui: &mut egui::Ui, icon: Icon, tip: &str, act: Action| {
+            if button(ui, icon, tip).clicked() {
+                self.actions.push(act);
+            }
+        };
+        tool(ui, Icon::Open, "Open (Ctrl+O)", Action::OpenDialog);
+        tool(ui, Icon::Search, "Search (Ctrl+F)", Action::ShowSearch);
+        ui.separator();
+        tool(ui, Icon::Fit, "Fit board (F)", Action::Fit);
+        tool(
+            ui,
+            Icon::ZoomIn,
+            "Zoom in (+)",
+            Action::Zoom(self.settings.zoom_step_large),
+        );
+        tool(
+            ui,
+            Icon::ZoomOut,
+            "Zoom out (-)",
+            Action::Zoom(1.0 / self.settings.zoom_step_large),
+        );
+        tool(ui, Icon::RotateLeft, "Rotate left (<)", Action::Rotate(1));
+        tool(
+            ui,
+            Icon::RotateRight,
+            "Rotate right (>)",
+            Action::Rotate(-1),
+        );
+        ui.separator();
+        tool(
+            ui,
+            Icon::FlipSide,
+            "Flip side (Space, middle click)",
+            Action::FlipSide(None),
+        );
+        tool(
+            ui,
+            Icon::FlipVertical,
+            "Flip vertical (V)",
+            Action::FlipVertical,
+        );
+        tool(ui, Icon::Mirror, "Mirror (M)", Action::Mirror);
+        if self.butterfly {
+            tool(
+                ui,
+                Icon::Single,
+                "Single side view (B)",
+                Action::ToggleButterfly,
+            );
+        } else {
+            tool(
+                ui,
+                Icon::Butterfly,
+                "Butterfly view (B)",
+                Action::ToggleButterfly,
+            );
+        }
+        ui.separator();
+        let hidden_icon = match self.settings.hidden_mode {
+            HiddenMode::Hidden => Icon::Hidden,
+            HiddenMode::ShownInactive => Icon::ShownInactive,
+            HiddenMode::ShownActive => Icon::ShownActive,
+        };
+        tool(
+            ui,
+            hidden_icon,
+            &format!("{} (H)", self.settings.hidden_mode.label()),
+            Action::CycleHidden,
+        );
+        let side = if self.butterfly {
+            "Top | Bottom".to_string()
+        } else {
+            format!(
+                "{:?}{}",
+                self.cam.side,
+                if self.cam.mirror { " (mirrored)" } else { "" }
+            )
+        };
+        ui.separator();
+        ui.label(RichText::new(side).strong());
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some((p, _)) = &self.loading {
+                    ui.spinner();
+                    ui.label(format!("Loading {}…", p.display()));
+                } else if let Some(scene) = &self.scene {
+                    let r = ui
+                        .add(
+                            egui::Label::new(RichText::new(scene.file_name()).strong())
+                                .sense(Sense::click()),
+                        )
+                        .on_hover_text(format!(
+                            "{}\nClick to open the folder",
+                            scene.path.display()
+                        ));
+                    if r.clicked() {
+                        self.actions.push(Action::OpenFolder);
+                    }
+                    ui.label(format!("{}", scene.format));
+                    ui.separator();
+                    ui.label(self.selection_summary(scene));
+                } else {
+                    ui.label("Open a board with File > Open or drop a file here.");
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(p) = self.pointer_board {
+                        ui.monospace(format!(
+                            "{:>8.1}, {:>8.1} mil  ({:.2}, {:.2} mm)",
+                            p.x,
+                            p.y,
+                            p.x * 0.0254,
+                            p.y * 0.0254
+                        ));
+                    }
+                    if self.scene.is_some() {
+                        ui.separator();
+                        ui.monospace(format!("{:.0} px/in", self.cam.scale * 1000.0));
+                    }
+                    if let Some((msg, t)) = &self.toast {
+                        if ui.input(|i| i.time) - t < 4.0 {
+                            ui.label(RichText::new(msg).italics());
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn selection_summary(&self, scene: &Scene) -> String {
+        let b = &scene.board;
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(pin) = self.sel.pin {
+            let p = b.pin(pin);
+            parts.push(format!("Pin {}.{}", b.part(p.part).name, p.number));
+        } else if !self.sel.parts.is_empty() {
+            let names: Vec<&str> = self
+                .sel
+                .parts
+                .iter()
+                .take(4)
+                .map(|&p| b.part(p).name.as_str())
+                .collect();
+            let more = self.sel.parts.len().saturating_sub(4);
+            parts.push(if more > 0 {
+                format!("{} +{more}", names.join(", "))
+            } else {
+                names.join(", ")
+            });
+        }
+        if let Some(n) = self.sel.net {
+            parts.push(format!(
+                "Net {} ({} pins)",
+                b.net(n).name,
+                b.net(n).pins.len()
+            ));
+        }
+        if parts.is_empty() {
+            "Nothing selected".into()
+        } else {
+            parts.join("  ·  ")
+        }
+    }
+
+    // ------------------------------------------------------------------ canvas
+
+    fn viewports(&self, rect: ScreenRect) -> Vec<(ScreenRect, Side)> {
+        if self.butterfly {
+            let mid = rect.center().x;
+            vec![
+                (
+                    ScreenRect::from_min_max(rect.min, Pos2::new(mid - 2.0, rect.max.y)),
+                    Side::Top,
+                ),
+                (
+                    ScreenRect::from_min_max(Pos2::new(mid + 2.0, rect.min.y), rect.max),
+                    Side::Bottom,
+                ),
+            ]
+        } else {
+            vec![(rect, self.cam.side)]
+        }
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let pal = Palette::for_settings(&self.settings);
+        let painter = ui.painter_at(rect);
+        let Some(scene) = &self.scene else {
+            painter.rect_filled(rect, 0.0, pal.background);
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "FreeBV\n\nOpen a boardview file (Ctrl+O) or drop one here.",
+                egui::FontId::proportional(18.0),
+                pal.text.gamma_multiply(0.7),
+            );
+            self.pointer_board = None;
+            return;
+        };
+        let vps = self.viewports(rect);
+        self.main_vp = vps[0];
+        if self.pending_fit && rect.width() > 10.0 {
+            self.cam.fit(scene.bounds, vps[0].0);
+            self.pending_fit = false;
+        }
+
+        // Which half is under the pointer.
+        let hover_pos = response.hover_pos();
+        let interact_pos = hover_pos.or(ui.input(|i| i.pointer.interact_pos()));
+        let active = interact_pos.and_then(|p| vps.iter().copied().find(|(r, _)| r.contains(p)));
+        if response.dragged() || response.hovered() {
+            self.active_vp = active.or(self.active_vp);
+        }
+        let (avp, aside) = active.unwrap_or(vps[0]);
+
+        // Mouse navigation.
+        if response.dragged_by(egui::PointerButton::Primary)
+            || response.dragged_by(egui::PointerButton::Secondary)
+        {
+            self.cam.pan_pixels(aside, avp, response.drag_delta());
+        }
+        if let Some(p) = hover_pos {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let mut factor = zoom as f64;
+            if scroll != 0.0 {
+                factor *= self.settings.zoom_step.powf(scroll as f64 / 50.0);
+            }
+            if (factor - 1.0).abs() > 1e-6 {
+                self.cam.zoom_at(factor, aside, avp, p);
+            }
+        }
+        if response.middle_clicked() {
+            self.actions.push(Action::FlipSide(hover_pos));
+        }
+
+        // Hit test.
+        let xf_active = Xf::new(self.cam, aside, avp);
+        let board_pt = hover_pos.map(|p| xf_active.to_board(p));
+        self.pointer_board = board_pt;
+        let hit = board_pt.and_then(|bp| {
+            let slack = 3.0 / self.cam.scale;
+            let accept_part = |id: PartId| self.part_active(scene, id);
+            scene
+                .pin_at(bp, aside, slack, |pin| {
+                    accept_part(scene.board.pin(pin).part)
+                })
+                .map(Item::Pin)
+                .or_else(|| scene.nail_at(bp, aside, slack).map(Item::Nail))
+                .or_else(|| scene.part_at(bp, aside, accept_part).map(Item::Part))
+        });
+        self.hover_board = hit;
+
+        if response.clicked() {
+            let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            match hit {
+                Some(Item::Pin(pin)) => self.actions.push(Action::SelectPin(pin)),
+                Some(Item::Part(part)) => self.actions.push(Action::SelectPart { part, add }),
+                Some(Item::Nail(n)) => {
+                    if let Some(net) = scene.board.nails[n].net {
+                        self.actions.push(Action::SelectNet(net));
+                    }
+                }
+                None => {
+                    if !add {
+                        self.actions.push(Action::ClearSelection);
+                    }
+                }
+            }
+        }
+        if response.secondary_clicked() {
+            self.context_target = hit;
+        }
+
+        // Draw each side.
+        let hover = self.hover_panel.or(hit);
+        let hl = Highlight {
+            net: self.sel.net,
+            pin: self.sel.pin,
+            parts: &self.sel.parts,
+            extra_parts: &self.extra_parts,
+            hover,
+            hover_net: self.hover_panel_net,
+        };
+        let now = ui.input(|i| i.time);
+        for &(vp, side) in &vps {
+            let xf = Xf::new(self.cam, side, vp);
+            let photo = self.photos[if side == Side::Bottom { 1 } else { 0 }].as_ref();
+            render::draw_board(&painter, &xf, scene, &self.settings, &hl, &pal, photo);
+            let p = painter.with_clip_rect(vp);
+            if self.settings.layers.side_label {
+                render::side_label(&p, &xf, &pal);
+            }
+            if let Some((c, r, t0)) = self.zoom_ring {
+                let t = ((now - t0) / ZOOM_RING_SECONDS) as f32;
+                if t <= 1.0 {
+                    render::zoom_ring(&p, xf.to_screen(c), xf.px(r), t, &pal);
+                }
+            }
+            if self.butterfly && self.settings.layers.ghost_cursor && side != aside {
+                if let Some(bp) = board_pt {
+                    render::ghost_cursor(&p, xf.to_screen(bp), &pal);
+                }
+            }
+        }
+        if let Some((_, _, t0)) = self.zoom_ring {
+            if now - t0 > ZOOM_RING_SECONDS {
+                self.zoom_ring = None;
+            }
+        }
+        if self.butterfly {
+            let mid = rect.center().x;
+            painter.line_segment(
+                [Pos2::new(mid, rect.min.y), Pos2::new(mid, rect.max.y)],
+                egui::Stroke::new(2.0, pal.part_outline),
+            );
+        }
+
+        // Tooltip after the configured delay.
+        let delay = self.settings.tooltip_delay as f64;
+        match (hit, self.hover_since) {
+            (Some(h), Some((prev, _))) if prev == h => {}
+            (Some(h), _) => self.hover_since = Some((h, now)),
+            (None, _) => self.hover_since = None,
+        }
+        let show_tip =
+            self.hover_since.is_some_and(|(_, t)| now - t >= delay) && !response.dragged();
+        if let (Some(h), false) = (hit, show_tip) {
+            let _ = h;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(delay.max(0.05)));
+        }
+        let mut response = response;
+        if show_tip {
+            if let Some(h) = hit {
+                response = response.on_hover_ui_at_pointer(|ui| item_tooltip(ui, scene, h));
+            }
+        }
+
+        // Context menu.
+        let target = self.context_target;
+        let mut acts = Vec::new();
+        response.context_menu(|ui| {
+            context_menu(ui, scene, target, &mut acts);
+        });
+        self.actions.extend(acts);
+
+        if self.settings.show_minimap {
+            self.minimap(ui, rect, &pal);
+        }
+    }
+
+    fn minimap(&mut self, ui: &mut egui::Ui, canvas: ScreenRect, pal: &Palette) {
+        let Some(scene) = &self.scene else { return };
+        let place = self.settings.minimap_place;
+        let size = Vec2::new(200.0, 140.0);
+        let mut collapsed = self.settings.minimap_collapsed;
+        let mut jump = None;
+        let mut draw = |ui: &mut egui::Ui, rect: ScreenRect| {
+            let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 4.0, pal.background.gamma_multiply(0.92));
+            painter.rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(1.0, pal.part_outline),
+                egui::StrokeKind::Inside,
+            );
+            let mut cam = Camera {
+                side: self.cam.side,
+                mirror: self.cam.mirror,
+                rotation: self.cam.rotation,
+                ..Camera::default()
+            };
+            let side = if self.butterfly {
+                Side::Top
+            } else {
+                self.cam.side
+            };
+            cam.side = side;
+            let inner = rect.shrink(6.0);
+            cam.fit(scene.bounds, inner);
+            let xf = Xf::new(cam, side, inner);
+            for path in &scene.board.outline {
+                let pts: Vec<Pos2> = path.iter().map(|p| xf.to_screen(*p)).collect();
+                if pts.len() >= 2 {
+                    painter.add(egui::Shape::line(
+                        pts,
+                        egui::Stroke::new(1.0, pal.board_outline),
+                    ));
+                }
+            }
+            for (i, info) in scene.parts.iter().enumerate() {
+                let part = &scene.board.parts[i];
+                if !part.side.visible_from(side) {
+                    continue;
+                }
+                let a = xf.to_screen(info.bounds.min);
+                let b = xf.to_screen(info.bounds.max);
+                let r = ScreenRect::from_two_pos(a, b);
+                let id = PartId(i as u32);
+                let color = if self.sel.parts.contains(&id) {
+                    pal.part_selected
+                } else if Some(Item::Part(id)) == self.hover_board
+                    || Some(Item::Part(id)) == self.hover_panel
+                {
+                    pal.pin_hover
+                } else {
+                    pal.part_outline.gamma_multiply(0.35)
+                };
+                painter.rect_filled(r, 0.0, color);
+            }
+            if let Some(net) = self.sel.net {
+                for &p in &scene.board.net(net).pins {
+                    painter.circle_filled(
+                        xf.to_screen(scene.board.pin(p).position),
+                        1.5,
+                        pal.pin_selected,
+                    );
+                }
+            }
+            if let Some(Item::Pin(p)) = self.hover_board.or(self.hover_panel) {
+                painter.circle_stroke(
+                    xf.to_screen(scene.board.pin(p).position),
+                    3.0,
+                    egui::Stroke::new(1.5, pal.pin_hover),
+                );
+            }
+            // Current view rectangle.
+            let main = Xf::new(self.cam, side, self.main_vp.0);
+            let vis = main.visible_board_rect();
+            let vr = ScreenRect::from_two_pos(xf.to_screen(vis.min), xf.to_screen(vis.max));
+            painter.rect_stroke(
+                vr,
+                0.0,
+                egui::Stroke::new(1.5, pal.part_selected),
+                egui::StrokeKind::Middle,
+            );
+            if let Some(p) = resp.interact_pointer_pos() {
+                if resp.clicked() || resp.dragged() {
+                    jump = Some(xf.to_board(p));
+                }
+            }
+        };
+        if place == MinimapPlace::Floating {
+            egui::Window::new("Minimap")
+                .default_size(size)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    draw(ui, rect);
+                });
+        } else {
+            let margin = 8.0;
+            let full = if collapsed {
+                Vec2::new(100.0, 22.0)
+            } else {
+                size + Vec2::new(0.0, 22.0)
+            };
+            let min = match place {
+                MinimapPlace::TopLeft => canvas.left_top() + Vec2::new(margin, margin + 30.0),
+                MinimapPlace::TopRight => {
+                    Pos2::new(canvas.right() - full.x - margin, canvas.top() + margin)
+                }
+                MinimapPlace::BottomLeft => {
+                    Pos2::new(canvas.left() + margin, canvas.bottom() - full.y - margin)
+                }
+                _ => Pos2::new(
+                    canvas.right() - full.x - margin,
+                    canvas.bottom() - full.y - margin,
+                ),
+            };
+            let area = ScreenRect::from_min_size(min, full);
+            let header = ScreenRect::from_min_size(min, Vec2::new(full.x, 20.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+            child.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
+                let label = if collapsed {
+                    "Show minimap"
+                } else {
+                    "Hide minimap"
+                };
+                if ui.small_button(label).clicked() {
+                    collapsed = !collapsed;
+                }
+            });
+            if !collapsed {
+                let body = ScreenRect::from_min_size(min + Vec2::new(0.0, 22.0), size);
+                draw(&mut child, body);
+            }
+        }
+        self.settings.minimap_collapsed = collapsed;
+        if let Some(p) = jump {
+            self.actions.push(Action::JumpTo(p));
+        }
+    }
+
+    // -------------------------------------------------------------- info panel
+
+    fn info_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = &self.scene else { return };
+        let board = &scene.board;
+        let mut acts: Vec<Action> = Vec::new();
+        let mut hover_item: Option<Item> = None;
+        let mut hover_net: Option<NetId> = None;
+        let board_hover = self.hover_board;
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.heading(scene.file_name());
+            let s = board.summary();
+            ui.label(format!(
+                "{} · {} parts ({} top, {} bottom) · {} pins · {} nets",
+                scene.format, s.parts, s.parts_top, s.parts_bottom, s.pins, s.nets
+            ));
+            if board.outline_is_generated {
+                ui.label(RichText::new("No outline in file: showing the pin bounding box.").small().italics());
+            }
+            ui.separator();
+
+            // Selected net.
+            if let Some(net) = self.sel.net {
+                let n = board.net(net);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Net").strong());
+                    copy_label(ui, &n.name, &mut acts);
+                    if ui.small_button("Zoom").clicked() {
+                        acts.push(Action::ZoomNet(net));
+                    }
+                });
+                if scene.ground[net.index()] {
+                    ui.label(RichText::new("Ground net: no net web.").small().italics());
+                }
+                let assoc = scene.associated_nets(net);
+                if !assoc.is_empty() {
+                    egui::CollapsingHeader::new(format!("Associated nets ({})", assoc.len()))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for a in assoc {
+                                let r = ui.selectable_label(false, &board.net(a).name);
+                                if r.hovered() {
+                                    hover_net = Some(a);
+                                }
+                                if r.clicked() {
+                                    acts.push(Action::SelectNet(a));
+                                }
+                            }
+                        });
+                }
+                let links = scene.links_on_net(net);
+                if !links.is_empty() {
+                    egui::CollapsingHeader::new(format!("Links on the net ({})", links.len()))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for (part, other) in links {
+                                let other = other.map(|o| board.net(o).name.as_str()).unwrap_or("not connected");
+                                let txt = format!("{}  →  {}", board.part(part).name, other);
+                                let r = ui.selectable_label(board_hover == Some(Item::Part(part)), txt);
+                                if r.hovered() {
+                                    hover_item = Some(Item::Part(part));
+                                }
+                                if r.clicked() {
+                                    acts.push(Action::SelectPart { part, add: false });
+                                    acts.push(Action::ViewPart(part));
+                                }
+                            }
+                        });
+                }
+                egui::CollapsingHeader::new(format!("Pins on the net ({})", n.pins.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for &pin in n.pins.iter().take(2000) {
+                            let p = board.pin(pin);
+                            let mut txt = format!("{}.{}", board.part(p.part).name, p.number);
+                            if let Some(name) = p.name.as_ref().filter(|n| **n != p.number) {
+                                txt.push_str(&format!("  ({name})"));
+                            }
+                            if p.side == Side::Bottom {
+                                txt.push_str("  [B]");
+                            }
+                            let r = ui.selectable_label(board_hover == Some(Item::Pin(pin)) || self.sel.pin == Some(pin), txt);
+                            if r.hovered() {
+                                hover_item = Some(Item::Pin(pin));
+                            }
+                            if r.clicked() {
+                                acts.push(Action::SelectPin(pin));
+                                acts.push(Action::CentrePin(pin));
+                            }
+                        }
+                        if n.pins.len() > 2000 {
+                            ui.label(format!("… and {} more", n.pins.len() - 2000));
+                        }
+                    });
+                ui.separator();
+            }
+
+            // Selected parts.
+            for &part in &self.sel.parts {
+                let p = board.part(part);
+                let info = &scene.parts[part.index()];
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Part").strong());
+                    copy_label(ui, &p.name, &mut acts);
+                });
+                ui.horizontal(|ui| {
+                    if ui.small_button("View").on_hover_text("Centre on this part").clicked() {
+                        acts.push(Action::ViewPart(part));
+                    }
+                    if ui.small_button("Zoom").on_hover_text("Zoom to this part").clicked() {
+                        acts.push(Action::ZoomPart(part));
+                    }
+                    ui.add_enabled(false, egui::Button::new("Schematic").small())
+                        .on_disabled_hover_text("Schematic linking arrives with the PDF viewer");
+                    if ui.small_button("Prefix").on_hover_text(format!("Highlight every {} part", info.prefix)).clicked() {
+                        acts.push(Action::PrefixGroup(part));
+                    }
+                });
+                egui::Grid::new(("part-details", part.0)).num_columns(2).show(ui, |ui| {
+                    ui.label("Side");
+                    ui.label(format!("{:?}", p.side));
+                    ui.end_row();
+                    ui.label("Pins");
+                    ui.label(info.pin_count.to_string());
+                    ui.end_row();
+                    if let Some(v) = &p.value {
+                        ui.label("Value");
+                        copy_label(ui, v, &mut acts);
+                        ui.end_row();
+                    }
+                    if let Some(pk) = &p.package {
+                        ui.label("Package");
+                        copy_label(ui, pk, &mut acts);
+                        ui.end_row();
+                    }
+                    if let Some(reason) = info.hide_reason(&self.settings.hide_rules()) {
+                        ui.label("Hidden");
+                        ui.label(reason.label());
+                        ui.end_row();
+                    }
+                });
+                egui::CollapsingHeader::new(format!("Pins of {}", p.name))
+                    .id_salt(("pins-of", part.0))
+                    .default_open(p.pins.len() <= 16)
+                    .show(ui, |ui| {
+                        for &pin in &p.pins {
+                            let pn = board.pin(pin);
+                            let net = board.pin_net_name(pin).unwrap_or("—");
+                            let txt = format!("{}  {}", pn.number, net);
+                            let r = ui.selectable_label(board_hover == Some(Item::Pin(pin)) || self.sel.pin == Some(pin), txt);
+                            if r.hovered() {
+                                hover_item = Some(Item::Pin(pin));
+                            }
+                            if r.clicked() {
+                                acts.push(Action::SelectPin(pin));
+                            }
+                        }
+                    });
+                ui.separator();
+            }
+
+            if self.sel.net.is_none() && self.sel.parts.is_empty() {
+                ui.label(RichText::new("Click a pin to select its net, or a part to see its details. Ctrl+F searches.").italics());
+                ui.separator();
+            }
+
+            // Inspection history.
+            if !self.history.is_empty() {
+                egui::CollapsingHeader::new("History").default_open(false).show(ui, |ui| {
+                    for h in &self.history {
+                        match *h {
+                            HistoryItem::Part(p) => {
+                                let r = ui.selectable_label(false, format!("Part {}", board.part(p).name));
+                                if r.hovered() {
+                                    hover_item = Some(Item::Part(p));
+                                }
+                                if r.clicked() {
+                                    acts.push(Action::SelectPart { part: p, add: false });
+                                    acts.push(Action::ViewPart(p));
+                                }
+                            }
+                            HistoryItem::Net(n) => {
+                                let r = ui.selectable_label(false, format!("Net {}", board.net(n).name));
+                                if r.hovered() {
+                                    hover_net = Some(n);
+                                }
+                                if r.clicked() {
+                                    acts.push(Action::SelectNet(n));
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        self.hover_panel = hover_item;
+        self.hover_panel_net = hover_net;
+        self.actions.extend(acts);
+    }
+
+    // ----------------------------------------------------------------- windows
+
+    fn search_window(&mut self, ctx: &egui::Context) {
+        if !self.search.open {
+            return;
+        }
+        let Some(scene) = &self.scene else {
+            self.search.open = false;
+            return;
+        };
+        let board = &scene.board;
+        let mut open = true;
+        let mut acts = Vec::new();
+        let st = &mut self.search;
+        let (up, down, enter, esc) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::Enter),
+                i.key_pressed(Key::Escape),
+            )
+        });
+        egui::Window::new("Search")
+            .open(&mut open)
+            .default_width(380.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut st.parts, "Parts");
+                    ui.checkbox(&mut st.nets, "Nets");
+                    egui::ComboBox::from_id_salt("match-mode")
+                        .selected_text(st.mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in MatchMode::ALL {
+                                ui.selectable_value(&mut st.mode, m, m.label());
+                            }
+                        });
+                    ui.label("Columns");
+                    ui.add(egui::DragValue::new(&mut st.columns).range(1..=3));
+                });
+                ui.checkbox(
+                    &mut self.settings.search_zoom,
+                    "Zoom to the result (otherwise centre on it)",
+                );
+                ui.separator();
+                ui.columns(st.columns, |cols| {
+                    for (c, ui) in cols.iter_mut().enumerate() {
+                        let edit = egui::TextEdit::singleline(&mut st.queries[c])
+                            .hint_text("Part or net name")
+                            .desired_width(f32::INFINITY);
+                        let r = ui.add(edit);
+                        if c == 0 && st.focus {
+                            r.request_focus();
+                            st.focus = false;
+                        }
+                        if r.has_focus() && st.active != c {
+                            st.active = c;
+                            st.cursor = 0;
+                        }
+                        if r.changed() {
+                            st.cursor = 0;
+                        }
+                        let hits =
+                            search::search(board, &st.queries[c], st.mode, st.parts, st.nets, 300);
+                        if st.active == c && !hits.is_empty() {
+                            if down {
+                                st.cursor = (st.cursor + 1).min(hits.len() - 1);
+                            }
+                            if up {
+                                st.cursor = st.cursor.saturating_sub(1);
+                            }
+                            if enter {
+                                pick(hits[st.cursor.min(hits.len() - 1)], &mut acts);
+                                r.request_focus();
+                            }
+                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt(("results", c))
+                            .max_height(320.0)
+                            .show(ui, |ui| {
+                                for (i, h) in hits.iter().enumerate() {
+                                    let label = match h {
+                                        Hit::Part(p) => format!("Part  {}", board.part(*p).name),
+                                        Hit::Net(n) => format!(
+                                            "Net   {}  ({} pins)",
+                                            board.net(*n).name,
+                                            board.net(*n).pins.len()
+                                        ),
+                                    };
+                                    let current = st.active == c && st.cursor == i;
+                                    let resp = ui.selectable_label(current, label);
+                                    if current && (up || down) {
+                                        resp.scroll_to_me(None);
+                                    }
+                                    if resp.clicked() {
+                                        st.active = c;
+                                        st.cursor = i;
+                                        pick(*h, &mut acts);
+                                    }
+                                }
+                                if hits.is_empty() && !st.queries[c].trim().is_empty() {
+                                    ui.label(RichText::new("No matches").italics());
+                                }
+                            });
+                    }
+                });
+                ui.label(
+                    RichText::new("Up and Down to choose, Enter to go, Esc to close")
+                        .small()
+                        .weak(),
+                );
+            });
+        if esc {
+            open = false;
+        }
+        st.open = open;
+        self.actions.extend(acts);
+
+        fn pick(h: Hit, acts: &mut Vec<Action>) {
+            match h {
+                Hit::Part(p) => {
+                    acts.push(Action::SelectPart {
+                        part: p,
+                        add: false,
+                    });
+                    acts.push(Action::ZoomPart(p));
+                }
+                Hit::Net(n) => {
+                    acts.push(Action::SelectNet(n));
+                    acts.push(Action::ZoomNet(n));
+                }
+            }
+        }
+    }
+
+    fn multisearch_window(&mut self, ctx: &egui::Context) {
+        if !self.multi.open {
+            return;
+        }
+        let Some(scene) = &self.scene else {
+            self.multi.open = false;
+            return;
+        };
+        let board = &scene.board;
+        let mut open = true;
+        let mut acts = Vec::new();
+        let mut new_extra = None;
+        let m = &mut self.multi;
+        egui::Window::new("Multisearch")
+            .open(&mut open)
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                ui.label("Part names, separated by spaces or commas:");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut m.text)
+                        .hint_text("U1 C12 R7")
+                        .desired_width(f32::INFINITY),
+                );
+                if m.focus {
+                    r.request_focus();
+                    m.focus = false;
+                }
+                ui.checkbox(&mut m.include_ground, "Include ground nets");
+                let (parts, missing) = search::parse_part_list(board, &m.text);
+                if r.changed() {
+                    new_extra = Some(parts.clone());
+                }
+                if !missing.is_empty() {
+                    ui.colored_label(
+                        Color32::from_rgb(230, 120, 80),
+                        format!("Not found: {}", missing.join(", ")),
+                    );
+                }
+                ui.separator();
+                if parts.len() < 2 {
+                    ui.label(
+                        RichText::new("Enter two or more parts to list the nets they share.")
+                            .italics(),
+                    );
+                    return;
+                }
+                let shared = search::shared_nets(board, &parts, m.include_ground);
+                ui.label(format!("{} shared nets", shared.len()));
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (net, count) in shared {
+                            let txt =
+                                format!("{}  ({count} of {})", board.net(net).name, parts.len());
+                            if ui.selectable_label(false, txt).clicked() {
+                                acts.push(Action::SelectNet(net));
+                            }
+                        }
+                    });
+            });
+        m.open = open;
+        if let Some(e) = new_extra {
+            self.extra_parts = e;
+        }
+        if !open {
+            self.extra_parts.clear();
+        }
+        self.actions.extend(acts);
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let s = &mut self.settings;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                egui::CollapsingHeader::new("Navigation")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        egui::Grid::new("nav").num_columns(2).show(ui, |ui| {
+                            ui.label("Zoom step");
+                            ui.add(egui::Slider::new(&mut s.zoom_step, 1.05..=2.0));
+                            ui.end_row();
+                            ui.label("Large zoom step");
+                            ui.add(egui::Slider::new(&mut s.zoom_step_large, 1.2..=5.0));
+                            ui.end_row();
+                            ui.label("Pan step (of view)");
+                            ui.add(egui::Slider::new(&mut s.pan_step, 0.02..=0.5));
+                            ui.end_row();
+                            ui.label("Shift pan multiplier");
+                            ui.add(egui::Slider::new(&mut s.pan_shift_multiplier, 1.0..=10.0));
+                            ui.end_row();
+                            ui.label("Flip around");
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut s.flip_anchor, FlipAnchor::Pointer, "Pointer");
+                                ui.radio_value(
+                                    &mut s.flip_anchor,
+                                    FlipAnchor::ViewCentre,
+                                    "View centre",
+                                );
+                            });
+                            ui.end_row();
+                        });
+                        ui.checkbox(
+                            &mut s.auto_rotate,
+                            "Rotate on load so the long edge is horizontal",
+                        );
+                        ui.checkbox(&mut s.auto_flip, "Show the side with more pins on load");
+                    });
+                egui::CollapsingHeader::new("Labels and tooltips")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        egui::Grid::new("labels").num_columns(2).show(ui, |ui| {
+                            ui.label("Pin labels from (px radius)");
+                            ui.add(egui::Slider::new(&mut s.pin_label_px, 3.0..=40.0));
+                            ui.end_row();
+                            ui.label("Net names from (px radius)");
+                            ui.add(egui::Slider::new(&mut s.net_label_px, 5.0..=80.0));
+                            ui.end_row();
+                            ui.label("Tooltip delay (s)");
+                            ui.add(egui::Slider::new(&mut s.tooltip_delay, 0.0..=2.0));
+                            ui.end_row();
+                        });
+                    });
+                egui::CollapsingHeader::new("Hidden parts")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.checkbox(
+                            &mut s.hide_mechanical,
+                            "Mechanical parts (heatsinks, shields, holes)",
+                        );
+                        ui.checkbox(&mut s.hide_unconnected, "Parts with no connected pin");
+                        ui.checkbox(&mut s.hide_ground, "Parts where every pin is ground");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut s.hide_large, "Parts larger than");
+                            ui.add(
+                                egui::DragValue::new(&mut s.hide_large_percent)
+                                    .range(1.0..=100.0)
+                                    .suffix(" % of board"),
+                            );
+                        });
+                        egui::ComboBox::from_label("Matching parts are")
+                            .selected_text(s.hidden_mode.label())
+                            .show_ui(ui, |ui| {
+                                for m in [
+                                    HiddenMode::Hidden,
+                                    HiddenMode::ShownInactive,
+                                    HiddenMode::ShownActive,
+                                ] {
+                                    ui.selectable_value(&mut s.hidden_mode, m, m.label());
+                                }
+                            });
+                    });
+                egui::CollapsingHeader::new("Look")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.checkbox(&mut s.dark, "Dark theme");
+                        ui.horizontal(|ui| {
+                            ui.label("Board photo opacity");
+                            ui.add(egui::Slider::new(&mut s.photo_opacity, 0.0..=1.0));
+                        });
+                        ui.checkbox(&mut s.show_minimap, "Minimap");
+                        egui::ComboBox::from_label("Minimap position")
+                            .selected_text(s.minimap_place.label())
+                            .show_ui(ui, |ui| {
+                                for p in MinimapPlace::ALL {
+                                    ui.selectable_value(&mut s.minimap_place, p, p.label());
+                                }
+                            });
+                    });
+                ui.separator();
+                if ui.button("Restore defaults").clicked() {
+                    *s = Settings::default();
+                }
+            });
+        self.show_settings = open;
+    }
+
+    fn about_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_about;
+        egui::Window::new("About FreeBV")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.heading(format!("FreeBV {}", env!("CARGO_PKG_VERSION")));
+                ui.label("A free and open source boardview viewer.");
+                ui.label("Licensed under the GNU GPL, version 3 or later.");
+                ui.hyperlink("https://github.com/MMorokk/FreeBV");
+            });
+        self.show_about = open;
+    }
+
+    fn error_window(&mut self, ctx: &egui::Context) {
+        let Some(err) = self.error.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Could not open file")
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(err);
+                if ui.button("OK").clicked() {
+                    self.error = None;
+                }
+            });
+        if !open {
+            self.error = None;
+        }
+    }
+}
+
+/// A label that copies its text when clicked.
+fn copy_label(ui: &mut egui::Ui, text: &str, acts: &mut Vec<Action>) {
+    let r = ui
+        .add(egui::Label::new(RichText::new(text).monospace()).sense(Sense::click()))
+        .on_hover_text("Click to copy");
+    if r.clicked() {
+        acts.push(Action::Copy(text.to_string()));
+    }
+}
+
+fn item_tooltip(ui: &mut egui::Ui, scene: &Scene, item: Item) {
+    let b = &scene.board;
+    match item {
+        Item::Pin(pin) => {
+            let p = b.pin(pin);
+            let part = b.part(p.part);
+            ui.strong(format!("{}.{}", part.name, p.number));
+            if let Some(n) = &p.name {
+                ui.label(format!("Pin name: {n}"));
+            }
+            ui.label(format!(
+                "Net: {}",
+                b.pin_net_name(pin).unwrap_or("not connected")
+            ));
+            if let Some(net) = p.net {
+                ui.label(format!("{} pins on this net", b.net(net).pins.len()));
+            }
+            if let Some(probe) = p.probe {
+                ui.label(format!("Probe: {probe}"));
+            }
+            if let Some(v) = &part.value {
+                ui.label(format!("Part value: {v}"));
+            }
+        }
+        Item::Part(id) => {
+            let part = b.part(id);
+            ui.strong(&part.name);
+            if let Some(v) = &part.value {
+                ui.label(v);
+            }
+            if let Some(p) = &part.package {
+                ui.label(format!("Package: {p}"));
+            }
+            ui.label(format!("{} pins, {:?} side", part.pins.len(), part.side));
+        }
+        Item::Nail(i) => {
+            let n = &b.nails[i];
+            ui.strong(format!("Test point {}", n.probe));
+            ui.label(format!(
+                "Net: {}",
+                n.net
+                    .map(|id| b.net(id).name.as_str())
+                    .unwrap_or("not connected")
+            ));
+        }
+    }
+}
+
+fn context_menu(ui: &mut egui::Ui, scene: &Scene, target: Option<Item>, acts: &mut Vec<Action>) {
+    let b = &scene.board;
+    match target {
+        Some(Item::Pin(pin)) => {
+            let p = b.pin(pin);
+            let name = format!("{}.{}", b.part(p.part).name, p.number);
+            ui.label(RichText::new(&name).strong());
+            if let Some(net) = p.net {
+                if ui
+                    .button(format!("Select net {}", b.net(net).name))
+                    .clicked()
+                {
+                    acts.push(Action::SelectPin(pin));
+                    ui.close();
+                }
+                if ui.button("Copy net name").clicked() {
+                    acts.push(Action::Copy(b.net(net).name.clone()));
+                    ui.close();
+                }
+            }
+            if ui.button("Copy pin name").clicked() {
+                acts.push(Action::Copy(name));
+                ui.close();
+            }
+            if ui
+                .button(format!("Select part {}", b.part(p.part).name))
+                .clicked()
+            {
+                acts.push(Action::SelectPart {
+                    part: p.part,
+                    add: false,
+                });
+                ui.close();
+            }
+            ui.separator();
+        }
+        Some(Item::Part(part)) => {
+            let name = &b.part(part).name;
+            ui.label(RichText::new(name).strong());
+            if ui.button("Select").clicked() {
+                acts.push(Action::SelectPart { part, add: false });
+                ui.close();
+            }
+            if ui.button("Add to selection").clicked() {
+                acts.push(Action::SelectPart { part, add: true });
+                ui.close();
+            }
+            if ui.button("Zoom to part").clicked() {
+                acts.push(Action::ZoomPart(part));
+                ui.close();
+            }
+            if ui.button("Copy name").clicked() {
+                acts.push(Action::Copy(name.clone()));
+                ui.close();
+            }
+            if ui
+                .button(format!(
+                    "Highlight all {} parts",
+                    scene.parts[part.index()].prefix
+                ))
+                .clicked()
+            {
+                acts.push(Action::PrefixGroup(part));
+                ui.close();
+            }
+            ui.separator();
+        }
+        Some(Item::Nail(i)) => {
+            if let Some(net) = b.nails[i].net {
+                if ui
+                    .button(format!("Select net {}", b.net(net).name))
+                    .clicked()
+                {
+                    acts.push(Action::SelectNet(net));
+                    ui.close();
+                }
+                ui.separator();
+            }
+        }
+        None => {}
+    }
+    for (label, act) in [
+        ("Flip side", Action::FlipSide(None)),
+        ("Rotate left", Action::Rotate(1)),
+        ("Rotate right", Action::Rotate(-1)),
+        ("Fit board", Action::Fit),
+        ("Search…", Action::ShowSearch),
+        ("Clear selection", Action::ClearSelection),
+    ] {
+        if ui.button(label).clicked() {
+            acts.push(act);
+            ui.close();
+        }
+    }
+}
+
+fn open_in_file_manager(dir: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    let cmd = "explorer";
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let cmd = "xdg-open";
+    std::process::Command::new(cmd).arg(dir).spawn().map(|_| ())
+}
+
+impl eframe::App for FreeBv {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.save_to(storage);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, RawInput};
+
+    fn fixtures() -> Vec<PathBuf> {
+        let root = std::env::var_os("FREEBV_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+            });
+        let mut out = Vec::new();
+        for dir in ["brd", "bvr", "gencad"] {
+            if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+                for e in rd.flatten() {
+                    let p = e.path();
+                    if !p.extension().is_some_and(|x| x == "pdf") {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            eprintln!("skipping: no fixtures under {}", root.display());
+        }
+        out.sort();
+        out
+    }
+
+    fn input(events: Vec<Event>, _modifiers: Modifiers) -> RawInput {
+        RawInput {
+            screen_rect: Some(ScreenRect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(1280.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        }
+    }
+
+    fn key(k: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn click(at: Pos2, button: PointerButton) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(at),
+            Event::PointerButton {
+                pos: at,
+                button,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: at,
+                button,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
+    /// Drives the whole UI headless over every sample board: selection,
+    /// butterfly, flips, rotation, search and the settings window. Checks
+    /// that nothing panics and that clicking a pin selects its net.
+    #[test]
+    fn ui_smoke_test_on_samples() {
+        for path in fixtures() {
+            let ctx = egui::Context::default();
+            let mut app = FreeBv {
+                headless: true,
+                ..FreeBv::default()
+            };
+            app.open_now(&path).unwrap_or_else(|e| panic!("{e}"));
+            let frame = |app: &mut FreeBv, ev: Vec<Event>, m: Modifiers| {
+                let mut out = ctx.run_ui(input(ev, m), |ui| app.show(ui));
+                out.textures_delta.clear();
+            };
+            frame(&mut app, vec![], Modifiers::NONE);
+            frame(&mut app, vec![], Modifiers::NONE);
+
+            // Click on the screen position of the first visible pin.
+            let scene = app.scene.as_ref().unwrap();
+            let (vp, side) = app.main_vp;
+            let xf = Xf::new(app.cam, side, vp);
+            let target = scene
+                .board
+                .pins
+                .iter()
+                .enumerate()
+                .find(|(i, p)| {
+                    p.side.visible_from(side)
+                        && p.net.is_some()
+                        && app.part_active(scene, p.part)
+                        && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                        && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+                })
+                .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position), p.net));
+            if let Some((_, at, net)) = target {
+                frame(&mut app, click(at, PointerButton::Primary), Modifiers::NONE);
+                frame(&mut app, vec![], Modifiers::NONE);
+                assert_eq!(app.sel.net, net, "{}", path.display());
+                assert!(app.sel.pin.is_some());
+                // Right click opens the context menu on the same spot.
+                frame(
+                    &mut app,
+                    click(at, PointerButton::Secondary),
+                    Modifiers::NONE,
+                );
+                frame(&mut app, vec![], Modifiers::NONE);
+            }
+
+            let cam_before = app.cam;
+            for k in [
+                Key::Space,
+                Key::Comma,
+                Key::Period,
+                Key::M,
+                Key::V,
+                Key::H,
+                Key::B,
+                Key::Plus,
+                Key::ArrowLeft,
+            ] {
+                frame(&mut app, vec![key(k, Modifiers::NONE)], Modifiers::NONE);
+            }
+            assert!(app.butterfly);
+            assert_ne!(app.cam, cam_before);
+            // Hover both halves for the ghost cursor, then scroll to zoom.
+            frame(
+                &mut app,
+                vec![Event::PointerMoved(Pos2::new(300.0, 400.0))],
+                Modifiers::NONE,
+            );
+            frame(
+                &mut app,
+                vec![Event::PointerMoved(Pos2::new(800.0, 400.0))],
+                Modifiers::NONE,
+            );
+
+            // Search for the first part and pick it with Enter.
+            frame(
+                &mut app,
+                vec![key(Key::F, Modifiers::COMMAND)],
+                Modifiers::COMMAND,
+            );
+            assert!(app.search.open);
+            frame(&mut app, vec![], Modifiers::NONE);
+            let name = app.scene.as_ref().unwrap().board.parts[0].name.clone();
+            frame(&mut app, vec![Event::Text(name.clone())], Modifiers::NONE);
+            frame(
+                &mut app,
+                vec![key(Key::Enter, Modifiers::NONE)],
+                Modifiers::NONE,
+            );
+            frame(&mut app, vec![], Modifiers::NONE);
+            assert_eq!(app.search.queries[0], name, "{}", path.display());
+            let picked = app
+                .sel
+                .parts
+                .first()
+                .map(|&p| app.scene.as_ref().unwrap().board.part(p).name.clone());
+            assert_eq!(picked.as_deref(), Some(name.as_str()), "{}", path.display());
+
+            // Multisearch and settings windows.
+            app.actions.push(Action::ShowMultisearch);
+            app.actions.push(Action::ShowSettings);
+            frame(
+                &mut app,
+                vec![key(Key::Escape, Modifiers::NONE)],
+                Modifiers::NONE,
+            );
+            frame(&mut app, vec![], Modifiers::NONE);
+            app.settings.layers.grid = true;
+            app.settings.layers.centrelines = true;
+            app.settings.layers.origin = true;
+            app.settings.minimap_place = MinimapPlace::Floating;
+            frame(&mut app, vec![], Modifiers::NONE);
+            app.apply(&ctx, Action::ClearSelection);
+            assert!(app.sel.net.is_none());
+        }
+    }
+
+    #[test]
+    fn auto_rotate_and_flip() {
+        use freebv_core::{BoardBuilder, PartSpec, PinSpec};
+        let mut b = BoardBuilder::new();
+        let p = b.add_part(PartSpec::new("U1", Side::Bottom));
+        b.add_pin(p, PinSpec::at(Point::new(0.0, 0.0)).net("A"));
+        b.add_pin(p, PinSpec::at(Point::new(10.0, 3000.0)).net("B"));
+        let scene = Scene::new(b.finish(), "tall.brd".into(), freebv_formats::Format::Brd);
+        let mut app = FreeBv::default();
+        app.install(scene, [None, None]);
+        assert_eq!(app.cam.rotation, 1);
+        assert_eq!(app.cam.side, Side::Bottom);
+        assert_eq!(app.recent.len(), 1);
+    }
+}

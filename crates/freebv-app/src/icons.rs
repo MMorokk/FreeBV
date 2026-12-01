@@ -1,0 +1,224 @@
+//! Toolbar icons drawn with the painter, so they do not depend on which
+//! glyphs the bundled fonts happen to include.
+
+use egui::{pos2, vec2, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Open,
+    Search,
+    Fit,
+    ZoomIn,
+    ZoomOut,
+    RotateLeft,
+    RotateRight,
+    FlipSide,
+    FlipVertical,
+    Mirror,
+    Butterfly,
+    Single,
+    Hidden,
+    ShownInactive,
+    ShownActive,
+}
+
+/// A toolbar button showing `icon`.
+pub fn button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+    let resp = resp.on_hover_text(tip);
+    if ui.is_rect_visible(rect) {
+        let v = ui.style().interact(&resp);
+        if resp.hovered() || resp.is_pointer_button_down_on() {
+            ui.painter().rect(
+                rect,
+                4.0,
+                v.weak_bg_fill,
+                v.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        paint(
+            ui.painter(),
+            rect.shrink(5.0),
+            icon,
+            Stroke::new(1.5, v.fg_stroke.color),
+        );
+    }
+    resp
+}
+
+fn arc(c: Pos2, r: f32, from: f32, to: f32) -> Vec<Pos2> {
+    let n = 14;
+    (0..=n)
+        .map(|i| {
+            let a = from + (to - from) * i as f32 / n as f32;
+            c + vec2(a.cos(), -a.sin()) * r
+        })
+        .collect()
+}
+
+fn arrow_head(p: &Painter, tip: Pos2, dir: egui::Vec2, s: Stroke) {
+    let d = dir.normalized() * 4.0;
+    let n = vec2(-d.y, d.x);
+    p.add(Shape::convex_polygon(
+        vec![tip, tip - d + n, tip - d - n],
+        s.color,
+        Stroke::NONE,
+    ));
+}
+
+fn magnifier(p: &Painter, r: Rect, s: Stroke) -> (Pos2, f32) {
+    let c = r.min + vec2(r.width() * 0.42, r.height() * 0.42);
+    let rad = r.width() * 0.32;
+    p.circle_stroke(c, rad, s);
+    let a = c + vec2(rad, rad) * 0.72;
+    p.line_segment([a, r.max], Stroke::new(s.width + 0.8, s.color));
+    (c, rad)
+}
+
+fn eye(p: &Painter, r: Rect, s: Stroke) {
+    let c = r.center();
+    let w = r.width() / 2.0;
+    let top: Vec<Pos2> = (0..=12)
+        .map(|i| {
+            let t = i as f32 / 12.0;
+            pos2(
+                r.left() + t * r.width(),
+                c.y - (t * std::f32::consts::PI).sin() * w * 0.6,
+            )
+        })
+        .collect();
+    let bottom: Vec<Pos2> = top.iter().map(|q| pos2(q.x, 2.0 * c.y - q.y)).collect();
+    p.add(Shape::line(top, s));
+    p.add(Shape::line(bottom, s));
+    p.circle_filled(c, w * 0.28, s.color);
+}
+
+fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
+    let c = r.center();
+    match icon {
+        Icon::Open => {
+            let pts = vec![
+                pos2(r.left(), r.top() + 2.0),
+                pos2(r.left() + 5.0, r.top() + 2.0),
+                pos2(r.left() + 7.0, r.top() + 4.0),
+                pos2(r.right(), r.top() + 4.0),
+                pos2(r.right(), r.bottom()),
+                pos2(r.left(), r.bottom()),
+            ];
+            p.add(Shape::closed_line(pts, s));
+            p.line_segment(
+                [
+                    pos2(r.left(), r.top() + 7.0),
+                    pos2(r.right(), r.top() + 7.0),
+                ],
+                s,
+            );
+        }
+        Icon::Search => {
+            magnifier(p, r, s);
+        }
+        Icon::ZoomIn | Icon::ZoomOut => {
+            let (mc, rad) = magnifier(p, r, s);
+            let h = rad * 0.55;
+            p.line_segment([mc - vec2(h, 0.0), mc + vec2(h, 0.0)], s);
+            if icon == Icon::ZoomIn {
+                p.line_segment([mc - vec2(0.0, h), mc + vec2(0.0, h)], s);
+            }
+        }
+        Icon::Fit => {
+            let l = 4.0;
+            for (corner, dx, dy) in [
+                (r.left_top(), 1.0, 1.0),
+                (r.right_top(), -1.0, 1.0),
+                (r.left_bottom(), 1.0, -1.0),
+                (r.right_bottom(), -1.0, -1.0),
+            ] {
+                p.add(Shape::line(
+                    vec![
+                        corner + vec2(dx * l, 0.0),
+                        corner,
+                        corner + vec2(0.0, dy * l),
+                    ],
+                    s,
+                ));
+            }
+            p.rect_stroke(r.shrink(4.0), 1.0, s, egui::StrokeKind::Middle);
+        }
+        Icon::RotateLeft | Icon::RotateRight => {
+            let rad = r.width() * 0.45;
+            let pi = std::f32::consts::PI;
+            let pts = arc(c, rad, 0.35 * pi, 1.85 * pi);
+            let (tip, prev) = if icon == Icon::RotateLeft {
+                (pts[pts.len() - 1], pts[pts.len() - 2])
+            } else {
+                (pts[0], pts[1])
+            };
+            p.add(Shape::line(pts, s));
+            arrow_head(p, tip + (tip - prev) * 1.5, tip - prev, s);
+        }
+        Icon::FlipSide | Icon::FlipVertical => {
+            let (a, b, d) = if icon == Icon::FlipSide {
+                (pos2(r.left(), c.y), pos2(r.right(), c.y), vec2(0.0, 3.5))
+            } else {
+                (pos2(c.x, r.top()), pos2(c.x, r.bottom()), vec2(3.5, 0.0))
+            };
+            p.line_segment([a - d, b - d], s);
+            arrow_head(p, b - d, b - a, s);
+            p.line_segment([a + d, b + d], s);
+            arrow_head(p, a + d, a - b, s);
+        }
+        Icon::Mirror => {
+            p.add(Shape::dashed_line(
+                &[pos2(c.x, r.top()), pos2(c.x, r.bottom())],
+                s,
+                2.0,
+                2.0,
+            ));
+            p.add(Shape::closed_line(
+                vec![
+                    pos2(c.x - 2.0, r.top() + 2.0),
+                    pos2(r.left(), r.bottom()),
+                    pos2(c.x - 2.0, r.bottom()),
+                ],
+                s,
+            ));
+            p.add(Shape::convex_polygon(
+                vec![
+                    pos2(c.x + 2.0, r.top() + 2.0),
+                    pos2(c.x + 2.0, r.bottom()),
+                    pos2(r.right(), r.bottom()),
+                ],
+                s.color.gamma_multiply(0.5),
+                s,
+            ));
+        }
+        Icon::Butterfly | Icon::Single => {
+            if icon == Icon::Butterfly {
+                p.rect_stroke(
+                    Rect::from_min_max(r.min, pos2(c.x - 1.5, r.max.y)),
+                    1.0,
+                    s,
+                    egui::StrokeKind::Middle,
+                );
+                p.rect_stroke(
+                    Rect::from_min_max(pos2(c.x + 1.5, r.min.y), r.max),
+                    1.0,
+                    s,
+                    egui::StrokeKind::Middle,
+                );
+            } else {
+                p.rect_stroke(r, 1.0, s, egui::StrokeKind::Middle);
+            }
+        }
+        Icon::Hidden => {
+            eye(p, r, s);
+            p.line_segment(
+                [r.left_bottom(), r.right_top()],
+                Stroke::new(s.width + 0.5, s.color),
+            );
+        }
+        Icon::ShownInactive => eye(p, r, Stroke::new(s.width, s.color.gamma_multiply(0.45))),
+        Icon::ShownActive => eye(p, r, s),
+    }
+}
