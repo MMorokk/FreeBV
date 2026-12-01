@@ -1,12 +1,19 @@
 //! FreeBV application entry point.
 //!
-//! The egui/wgpu viewer is not built yet. For now this binary is a small
-//! command-line tool for checking the parsers against real files:
-//!
 //! ```text
+//! freebv [file]                    open the viewer, optionally with a board
 //! freebv info <file>...            detect the format and print a summary
 //! freebv convert <in> <out.bvr>    convert any supported file to BVR3
 //! ```
+
+mod app;
+mod camera;
+mod export;
+mod icons;
+mod render;
+mod scene;
+mod search;
+mod settings;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -42,8 +49,42 @@ fn convert(input: &Path, output: &Path) -> Result<(), String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage:\n  freebv info <file>...\n  freebv convert <input> <output.bvr>");
+    eprintln!(
+        "usage:\n  freebv [board file]\n  freebv info <file>...\n  freebv convert <input> <output.bvr>"
+    );
     ExitCode::from(2)
+}
+
+fn run_viewer(file: Option<&str>) -> ExitCode {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("FreeBV")
+            .with_app_id("freebv")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([480.0, 320.0])
+            .with_drag_and_drop(true),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    let file = file.map(std::path::PathBuf::from);
+    let result = eframe::run_native(
+        "FreeBV",
+        options,
+        Box::new(move |cc| {
+            let mut app = app::FreeBv::new(cc);
+            if let Some(f) = file {
+                app.open(f);
+            }
+            Ok(Box::new(app))
+        }),
+    );
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -64,6 +105,11 @@ fn main() -> ExitCode {
             }
         }
         Some("convert") if args.len() == 3 => convert(Path::new(&args[1]), Path::new(&args[2])),
+        None => return run_viewer(None),
+        Some("-h" | "--help" | "help") => return usage(),
+        Some(f) if args.len() == 1 && !matches!(f, "info" | "convert") => {
+            return run_viewer(Some(f))
+        }
         _ => return usage(),
     };
     match result {
