@@ -283,7 +283,15 @@ pub fn draw_board(
     }
 
     if layers.silkscreen {
-        draw_silkscreen(&painter, xf, scene, pal, visible, &part_state);
+        draw_silkscreen(
+            &painter,
+            xf,
+            scene,
+            pal,
+            visible,
+            layers.silk_values,
+            &part_state,
+        );
     }
     if layers.vias {
         draw_vias(&painter, xf, scene, settings, hl, pal, visible);
@@ -516,10 +524,18 @@ fn draw_silkscreen(
     scene: &Scene,
     pal: &Palette,
     visible: freebv_core::Rect,
+    show_values: bool,
     part_state: &dyn Fn(PartId) -> Option<f32>,
 ) {
-    for (silk, bounds) in scene.board.silkscreen.iter().zip(&scene.silk_bounds) {
-        if !silk.side.visible_from(xf.side)
+    for (i, (silk, bounds)) in scene
+        .board
+        .silkscreen
+        .iter()
+        .zip(&scene.silk_bounds)
+        .enumerate()
+    {
+        if (scene.silk_extra_text[i] && !show_values)
+            || !silk.side.visible_from(xf.side)
             || bounds.max.x < visible.min.x
             || bounds.min.x > visible.max.x
             || bounds.max.y < visible.min.y

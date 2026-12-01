@@ -194,6 +194,10 @@ pub struct Scene {
     pub via_radius: Vec<f64>,
     /// Bounding box of each silkscreen item.
     pub silk_bounds: Vec<Rect>,
+    /// Part texts on the silkscreen other than the reference designator
+    /// (usually the value). CAD exports include them even where they sit
+    /// on hidden fabrication layers, so they have their own layer toggle.
+    pub silk_extra_text: Vec<bool>,
     pub parts: Vec<PartInfo>,
     /// Board fill as triangles (board coordinates), from the closed
     /// outline paths.
@@ -317,6 +321,14 @@ impl Scene {
             via_grid.insert(Rect { min: p, max: p }.expanded(via_radius[i]), i as u32);
         }
         let silk_bounds = board.silkscreen.iter().map(silk_bounds).collect();
+        let silk_extra_text = board
+            .silkscreen
+            .iter()
+            .map(|silk| match (&silk.kind, silk.part) {
+                (SilkKind::Text(t), Some(p)) => t.text.trim() != board.part(p).name,
+                _ => false,
+            })
+            .collect();
 
         let fill_triangles = board_fill(&board);
         let pins_top = board.pins.iter().filter(|p| p.side == Side::Top).count();
@@ -333,6 +345,7 @@ impl Scene {
             pads,
             via_radius,
             silk_bounds,
+            silk_extra_text,
             parts,
             fill_triangles,
             ground,

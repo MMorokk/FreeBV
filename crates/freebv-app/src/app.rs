@@ -952,6 +952,7 @@ impl FreeBv {
                     ui.checkbox(&mut l.vias, "Vias");
                     ui.checkbox(&mut l.test_points, "Test points");
                     ui.checkbox(&mut l.silkscreen, "Silkscreen");
+                    ui.checkbox(&mut l.silk_values, "Silkscreen value texts");
                     ui.separator();
                     ui.checkbox(&mut l.part_names, "Part names");
                     ui.checkbox(&mut l.part_values, "Part values");

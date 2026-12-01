@@ -96,6 +96,8 @@ pub struct Layers {
     pub drills: bool,
     pub vias: bool,
     pub silkscreen: bool,
+    /// Silkscreen texts other than reference designators (values).
+    pub silk_values: bool,
     pub grid: bool,
     pub centrelines: bool,
     pub origin: bool,
@@ -126,6 +128,7 @@ impl Default for Layers {
             drills: true,
             vias: true,
             silkscreen: true,
+            silk_values: false,
             grid: false,
             centrelines: false,
             origin: false,
