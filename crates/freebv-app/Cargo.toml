@@ -29,6 +29,16 @@ rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 ureq = "3"
 
+# eframe is built without default features, which also drops winit's
+# default `wayland-csd-adwaita`. Without it, compositors that leave window
+# decorations to the app (GNOME/Mutter, Weston) get winit's bare fallback
+# frame: no title text and unlabelled buttons. With it, an Adwaita-style
+# title bar is drawn.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+winit = { version = "0.30", default-features = false, features = [
+    "wayland-csd-adwaita",
+] }
+
 [lints]
 workspace = true
 
