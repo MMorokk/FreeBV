@@ -107,7 +107,7 @@ pub fn board_for_schematic(pdf: &Path, exts: &[&str]) -> Option<PathBuf> {
         if !stem.starts_with(&s) {
             continue;
         }
-        if best.as_ref().map_or(true, |(n, _)| s.len() > *n) {
+        if best.as_ref().is_none_or(|(n, _)| s.len() > *n) {
             best = Some((s.len(), p));
         }
     }

@@ -6,7 +6,8 @@
 #
 # platform: linux-x64, linux-arm64, win-x64, mac-arm64, mac-x64 or mac-univ.
 # Defaults to the machine running the script. PDFIUM_RELEASE picks a release
-# tag such as chromium/7543 (default: latest).
+# tag (default: the pinned one below, so every build gets the same
+# pdfium); "latest" takes the newest.
 #
 # Puts the library (libpdfium.so, pdfium.dll or libpdfium.dylib) and
 # PDFIUM-LICENSE in <dest-dir>. FreeBV finds the library next to its
@@ -26,7 +27,7 @@ if [ -z "$platform" ]; then
   esac
 fi
 
-release=${PDFIUM_RELEASE:-latest}
+release=${PDFIUM_RELEASE:-chromium/8193}
 if [ "$release" = latest ]; then
   url="https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-$platform.tgz"
 else

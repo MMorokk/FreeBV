@@ -81,6 +81,9 @@ For a source build, fetch a prebuilt copy:
 scripts/fetch-pdfium.sh target/release   # next to the freebv executable
 ```
 
+The script pins a pdfium release (`chromium/8193`); set `PDFIUM_RELEASE` to
+use another.
+
 FreeBV looks for the library in `FREEBV_PDFIUM` (the file or its folder),
 next to the executable, in `../lib` and `../Frameworks` beside it, in the
 current folder, and then on the system library path. Without it the board

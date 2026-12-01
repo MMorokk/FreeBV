@@ -202,7 +202,7 @@ impl Document {
         let mut bmp = PdfBitmap::empty(w as Pixels, h as Pixels, PdfBitmapFormat::BGRA)?;
         page.render_into_bitmap_with_config(&mut bmp, &cfg)?;
         let mut rgba = bmp.as_rgba_bytes();
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             // Pages are opaque paper; pdfium leaves alpha at 0 in places.
             px[3] = 255;
             if opts.invert {
