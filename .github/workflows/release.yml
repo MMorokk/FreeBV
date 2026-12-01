@@ -9,6 +9,11 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Builds the packages without publishing when the release setup changes.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
   workflow_dispatch:
     inputs:
       tag:
@@ -21,6 +26,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   TAG: ${{ inputs.tag || github.ref_name }}
+  REF: ${{ inputs.tag || github.ref }}
 
 jobs:
   version:
@@ -32,12 +38,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.REF }}
       - id: v
         run: |
           version=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "freebv-app") | .version')
-          if [ "v$version" != "$TAG" ]; then
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "v$version" != "$TAG" ]; then
             echo "::error::Tag $TAG does not match workspace version $version"
             exit 1
           fi
@@ -57,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.REF }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
@@ -101,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.REF }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
@@ -128,7 +134,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.REF }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
@@ -162,6 +168,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [version, linux, windows, macos]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
