@@ -18,9 +18,11 @@
 
 mod builder;
 mod geometry;
+mod shapes;
 
-pub use builder::{BoardBuilder, PartSpec, PinSpec};
+pub use builder::{BoardBuilder, PartSpec, PinSpec, ViaSpec};
 pub use geometry::{Point, Rect};
+pub use shapes::{circle_points, point_in_polygon, PadShape, Silk, SilkKind, SilkText, Via};
 
 use std::fmt;
 
@@ -126,8 +128,13 @@ pub struct Pin {
     pub side: Side,
     /// `None` when the pin is not connected to any net.
     pub net: Option<NetId>,
-    /// Pad radius in mils, when the file gives one.
+    /// Pad radius in mils, when the file gives one. When [`Pin::shape`] is
+    /// set this is its [`PadShape::equivalent_radius`].
     pub radius: Option<f64>,
+    /// Copper pad shape, when the file describes one.
+    pub shape: Option<PadShape>,
+    /// Drill diameter in mils for through-hole pins, when known.
+    pub drill: Option<f64>,
     /// Test probe number, when the file gives one.
     pub probe: Option<i32>,
 }
@@ -140,6 +147,8 @@ pub struct Net {
     pub pins: Vec<PinId>,
     /// Every test point (nail) on this net.
     pub nails: Vec<usize>,
+    /// Every via on this net, as indices into [`Board::vias`].
+    pub vias: Vec<usize>,
 }
 
 impl Net {
@@ -188,6 +197,10 @@ pub struct Board {
     pub pins: Vec<Pin>,
     pub nets: Vec<Net>,
     pub nails: Vec<Nail>,
+    /// Vias, when the format records them.
+    pub vias: Vec<Via>,
+    /// Silkscreen artwork, when the format records it.
+    pub silkscreen: Vec<Silk>,
 }
 
 impl Board {
@@ -233,7 +246,7 @@ impl Board {
         self.pin(pin).net.map(|n| self.net(n).name.as_str())
     }
 
-    /// Bounding box of the outline, pins and nails.
+    /// Bounding box of the outline, pins, nails and vias.
     pub fn bounds(&self) -> Option<Rect> {
         let pts = self
             .outline
@@ -241,7 +254,8 @@ impl Board {
             .flatten()
             .copied()
             .chain(self.pins.iter().map(|p| p.position))
-            .chain(self.nails.iter().map(|n| n.position));
+            .chain(self.nails.iter().map(|n| n.position))
+            .chain(self.vias.iter().map(|v| v.position));
         Rect::from_points(pts)
     }
 
@@ -264,6 +278,8 @@ impl Board {
             pins: self.pins.len(),
             nets: self.nets.len(),
             nails: self.nails.len(),
+            vias: self.vias.len(),
+            silkscreen: self.silkscreen.len(),
             outline_points: self.outline.iter().map(Vec::len).sum(),
         }
     }
@@ -323,6 +339,32 @@ impl Board {
                 }
             }
         }
+        for (i, via) in self.vias.iter().enumerate() {
+            if let Some(net) = via.net {
+                let n = self
+                    .nets
+                    .get(net.index())
+                    .ok_or(format!("via {i}: bad net"))?;
+                if !n.vias.contains(&i) {
+                    return Err(format!("via {i} missing from net {}", n.name));
+                }
+            }
+        }
+        for (i, net) in self.nets.iter().enumerate() {
+            for &v in &net.vias {
+                let via = self.vias.get(v).ok_or(format!("net {i}: bad via {v}"))?;
+                if via.net != Some(NetId(i as u32)) {
+                    return Err(format!("net {} lists via {v} of another net", net.name));
+                }
+            }
+        }
+        for (i, silk) in self.silkscreen.iter().enumerate() {
+            if let Some(part) = silk.part {
+                if part.index() >= self.parts.len() {
+                    return Err(format!("silkscreen {i}: bad part {part}"));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -336,6 +378,8 @@ pub struct BoardSummary {
     pub pins: usize,
     pub nets: usize,
     pub nails: usize,
+    pub vias: usize,
+    pub silkscreen: usize,
     pub outline_points: usize,
 }
 
@@ -351,7 +395,14 @@ impl fmt::Display for BoardSummary {
             self.nets,
             self.nails,
             self.outline_points
-        )
+        )?;
+        if self.vias > 0 {
+            write!(f, ", {} vias", self.vias)?;
+        }
+        if self.silkscreen > 0 {
+            write!(f, ", {} silkscreen items", self.silkscreen)?;
+        }
+        Ok(())
     }
 }
 

@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use crate::{Board, Mount, Nail, Net, NetId, Part, PartId, Path, Pin, PinId, Point, Rect, Side};
+use crate::{
+    Board, Mount, Nail, Net, NetId, PadShape, Part, PartId, Path, Pin, PinId, Point, Rect, Side,
+    Silk, Via,
+};
 
 /// Margin around the pins used for a generated outline, in mils.
 const GENERATED_OUTLINE_MARGIN: f64 = 20.0;
@@ -42,8 +45,24 @@ pub struct PinSpec {
     /// Net name. `None`, empty and well-known "no connection" names leave
     /// the pin unconnected.
     pub net: Option<String>,
+    /// Pad radius. Filled in from `shape` when left `None`.
     pub radius: Option<f64>,
+    pub shape: Option<PadShape>,
+    /// Drill diameter in mils.
+    pub drill: Option<f64>,
     pub probe: Option<i32>,
+}
+
+/// Everything about a via.
+#[derive(Debug, Clone, Default)]
+pub struct ViaSpec {
+    pub position: Point,
+    /// Defaults to `Both` (a through via).
+    pub side: Option<Side>,
+    /// Net name; "no connection" names leave the via unconnected.
+    pub net: Option<String>,
+    pub radius: Option<f64>,
+    pub drill: Option<f64>,
 }
 
 impl PinSpec {
@@ -103,6 +122,7 @@ impl BoardBuilder {
             name: name.to_owned(),
             pins: Vec::new(),
             nails: Vec::new(),
+            vias: Vec::new(),
         });
         self.net_index.insert(name.to_owned(), id);
         Some(id)
@@ -158,10 +178,42 @@ impl BoardBuilder {
             position: spec.position,
             side: spec.side.unwrap_or(default_side),
             net,
-            radius: spec.radius,
+            radius: spec
+                .radius
+                .or_else(|| spec.shape.as_ref().map(PadShape::equivalent_radius)),
+            shape: spec.shape,
+            drill: spec.drill,
             probe: spec.probe,
         });
         id
+    }
+
+    pub fn add_via(&mut self, spec: ViaSpec) {
+        let idx = self.board.vias.len();
+        let net = spec.net.as_deref().and_then(|n| self.net(n));
+        if let Some(net) = net {
+            self.board.nets[net.index()].vias.push(idx);
+        }
+        self.board.vias.push(Via {
+            position: spec.position,
+            side: spec.side.unwrap_or(Side::Both),
+            net,
+            radius: spec.radius,
+            drill: spec.drill,
+        });
+    }
+
+    /// Adds a piece of silkscreen artwork. Paths with fewer than two points
+    /// and empty texts are dropped.
+    pub fn add_silk(&mut self, silk: Silk) {
+        let keep = match &silk.kind {
+            crate::SilkKind::Path(p) => p.len() >= 2,
+            crate::SilkKind::Circle { radius, .. } => *radius > 0.0,
+            crate::SilkKind::Text(t) => !t.text.trim().is_empty(),
+        };
+        if keep {
+            self.board.silkscreen.push(silk);
+        }
     }
 
     pub fn add_nail(&mut self, probe: u32, position: Point, side: Side, net: Option<&str>) {
@@ -227,12 +279,47 @@ mod tests {
         );
         b.add_pin(j1, PinSpec::at(Point::new(200.0, 100.0)).net("UNCONNECTED"));
         b.add_nail(7, Point::new(10.0, 10.0), Side::Bottom, Some("GND"));
+        b.add_via(ViaSpec {
+            position: Point::new(150.0, 50.0),
+            net: Some("VCC".into()),
+            drill: Some(8.0),
+            ..Default::default()
+        });
+        b.add_via(ViaSpec {
+            position: Point::new(160.0, 50.0),
+            net: Some("NC".into()),
+            ..Default::default()
+        });
+        b.add_pin(
+            r1,
+            PinSpec {
+                shape: Some(PadShape::Rect {
+                    width: 20.0,
+                    height: 12.0,
+                    rotation: 0.0,
+                }),
+                ..PinSpec::at(Point::new(25.0, 0.0))
+            },
+        );
+        b.add_silk(Silk {
+            side: Side::Top,
+            part: Some(r1),
+            width: 5.0,
+            kind: crate::SilkKind::Path(vec![Point::new(0.0, 0.0)]),
+        });
         let board = b.finish();
 
         board.validate().unwrap();
         assert_eq!(board.nets.len(), 2);
         let vcc = board.find_net("VCC").unwrap();
         assert_eq!(board.net(vcc).pins.len(), 2);
+        assert_eq!(board.net(vcc).vias, vec![0]);
+        assert_eq!(board.vias[0].side, Side::Both);
+        assert_eq!(board.vias[1].net, None);
+        assert!(board.silkscreen.is_empty(), "one-point path is dropped");
+        let r1 = board.find_part("R1").unwrap();
+        let p3 = board.find_pin(r1, "3").unwrap();
+        assert_eq!(board.pin(p3).radius, Some(6.0));
         let gnd = board.find_net("GND").unwrap();
         assert!(board.net(gnd).is_ground());
         assert_eq!(board.net(gnd).nails, vec![0]);

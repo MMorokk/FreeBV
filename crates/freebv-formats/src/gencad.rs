@@ -5,22 +5,31 @@
 //!
 //! * `$HEADER`: `UNITS` (INCH, THOU, MM, MM100, USER n, USERCM n, USERMM n)
 //! * `$BOARD`: `LINE`, `ARC`, `CIRCLE`, `RECTANGLE` for the outline
-//! * `$PADS` / `$PADSTACKS`: pad sizes and drills (for pin radius and
-//!   through-hole detection)
+//! * `$PADS`: `PAD name type drill` followed by the pad's `CIRCLE`,
+//!   `RECTANGLE`, `LINE` and `ARC` primitives, giving the copper shape
+//! * `$PADSTACKS`: `PADSTACK name drill` followed by `PAD pad layer rot
+//!   mirror` lines; the top (or first copper) layer's pad is used
 //! * `$SHAPES`: footprints, with `PIN name pad x y layer rot mirror`,
-//!   `INSERT` (SMD or TH) and `LINE`/`RECTANGLE` body graphics
+//!   `INSERT` (SMD or TH) and `LINE`/`ARC`/`CIRCLE`/`RECTANGLE` artwork,
+//!   which becomes the part's silkscreen (and its body outline)
 //! * `$COMPONENTS`: `COMPONENT`, `PLACE`, `LAYER`, `ROTATION`,
-//!   `SHAPE name [MIRRORX|MIRRORY|0] [FLIP|0]`, `DEVICE`
+//!   `SHAPE name [MIRRORX|MIRRORY|0] [FLIP|0]`, `DEVICE`, and
+//!   `TEXT x y size rot mirror layer "text" ...` on silkscreen layers
 //! * `$DEVICES`: `VALUE` and `PACKAGE` for each device
 //! * `$SIGNALS`: `SIGNAL name` then `NODE component pin`
+//! * `$ROUTES`: `ROUTE name` then `VIA padstack x y layer drill ...`
 //!
 //! Pin positions are `place + rotate(mirror(local), rotation)`. `MIRRORX`
 //! mirrors about the X axis (negates Y) and `MIRRORY` about the Y axis
-//! (negates X). Routes, vias and test pins are not read yet.
+//! (negates X). Pad shapes, artwork and text go through the same transform.
+//! Tracks and test pins are not read yet.
 
 use std::collections::HashMap;
 
-use freebv_core::{Board, BoardBuilder, Mount, PartSpec, PinSpec, Point, Side};
+use freebv_core::{
+    Board, BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind, SilkText,
+    ViaSpec,
+};
 
 use crate::bvr::chain_segments;
 use crate::text::{contains, decode_text, numbered_lines, parse_float};
@@ -77,13 +86,29 @@ struct ShapePin {
     name: String,
     pad: String,
     pos: Point,
+    rotation: f64,
 }
 
 #[derive(Default)]
 struct Shape {
     through_hole: bool,
     pins: Vec<ShapePin>,
+    /// `LINE` and `RECTANGLE` edges, used for the part body outline.
     body: Vec<(Point, Point)>,
+    /// All artwork edges, including arcs, for the silkscreen.
+    art: Vec<(Point, Point)>,
+    /// Artwork circles: centre and radius.
+    circles: Vec<(Point, f64)>,
+}
+
+/// A `TEXT` line of a component, in the component's local frame.
+struct LocalText {
+    pos: Point,
+    height: f64,
+    rotation: f64,
+    mirrored: bool,
+    bottom: bool,
+    text: String,
 }
 
 #[derive(Default)]
@@ -97,6 +122,7 @@ struct Component {
     mirror_y: bool,
     device: Option<String>,
     value: Option<String>,
+    texts: Vec<LocalText>,
 }
 
 #[derive(Default)]
@@ -105,10 +131,177 @@ struct Device {
     package: Option<String>,
 }
 
-#[derive(Default, Clone, Copy)]
+/// One `PAD` of `$PADS`: its primitives in pad-local coordinates (mils).
+#[derive(Default)]
+struct PadDef {
+    kind: String,
+    drill: f64,
+    circles: Vec<(Point, f64)>,
+    rects: Vec<(Point, Point)>,
+    segments: Vec<(Point, Point)>,
+}
+
+impl PadDef {
+    /// The pad's copper shape relative to its origin, unrotated.
+    fn shape(&self) -> Option<PadShape> {
+        let centered = |p: Point| p.length() < 1e-6;
+        let octagon = self.kind == "OCTAGON";
+        match (&self.circles[..], &self.rects[..], self.segments.is_empty()) {
+            ([(c, r)], [], true) if centered(*c) => Some(if octagon {
+                PadShape::Octagon {
+                    width: 2.0 * r,
+                    height: 2.0 * r,
+                    rotation: 0.0,
+                }
+            } else {
+                PadShape::Circle { radius: *r }
+            }),
+            ([(c, r)], [], true) => Some(PadShape::Polygon(freebv_core::circle_points(*c, *r, 32))),
+            ([], [(a, b)], true) => {
+                let (w, h) = (b.x - a.x, b.y - a.y);
+                let mid = Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                if centered(mid) {
+                    Some(if octagon {
+                        PadShape::Octagon {
+                            width: w,
+                            height: h,
+                            rotation: 0.0,
+                        }
+                    } else {
+                        PadShape::Rect {
+                            width: w,
+                            height: h,
+                            rotation: 0.0,
+                        }
+                    })
+                } else {
+                    let r = freebv_core::Rect { min: *a, max: *b };
+                    let mut path = r.to_path();
+                    path.pop();
+                    Some(PadShape::Polygon(path))
+                }
+            }
+            ([], [], false) => {
+                let mut path = chain_segments(self.segments.clone())
+                    .into_iter()
+                    .max_by_key(Vec::len)?;
+                if path.len() > 2 && path[0].distance(path[path.len() - 1]) < 1e-6 {
+                    path.pop();
+                }
+                (path.len() >= 3).then_some(PadShape::Polygon(path))
+            }
+            _ => {
+                // Several primitives: use the biggest circle or rectangle.
+                let circle = self
+                    .circles
+                    .iter()
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .filter(|(c, _)| centered(*c))
+                    .map(|&(_, r)| PadShape::Circle { radius: r });
+                circle.or_else(|| {
+                    let r = freebv_core::Rect::from_points(
+                        self.rects
+                            .iter()
+                            .flat_map(|&(a, b)| [a, b])
+                            .chain(self.segments.iter().flat_map(|&(a, b)| [a, b])),
+                    )?;
+                    let mut path = r.to_path();
+                    path.pop();
+                    Some(PadShape::Polygon(path))
+                })
+            }
+        }
+    }
+}
+
+/// A resolved pad: what a shape `PIN` or a `VIA` points at.
+#[derive(Default, Clone)]
 struct PadInfo {
-    radius: Option<f64>,
-    drilled: bool,
+    /// Shape relative to the pad origin, before the pin's own rotation.
+    shape: Option<PadShape>,
+    /// Extra rotation from the padstack's `PAD` line.
+    rotation: f64,
+    drill: Option<f64>,
+}
+
+/// One `PADSTACK` of `$PADSTACKS`.
+#[derive(Default)]
+struct PadStack {
+    drill: f64,
+    /// `(pad, layer, rotation)`
+    layers: Vec<(String, String, f64)>,
+}
+
+impl PadStack {
+    /// Picks the pad used for drawing: the top copper pad, else bottom,
+    /// else `ALL`, else the first layer that is not mask, paste or silk.
+    fn main_pad(&self) -> Option<&(String, String, f64)> {
+        let find = |l: &str| self.layers.iter().find(|p| p.1 == l);
+        find("TOP")
+            .or_else(|| find("BOTTOM"))
+            .or_else(|| find("ALL"))
+            .or_else(|| {
+                self.layers.iter().find(|p| {
+                    !["SOLDERMASK", "SOLDERPASTE", "PASTE", "SILKSCREEN", "MASK"]
+                        .iter()
+                        .any(|k| p.1.contains(k))
+                })
+            })
+    }
+}
+
+/// Moves a pad shape from pad-local into board orientation.
+///
+/// `to_board` maps a point of the footprint's frame to the board; `at` is the
+/// pad origin in that frame, `rotation` the pad's rotation within it, and
+/// `place_rotation` / `mirrored` describe the component placement.
+fn place_shape(
+    shape: &PadShape,
+    at: Point,
+    rotation: f64,
+    place_rotation: f64,
+    mirrored: bool,
+    to_board: &dyn Fn(Point) -> Point,
+) -> PadShape {
+    let rot = |w: f64, h: f64| {
+        let r = if mirrored { -rotation } else { rotation } + place_rotation;
+        (w, h, r.rem_euclid(360.0))
+    };
+    match *shape {
+        PadShape::Circle { radius } => PadShape::Circle { radius },
+        PadShape::Rect { width, height, .. } => {
+            let (width, height, rotation) = rot(width, height);
+            PadShape::Rect {
+                width,
+                height,
+                rotation,
+            }
+        }
+        PadShape::Oval { width, height, .. } => {
+            let (width, height, rotation) = rot(width, height);
+            PadShape::Oval {
+                width,
+                height,
+                rotation,
+            }
+        }
+        PadShape::Octagon { width, height, .. } => {
+            let (width, height, rotation) = rot(width, height);
+            PadShape::Octagon {
+                width,
+                height,
+                rotation,
+            }
+        }
+        PadShape::Polygon(ref pts) => {
+            let origin = to_board(at);
+            PadShape::Polygon(
+                pts.iter()
+                    .map(|&p| to_board(at + p.rotated(rotation)) - origin)
+                    .collect(),
+            )
+        }
+    }
 }
 
 fn arc_points(start: Point, end: Point, center: Point) -> Vec<Point> {
@@ -141,8 +334,12 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
     let mut seen_header = false;
     let mut scale = 1000.0; // INCH unless the header says otherwise
     let mut board_segments: Vec<(Point, Point)> = Vec::new();
-    let mut pads: HashMap<String, PadInfo> = HashMap::new();
+    let mut pads: HashMap<String, PadDef> = HashMap::new();
+    let mut stacks: HashMap<String, PadStack> = HashMap::new();
     let mut current_pad: Option<String> = None;
+    let mut current_route: Option<String> = None;
+    // Padstack name and the via; pad size and missing drills come later.
+    let mut vias: Vec<(String, ViaSpec)> = Vec::new();
     let mut shapes: HashMap<String, Shape> = HashMap::new();
     let mut current_shape: Option<String> = None;
     let mut components: Vec<Component> = Vec::new();
@@ -216,48 +413,69 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     .unwrap_or_default();
                 board_segments.extend(to_segments(&path));
             }
-            ("PADS", "PAD") | ("PADSTACKS", "PADSTACK") => {
+            ("PADS", "PAD") => {
                 let name = t
                     .get(1)
                     .cloned()
                     .ok_or_else(|| err("pad without a name".into()))?;
-                let drill_field = if key == "PAD" { 3 } else { 2 };
-                let drilled = t
-                    .get(drill_field)
-                    .and_then(|s| parse_float(s))
-                    .is_some_and(|d| d > 0.0);
                 pads.insert(
                     name.clone(),
-                    PadInfo {
-                        radius: None,
-                        drilled,
+                    PadDef {
+                        kind: t.get(2).map(|s| s.to_ascii_uppercase()).unwrap_or_default(),
+                        drill: t
+                            .get(3)
+                            .and_then(|s| parse_float(s))
+                            .map_or(0.0, |d| d * scale),
+                        ..Default::default()
                     },
                 );
                 current_pad = Some(name);
             }
-            ("PADS", "CIRCLE") => {
-                if let Some(p) = current_pad.as_ref().and_then(|n| pads.get_mut(n)) {
-                    p.radius = Some(p.radius.unwrap_or(0.0).max(num(3)? * scale));
+            ("PADS", prim @ ("CIRCLE" | "RECTANGLE" | "LINE" | "ARC")) => {
+                let Some(p) = current_pad.as_ref().and_then(|n| pads.get_mut(n)) else {
+                    continue;
+                };
+                match prim {
+                    "CIRCLE" => p.circles.push((pt(1)?, num(3)? * scale)),
+                    "RECTANGLE" => {
+                        let a = pt(1)?;
+                        let b = a + Point::new(num(3)? * scale, num(4)? * scale);
+                        let r = freebv_core::Rect::from_points([a, b]).expect("two points");
+                        p.rects.push((r.min, r.max));
+                    }
+                    "LINE" => p.segments.push((pt(1)?, pt(3)?)),
+                    _ => p
+                        .segments
+                        .extend(to_segments(&arc_points(pt(1)?, pt(3)?, pt(5)?))),
                 }
             }
-            ("PADS", "RECTANGLE") => {
-                let r = num(3)?.min(num(4)?) * scale / 2.0;
-                if let Some(p) = current_pad.as_ref().and_then(|n| pads.get_mut(n)) {
-                    p.radius = Some(p.radius.unwrap_or(0.0).max(r));
-                }
+            ("PADSTACKS", "PADSTACK") => {
+                let name = t
+                    .get(1)
+                    .cloned()
+                    .ok_or_else(|| err("padstack without a name".into()))?;
+                stacks.insert(
+                    name.clone(),
+                    PadStack {
+                        drill: t
+                            .get(2)
+                            .and_then(|s| parse_float(s))
+                            .map_or(0.0, |d| d * scale),
+                        layers: Vec::new(),
+                    },
+                );
+                current_pad = Some(name);
             }
             ("PADSTACKS", "PAD") => {
-                let inner = t
-                    .get(1)
-                    .and_then(|n| pads.get(n))
-                    .copied()
-                    .unwrap_or_default();
-                if let Some(p) = current_pad.as_ref().and_then(|n| pads.get_mut(n)) {
-                    p.radius = match (p.radius, inner.radius) {
-                        (Some(a), Some(b)) => Some(a.max(b)),
-                        (a, b) => a.or(b),
-                    };
-                    p.drilled |= inner.drilled;
+                if let (Some(st), Some(pad)) = (
+                    current_pad.as_ref().and_then(|n| stacks.get_mut(n)),
+                    t.get(1),
+                ) {
+                    st.layers.push((
+                        pad.clone(),
+                        t.get(2).map(|s| s.to_ascii_uppercase()).unwrap_or_default(),
+                        t.get(3).and_then(|s| parse_float(s)).unwrap_or(0.0),
+                    ));
                 }
             }
             ("SHAPES", "SHAPE") => {
@@ -280,13 +498,23 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                         name: t.get(1).cloned().unwrap_or_default(),
                         pad: t.get(2).cloned().unwrap_or_default(),
                         pos: pt(3)?,
+                        rotation: t.get(6).and_then(|s| parse_float(s)).unwrap_or(0.0),
                     }),
-                    "LINE" => shape.body.push((pt(1)?, pt(3)?)),
+                    "LINE" => {
+                        let seg = (pt(1)?, pt(3)?);
+                        shape.body.push(seg);
+                        shape.art.push(seg);
+                    }
+                    "ARC" => shape
+                        .art
+                        .extend(to_segments(&arc_points(pt(1)?, pt(3)?, pt(5)?))),
+                    "CIRCLE" => shape.circles.push((pt(1)?, num(3)? * scale)),
                     "RECTANGLE" => {
                         let a = pt(1)?;
                         let b = a + Point::new(num(3)? * scale, num(4)? * scale);
                         if let Some(r) = freebv_core::Rect::from_points([a, b]) {
                             shape.body.extend(to_segments(&r.to_path()));
+                            shape.art.extend(to_segments(&r.to_path()));
                         }
                     }
                     _ => {}
@@ -323,6 +551,20 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     }
                     "DEVICE" => c.device = Some(rest_of_line(line, "DEVICE").to_owned()),
                     "VALUE" => c.value = Some(rest_of_line(line, "VALUE").to_owned()),
+                    "TEXT" => {
+                        // TEXT x y size rotation mirror layer "text" box...
+                        let layer = t.get(6).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+                        if layer.starts_with("SILKSCREEN") {
+                            c.texts.push(LocalText {
+                                pos: pt(1)?,
+                                height: num(3)? * scale,
+                                rotation: num(4)?,
+                                mirrored: t.get(5).is_some_and(|m| m.starts_with("MIRROR")),
+                                bottom: layer.ends_with("BOTTOM"),
+                                text: t.get(7).cloned().unwrap_or_default(),
+                            });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -341,6 +583,27 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     }
                 }
             }
+            ("ROUTES", "ROUTE") => {
+                current_route = Some(rest_of_line(line, "ROUTE").to_owned());
+            }
+            ("ROUTES", "VIA") => vias.push((
+                t.get(1).cloned().unwrap_or_default(),
+                ViaSpec {
+                    position: pt(2)?,
+                    side: Some(match t.get(4).map(|s| s.to_ascii_uppercase()).as_deref() {
+                        Some("TOP") => Side::Top,
+                        Some("BOTTOM") => Side::Bottom,
+                        _ => Side::Both,
+                    }),
+                    net: current_route.clone(),
+                    radius: None,
+                    drill: t
+                        .get(5)
+                        .and_then(|s| parse_float(s))
+                        .filter(|d| *d > 0.0)
+                        .map(|d| d * scale),
+                },
+            )),
             ("SIGNALS", "SIGNAL") => current_signal = Some(rest_of_line(line, "SIGNAL").to_owned()),
             ("SIGNALS", "NODE") => {
                 if let (Some(sig), Some(comp), Some(pin)) = (&current_signal, t.get(1), t.get(2)) {
@@ -360,6 +623,27 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         b.add_outline_path(path);
     }
 
+    // Resolves a pad or padstack name.
+    let pad_info = |name: &str| -> PadInfo {
+        if let Some(st) = stacks.get(name) {
+            let main = st.main_pad();
+            let def = main.and_then(|(p, ..)| pads.get(p));
+            let drill = [st.drill, def.map_or(0.0, |d| d.drill)]
+                .into_iter()
+                .find(|d| *d > 0.0);
+            return PadInfo {
+                shape: def.and_then(PadDef::shape),
+                rotation: main.map_or(0.0, |m| m.2),
+                drill,
+            };
+        }
+        pads.get(name).map_or_else(PadInfo::default, |d| PadInfo {
+            shape: d.shape(),
+            rotation: 0.0,
+            drill: Some(d.drill).filter(|d| *d > 0.0),
+        })
+    };
+
     for c in components {
         let shape = shapes.get(&c.shape);
         let transform = |p: Point| {
@@ -369,9 +653,12 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
             );
             c.place + local.rotated(c.rotation)
         };
-        let pad_info = |pad: &str| pads.get(pad).copied().unwrap_or_default();
-        let through_hole = shape
-            .is_some_and(|s| s.through_hole || s.pins.iter().any(|p| pad_info(&p.pad).drilled));
+        let mirrored = c.mirror_x != c.mirror_y;
+        let infos: Vec<PadInfo> = shape
+            .map(|s| s.pins.iter().map(|p| pad_info(&p.pad)).collect())
+            .unwrap_or_default();
+        let through_hole =
+            shape.is_some_and(|s| s.through_hole) || infos.iter().any(|i| i.drill.is_some());
         let device = c.device.as_ref().and_then(|d| devices.get(d));
         let outline = shape
             .and_then(|s| {
@@ -400,18 +687,77 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                 .or_else(|| Some(c.shape.clone()).filter(|s| !s.is_empty())),
             outline,
         });
-        for pin in shape.map(|s| s.pins.as_slice()).unwrap_or_default() {
+        let shape_pins = shape.map(|s| s.pins.as_slice()).unwrap_or_default();
+        for (pin, info) in shape_pins.iter().zip(&infos) {
+            let pad_shape = info.shape.as_ref().map(|s| {
+                place_shape(
+                    s,
+                    pin.pos,
+                    pin.rotation + info.rotation,
+                    c.rotation,
+                    mirrored,
+                    &transform,
+                )
+            });
             b.add_pin(
                 id,
                 PinSpec {
                     number: pin.name.clone(),
                     position: transform(pin.pos),
                     net: signals.get(&(c.name.clone(), pin.name.clone())).cloned(),
-                    radius: pad_info(&pin.pad).radius,
+                    shape: pad_shape,
+                    drill: info.drill,
                     ..Default::default()
                 },
             );
         }
+
+        // Footprint artwork and component texts become silkscreen.
+        let silk = |kind| Silk {
+            side: c.side,
+            part: Some(id),
+            width: 0.0,
+            kind,
+        };
+        if let Some(s) = shape {
+            for path in chain_segments(s.art.clone()) {
+                b.add_silk(silk(SilkKind::Path(
+                    path.into_iter().map(transform).collect(),
+                )));
+            }
+            for &(center, radius) in &s.circles {
+                b.add_silk(silk(SilkKind::Circle {
+                    center: transform(center),
+                    radius,
+                }));
+            }
+        }
+        for text in &c.texts {
+            let rotation = if mirrored {
+                -text.rotation
+            } else {
+                text.rotation
+            } + c.rotation;
+            b.add_silk(Silk {
+                side: if text.bottom { Side::Bottom } else { Side::Top },
+                part: Some(id),
+                width: 0.0,
+                kind: SilkKind::Text(SilkText {
+                    text: text.text.clone(),
+                    position: transform(text.pos),
+                    height: text.height,
+                    rotation: rotation.rem_euclid(360.0),
+                    mirrored: text.mirrored,
+                }),
+            });
+        }
+    }
+
+    for (stack, mut via) in vias {
+        let info = pad_info(&stack);
+        via.radius = info.shape.as_ref().map(PadShape::extent);
+        via.drill = via.drill.or(info.drill);
+        b.add_via(via);
     }
     Ok(b.finish())
 }
@@ -436,10 +782,22 @@ PAD P1 ROUND -1
 CIRCLE 0 0 0.5
 PAD TH1 ROUND 0.8
 CIRCLE 0 0 0.9
+PAD SQ RECTANGULAR 0
+RECTANGLE -0.6 -0.3 1.2 0.6
+PAD OFF RECTANGULAR 0
+RECTANGLE 0 0 1 1
+PAD OCT OCTAGON 1
+CIRCLE 0 0 1
+PAD VP ROUND 0.3
+CIRCLE 0 0 0.3
 $ENDPADS
 $PADSTACKS
 PADSTACK PS_TH 0.8
 PAD TH1 ALL 0 0
+PADSTACK VIA1 0.3
+PAD VP SOLDERMASK_TOP 0 0
+PAD VP BOTTOM 0 0
+PAD VP TOP 0 0
 $ENDPADSTACKS
 $SHAPES
 SHAPE R0402
@@ -453,6 +811,12 @@ PIN 2 P1 0.5 0 TOP 0 0
 SHAPE HDR2
 PIN 1 PS_TH 0 0 TOP 0 0
 PIN 2 PS_TH 2.54 0 TOP 0 0
+SHAPE PADS
+ARC 1 0 -1 0 0 0
+CIRCLE 0 0 0.5
+PIN 1 SQ 0 0 TOP 90 0
+PIN 2 OFF 5 0 TOP 0 0
+PIN 3 OCT 10 0 TOP 0 0
 $ENDSHAPES
 $COMPONENTS
 COMPONENT R1
@@ -472,6 +836,13 @@ PLACE 40 10
 LAYER TOP
 ROTATION 0
 SHAPE HDR2 0 0
+COMPONENT U9
+PLACE 30 20
+LAYER TOP
+ROTATION 90
+SHAPE PADS 0 0
+TEXT 1 0 0.8 0 0 SILKSCREEN_TOP "U9" 0 0 1 1
+TEXT 0 0 0.8 0 0 ASSEMBLY_TOP "ignored" 0 0 1 1
 $ENDCOMPONENTS
 $DEVICES
 DEVICE RES_10K
@@ -488,6 +859,15 @@ SIGNAL GND
 NODE R1 2
 NODE R2 2
 $ENDSIGNALS
+$ROUTES
+ROUTE "GND"
+TRACK T1
+LAYER TOP
+LINE 1 1 2 2
+VIA VIA1 5 5 ALL 0.3 via1
+ROUTE "NOT A SIGNAL"
+VIA VIA1 6 5 TOP -1 via2
+$ENDROUTES
 "#;
 
     fn mm(v: f64) -> f64 {
@@ -504,7 +884,7 @@ $ENDSIGNALS
         let board = parse(SAMPLE.as_bytes()).unwrap();
         board.validate().unwrap();
         let s = board.summary();
-        assert_eq!((s.parts, s.pins, s.nets), (3, 6, 2));
+        assert_eq!((s.parts, s.pins, s.nets), (4, 9, 3));
         assert_eq!(board.outline.len(), 1);
         assert_eq!(board.outline[0].len(), 5);
 
@@ -537,6 +917,83 @@ $ENDSIGNALS
         assert_eq!(board.pin(p2).side, Side::Both);
         assert_eq!(board.pin(p2).net, None);
         assert!(near(board.pin(p2).position, mm(42.54), mm(10.0)));
+    }
+
+    #[test]
+    fn pad_shapes_vias_and_silkscreen() {
+        let board = parse(SAMPLE.as_bytes()).unwrap();
+        board.validate().unwrap();
+        let u9 = board.find_part("U9").unwrap();
+        let pin = |n: &str| board.pin(board.find_pin(u9, n).unwrap());
+
+        // 1.2 x 0.6 mm pad turned 90 in the shape and 90 more on the board.
+        let Some(PadShape::Rect {
+            width,
+            height,
+            rotation,
+        }) = pin("1").shape
+        else {
+            panic!("{:?}", pin("1").shape)
+        };
+        assert!((width - mm(1.2)).abs() < 1e-6 && (height - mm(0.6)).abs() < 1e-6);
+        assert!((rotation - 180.0).abs() < 1e-9);
+        assert!((pin("1").radius.unwrap() - mm(0.3)).abs() < 1e-6);
+
+        // Off-centre rectangle becomes a polygon rotated with the part: the
+        // local (0..1, 0..1) square ends up at x -1..0, y 0..1 from the pin.
+        let Some(PadShape::Polygon(pts)) = &pin("2").shape else {
+            panic!("{:?}", pin("2").shape)
+        };
+        let r = freebv_core::Rect::from_points(pts.iter().copied()).unwrap();
+        assert!(
+            near(r.min, -mm(1.0), 0.0) && near(r.max, 0.0, mm(1.0)),
+            "{r:?}"
+        );
+        assert!(near(pin("2").position, mm(30.0), mm(25.0)));
+
+        assert!(matches!(pin("3").shape, Some(PadShape::Octagon { .. })));
+        assert!((pin("3").drill.unwrap() - mm(1.0)).abs() < 1e-6);
+        assert_eq!(board.part(u9).mount, Mount::ThroughHole);
+
+        // Vias: net from ROUTE, drill from the line or the padstack, pad
+        // size from the padstack's copper pad.
+        assert_eq!(board.vias.len(), 2);
+        let v = &board.vias[0];
+        assert!(near(v.position, mm(5.0), mm(5.0)));
+        assert_eq!(v.side, Side::Both);
+        assert_eq!(board.net(v.net.unwrap()).name, "GND");
+        assert!((v.drill.unwrap() - mm(0.3)).abs() < 1e-6);
+        assert!((v.radius.unwrap() - mm(0.3)).abs() < 1e-6);
+        assert_eq!(board.vias[1].side, Side::Top);
+        assert_eq!(board.net(board.vias[1].net.unwrap()).name, "NOT A SIGNAL");
+
+        // Silkscreen: R0402 body (2 parts), U9 half circle arc, circle and
+        // one text. The assembly-layer text is skipped.
+        let u9_silk: Vec<&SilkKind> = board
+            .silkscreen
+            .iter()
+            .filter(|s| s.part == Some(u9))
+            .map(|s| &s.kind)
+            .collect();
+        assert_eq!(u9_silk.len(), 3, "{u9_silk:?}");
+        let text = u9_silk
+            .iter()
+            .find_map(|k| match k {
+                SilkKind::Text(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(text.text, "U9");
+        assert!(near(text.position, mm(30.0), mm(21.0)));
+        assert!((text.rotation - 90.0).abs() < 1e-9);
+        let r2 = board.find_part("R2").unwrap();
+        let r2_silk = board
+            .silkscreen
+            .iter()
+            .find(|s| s.part == Some(r2))
+            .unwrap();
+        assert_eq!(r2_silk.side, Side::Bottom);
+        assert!(board.summary().to_string().contains("2 vias"));
     }
 
     #[test]
