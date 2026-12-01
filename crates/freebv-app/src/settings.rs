@@ -164,6 +164,10 @@ pub struct Settings {
     pub hide_mechanical: bool,
     pub hide_unconnected: bool,
     pub hide_ground: bool,
+    /// Draw ground pins gray and don't select the ground net when one is
+    /// clicked on the board (it would light up half the board). Search and
+    /// the schematic can still select it.
+    pub muted_ground: bool,
     pub hide_large: bool,
     /// Size limit, as a percentage of the board's bounding box.
     pub hide_large_percent: f64,
@@ -280,6 +284,7 @@ impl Default for Settings {
             hide_mechanical: true,
             hide_unconnected: false,
             hide_ground: false,
+            muted_ground: true,
             hide_large: true,
             hide_large_percent: 25.0,
             hidden_mode: HiddenMode::ShownInactive,

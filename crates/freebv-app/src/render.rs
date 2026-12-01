@@ -59,7 +59,7 @@ impl Palette {
             part_highlight: Color32::from_rgb(90, 180, 255),
             part_hull: Color32::from_rgb(110, 110, 160),
             pin: Color32::from_rgb(205, 80, 80),
-            pin_ground: Color32::from_rgb(60, 110, 70),
+            pin_ground: Color32::from_rgb(150, 150, 155),
             pin_nc: Color32::from_rgb(105, 105, 110),
             pin_selected: Color32::from_rgb(255, 235, 60),
             pin_hover: Color32::WHITE,
@@ -89,7 +89,7 @@ impl Palette {
             part_highlight: Color32::from_rgb(20, 110, 220),
             part_hull: Color32::from_rgb(90, 90, 150),
             pin: Color32::from_rgb(190, 40, 40),
-            pin_ground: Color32::from_rgb(40, 120, 60),
+            pin_ground: Color32::from_rgb(105, 105, 105),
             pin_nc: Color32::from_rgb(150, 150, 150),
             pin_selected: Color32::from_rgb(235, 180, 0),
             pin_hover: Color32::BLACK,
@@ -327,7 +327,7 @@ pub fn draw_board(
                 pal.pin_selected
             } else if pin.net.is_none() {
                 pal.pin_nc
-            } else if scene.is_ground(pin.net) {
+            } else if settings.muted_ground && scene.is_ground(pin.net) {
                 pal.pin_ground
             } else {
                 pal.pin
