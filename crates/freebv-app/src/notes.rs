@@ -1,7 +1,7 @@
 //! Notes on parts, pins and nets, and the rest of a board's saved state,
 //! kept in the central store (`freebv-store`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use freebv_core::NetId;
@@ -33,6 +33,8 @@ pub struct Notes {
     pub marks: HashSet<Item>,
     /// Nets with at least one note.
     pub net_marks: HashSet<NetId>,
+    /// Latest readings per net, as a short label (`D 452 mV  V 3.300 V`).
+    pub readings: HashMap<NetId, String>,
     pub editor: Option<Editor>,
     /// The last save error, shown until the next successful save.
     pub error: Option<String>,
@@ -72,6 +74,22 @@ impl Notes {
     pub fn rebuild_marks(&mut self, scene: &Scene) {
         self.marks.clear();
         self.net_marks.clear();
+        self.readings.clear();
+        let mut targets: Vec<&Target> = self.state.measurements.iter().map(|m| &m.target).collect();
+        targets.sort();
+        targets.dedup();
+        for t in targets {
+            if let Some(Resolved::Net(n)) = resolve(scene, t) {
+                let label = self
+                    .state
+                    .latest(t)
+                    .iter()
+                    .map(|m| format!("{} {}", m.quantity.letter(), m.quantity.format(m.value)))
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                self.readings.insert(n, label);
+            }
+        }
         for note in &self.state.notes {
             match resolve(scene, &note.target) {
                 Some(Resolved::Item(i)) => {
@@ -123,6 +141,28 @@ impl Notes {
     pub fn delete(&mut self, scene: &Scene, index: usize) {
         self.state.delete_note(index);
         self.editor = None;
+        self.rebuild_marks(scene);
+        self.save();
+    }
+
+    /// Records a reading on a net and saves.
+    pub fn record(
+        &mut self,
+        scene: &Scene,
+        net: NetId,
+        q: freebv_store::Quantity,
+        value: f64,
+        source: &str,
+    ) {
+        let t = Target::net(&scene.board.net(net).name);
+        self.state.measure(t, q, value, source);
+        self.rebuild_marks(scene);
+        self.save();
+    }
+
+    pub fn clear_reading(&mut self, scene: &Scene, net: NetId, q: freebv_store::Quantity) {
+        let t = Target::net(&scene.board.net(net).name);
+        self.state.clear_measurement(&t, q);
         self.rebuild_marks(scene);
         self.save();
     }

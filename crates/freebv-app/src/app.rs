@@ -13,6 +13,7 @@ use freebv_core::{NetId, PartId, PinId, Point, Rect, Side};
 
 use crate::camera::{Camera, Xf};
 use crate::fz_key::{FzPrompt, PromptOutcome};
+use crate::meter::Meter;
 use crate::notes::{Notes, Resolved};
 use crate::render::{self, Highlight, Item, Palette};
 use crate::scene::Scene;
@@ -22,7 +23,7 @@ use crate::settings::{
     Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, Settings, TraceSettings,
 };
 use crate::tracing::TraceView;
-use freebv_store::{Target, ViewState};
+use freebv_store::{Quantity, Target, ViewState};
 
 const MAX_RECENT: usize = 12;
 const MAX_HISTORY: usize = 50;
@@ -100,6 +101,17 @@ pub enum Action {
     EditNote(usize),
     /// Select and show the item a note is on.
     GoToTarget(Target),
+    /// Record the multimeter's stable reading on the selected net.
+    RecordMeter,
+    RecordReading {
+        net: NetId,
+        quantity: Quantity,
+        value: f64,
+    },
+    ClearReading {
+        net: NetId,
+        quantity: Quantity,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +234,9 @@ pub struct FreeBv {
     trace: Option<TraceView>,
     /// Notes and saved per-board state.
     pub notes: Notes,
+    meter: Meter,
+    /// Text typed into the reading boxes, per quantity.
+    reading_input: [String; 3],
 }
 
 /// The info panel's lists for one selected net.
@@ -276,6 +291,8 @@ impl Default for FreeBv {
             net_lists: None,
             trace: None,
             notes: Notes::default(),
+            meter: Meter::default(),
+            reading_input: Default::default(),
             title: String::new(),
         }
     }
@@ -737,6 +754,50 @@ impl FreeBv {
             }
             Action::AddNote(target) => self.notes.start_new(target),
             Action::EditNote(i) => self.notes.start_edit(i),
+            Action::RecordMeter => {
+                let now = ctx.input(|i| i.time);
+                let live = self.meter.live(now, self.settings.meter.window);
+                let (Some(scene), Some(net)) = (&self.scene, self.sel.net) else {
+                    self.toast(ctx, "Select a net first, then record the reading");
+                    return;
+                };
+                match live {
+                    Some(l) if l.stable && !l.stale => {
+                        let q = match l.unit {
+                            Some(Quantity::Resistance) => Quantity::Resistance,
+                            _ if self.settings.meter.quantity == Quantity::Resistance => {
+                                Quantity::Voltage
+                            }
+                            _ => self.settings.meter.quantity,
+                        };
+                        self.notes.record(scene, net, q, l.value, "meter");
+                        self.meter.flash_at = Some(now);
+                        let msg = format!(
+                            "{} {} recorded on {}",
+                            q.label(),
+                            q.format(l.value),
+                            scene.board.net(net).name
+                        );
+                        self.toast(ctx, msg);
+                    }
+                    Some(_) => self.toast(ctx, "The meter reading is not stable yet"),
+                    None => self.toast(ctx, "No meter reading (Settings > Multimeter)"),
+                }
+            }
+            Action::RecordReading {
+                net,
+                quantity,
+                value,
+            } => {
+                if let Some(scene) = &self.scene {
+                    self.notes.record(scene, net, quantity, value, "manual");
+                }
+            }
+            Action::ClearReading { net, quantity } => {
+                if let Some(scene) = &self.scene {
+                    self.notes.clear_reading(scene, net, quantity);
+                }
+            }
             Action::GoToTarget(target) => {
                 let found = self
                     .scene
@@ -927,6 +988,7 @@ impl FreeBv {
         self.sch.handle_keys(&ctx, &self.settings.schematic);
 
         self.refresh_trace();
+        self.poll_meter(&ctx);
         self.menu_bar(ui);
         self.status_bar(ui);
         if self.settings.show_info_panel && self.scene.is_some() {
@@ -961,6 +1023,16 @@ impl FreeBv {
         if self.zoom_ring.is_some() || self.loading.is_some() {
             ctx.request_repaint();
         }
+    }
+
+    fn poll_meter(&mut self, ctx: &egui::Context) {
+        let m = &self.settings.meter;
+        let Some(file) = m.file.as_ref().filter(|_| m.enabled) else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        self.meter.poll(file, now, m.window);
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
 
     /// Rebuilds the selected net's trace when the selection or the
@@ -1315,6 +1387,9 @@ impl FreeBv {
             if i.key_pressed(Key::C) {
                 acts.push(Action::ToggleConstellation);
             }
+            if i.key_pressed(Key::R) {
+                acts.push(Action::RecordMeter);
+            }
             if i.key_pressed(Key::Escape) {
                 acts.push(Action::ClearSelection);
             }
@@ -1499,6 +1574,7 @@ impl FreeBv {
                     ui.checkbox(&mut l.net_names, "Pin net names");
                     ui.separator();
                     ui.checkbox(&mut l.net_web, "Net lines");
+                    ui.checkbox(&mut l.readings, "Measured values");
                     ui.checkbox(&mut l.grid, "Grid");
                     ui.checkbox(&mut l.centrelines, "Centrelines");
                     ui.checkbox(&mut l.origin, "Origin");
@@ -1809,6 +1885,51 @@ impl FreeBv {
                         ui.separator();
                         ui.monospace(format!("{:.0} px/in", self.cam.scale * 1000.0));
                     }
+                    if self.settings.meter.enabled {
+                        let now = ui.input(|i| i.time);
+                        let theme = crate::theme::Theme::of(ui);
+                        let live = self.meter.live(now, self.settings.meter.window);
+                        let flash = self.meter.flash_at.is_some_and(|t| now - t < 0.6);
+                        let (text, color, tip) = match (live, &self.meter.error) {
+                            (_, Some(e)) => (
+                                "Meter: error".to_string(),
+                                ui.visuals().error_fg_color,
+                                e.clone(),
+                            ),
+                            (None, None) => (
+                                "Meter: waiting".to_string(),
+                                ui.visuals().weak_text_color(),
+                                "No reading in the meter file yet".to_string(),
+                            ),
+                            (Some(l), None) => {
+                                let q = l.unit.unwrap_or(Quantity::Voltage);
+                                let (c, state) = if l.stale {
+                                    (
+                                        ui.visuals().weak_text_color(),
+                                        "stale: the file stopped changing",
+                                    )
+                                } else if l.stable {
+                                    (
+                                        Color32::from_rgb(80, 200, 120),
+                                        "stable: R records it on the selected net",
+                                    )
+                                } else {
+                                    (theme.accent, "settling")
+                                };
+                                (
+                                    format!("Meter: {}", q.format(l.value)),
+                                    c,
+                                    state.to_string(),
+                                )
+                            }
+                        };
+                        let mut rt = RichText::new(text).monospace().color(color);
+                        if flash {
+                            rt = rt.background_color(color.gamma_multiply(0.35));
+                        }
+                        ui.label(rt).on_hover_text(tip);
+                        ui.separator();
+                    }
                     if let Some((msg, t)) = &self.toast {
                         if ui.input(|i| i.time) - t < 4.0 {
                             ui.label(RichText::new(msg).italics());
@@ -2016,6 +2137,7 @@ impl FreeBv {
             hover_net: self.hover_panel_net.or(search_net),
             trace: self.trace.as_ref(),
             notes: Some(&self.notes.marks),
+            readings: Some(&self.notes.readings),
         };
         let now = ui.input(|i| i.time);
         for &(vp, side) in &vps {
@@ -2433,6 +2555,7 @@ impl FreeBv {
                     }
                 });
                 notes_block(ui, &self.notes, Target::net(&n.name), &mut acts);
+                readings_block(ui, &self.notes, &mut self.reading_input, net, &n.name, &mut acts);
                 if let Some(pin) = self.sel.pin.filter(|p| board.pin(*p).net == Some(net)) {
                     let pn = board.pin(pin);
                     let t = Target::pin(&board.part(pn.part).name, &pn.number);
@@ -2960,6 +3083,7 @@ impl FreeBv {
             return;
         }
         let mut open = true;
+        let headless = self.headless;
         let s = &mut self.settings;
         egui::Window::new("Settings")
             .open(&mut open)
@@ -3084,6 +3208,39 @@ impl FreeBv {
                             );
                         });
                         ui.checkbox(&mut t.jumpers, "Jumpers and net ties (JP, XW, SJ)");
+                    });
+                egui::CollapsingHeader::new("Multimeter")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let m = &mut s.meter;
+                        ui.label("FreeBV reads the last line of a text file that a meter-logging program keeps writing, for example mmdata.txt.");
+                        ui.checkbox(&mut m.enabled, "Read the meter file");
+                        ui.horizontal(|ui| {
+                            let mut text = m.file.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                            if ui.add(egui::TextEdit::singleline(&mut text).hint_text("path to mmdata.txt").desired_width(220.0)).changed() {
+                                m.file = (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
+                            }
+                            if !headless && ui.button("Browse…").clicked() {
+                                if let Some(p) = rfd::FileDialog::new().set_title("Meter file").pick_file() {
+                                    m.file = Some(p);
+                                    m.enabled = true;
+                                }
+                            }
+                        });
+                        egui::Grid::new("meter").num_columns(2).show(ui, |ui| {
+                            ui.label("Readings that must agree");
+                            ui.add(egui::Slider::new(&mut m.window, 1..=20));
+                            ui.end_row();
+                            ui.label("Record volts as");
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut m.quantity, Quantity::Diode, "Diode");
+                                ui.radio_value(&mut m.quantity, Quantity::Voltage, "Voltage");
+                            });
+                            ui.end_row();
+                            ui.label("Value labels from (px radius)");
+                            ui.add(egui::Slider::new(&mut s.reading_label_px, 3.0..=60.0));
+                            ui.end_row();
+                        });
                     });
                 egui::CollapsingHeader::new("Look")
                     .default_open(true)
@@ -3298,6 +3455,7 @@ impl FreeBv {
                     ("H".into(), "Hidden parts: hide / dim / show"),
                     ("T".into(), "Net tracing: 0 to 3 links deep"),
                     ("C".into(), "Net lines: web / constellation"),
+                    ("R".into(), "Record the meter reading on the net"),
                 ],
             ),
             (
@@ -3374,6 +3532,81 @@ fn notes_block(ui: &mut egui::Ui, notes: &Notes, target: Target, acts: &mut Vec<
     {
         acts.push(Action::AddNote(target));
     }
+}
+
+/// The net's latest readings, with boxes to type new ones.
+fn readings_block(
+    ui: &mut egui::Ui,
+    notes: &Notes,
+    input: &mut [String; 3],
+    net: NetId,
+    name: &str,
+    acts: &mut Vec<Action>,
+) {
+    let target = Target::net(name);
+    let latest = notes.state.latest(&target);
+    egui::CollapsingHeader::new(if latest.is_empty() {
+        "Readings".to_string()
+    } else {
+        format!("Readings ({})", latest.len())
+    })
+    .id_salt("readings")
+    .default_open(!latest.is_empty())
+    .show(ui, |ui| {
+        egui::Grid::new("readings-grid")
+            .num_columns(4)
+            .show(ui, |ui| {
+                for (qi, q) in Quantity::ALL.into_iter().enumerate() {
+                    ui.label(q.label());
+                    match latest.iter().find(|m| m.quantity == q) {
+                        Some(m) => {
+                            ui.label(RichText::new(q.format(m.value)).monospace().strong())
+                                .on_hover_text(format!("From {}", m.source));
+                        }
+                        None => {
+                            ui.label(RichText::new("—").weak());
+                        }
+                    }
+                    let r = ui.add_sized(
+                        [64.0, 20.0],
+                        egui::TextEdit::singleline(&mut input[qi]).hint_text(match q {
+                            Quantity::Diode => "0.45",
+                            Quantity::Voltage => "3.3",
+                            Quantity::Resistance => "1k, OL",
+                        }),
+                    );
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let parsed = freebv_store::parse_reading(&input[qi]).filter(|(_, u)| match q {
+                        Quantity::Resistance => *u != Some(Quantity::Voltage),
+                        _ => *u != Some(Quantity::Resistance),
+                    });
+                    ui.horizontal(|ui| {
+                        let save = ui
+                            .add_enabled(parsed.is_some(), egui::Button::new("Save").small())
+                            .on_disabled_hover_text("Type a value such as 0.45, 452mV, 1.2k or OL")
+                            .clicked();
+                        if (save || enter) && parsed.is_some() {
+                            let (value, _) = parsed.unwrap_or_default();
+                            acts.push(Action::RecordReading {
+                                net,
+                                quantity: q,
+                                value,
+                            });
+                            input[qi].clear();
+                        }
+                        if latest.iter().any(|m| m.quantity == q)
+                            && ui
+                                .small_button("Clear")
+                                .on_hover_text("Forget this reading")
+                                .clicked()
+                        {
+                            acts.push(Action::ClearReading { net, quantity: q });
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+    });
 }
 
 /// A small square of a net's colour.
@@ -4457,6 +4690,85 @@ mod tests {
         assert_eq!(app.notes.state.notes.len(), 1);
         assert!(!app.notes.marks.contains(&Item::Part(u3)));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn readings_from_the_panel_and_the_meter() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("freebv-readings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mm = tmp.join("mmdata.txt");
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            t += 0.25;
+            let mut inp = input(ev, Modifiers::NONE);
+            inp.time = Some(t);
+            let mut out = ctx.run_ui(inp, |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = FreeBv {
+            headless: true,
+            notes: Notes {
+                store: Some(freebv_store::Store::at(tmp.join("data"))),
+                ..Notes::default()
+            },
+            ..FreeBv::default()
+        };
+        app.settings.meter.enabled = true;
+        app.settings.meter.file = Some(mm.clone());
+        app.settings.meter.window = 3;
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+        let net = app
+            .scene
+            .as_ref()
+            .unwrap()
+            .board
+            .find_net("/EN_3V3")
+            .unwrap();
+        app.actions.push(Action::SelectNet(net));
+        frame(&mut app, vec![]);
+
+        // Typed in the panel.
+        app.actions.push(Action::RecordReading {
+            net,
+            quantity: Quantity::Resistance,
+            value: f64::INFINITY,
+        });
+        frame(&mut app, vec![]);
+        assert_eq!(
+            app.notes.readings.get(&net).map(String::as_str),
+            Some("R OL")
+        );
+
+        // From the meter: unstable readings are refused, stable ones kept.
+        for line in ["0.300", "0.451 V", "0.452 V"] {
+            std::fs::write(&mm, line).unwrap();
+            frame(&mut app, vec![]);
+        }
+        frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
+        assert_eq!(app.notes.state.measurements.len(), 1);
+        std::fs::write(&mm, "0.452 V\n").unwrap();
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
+        assert_eq!(app.notes.state.measurements.len(), 2);
+        let label = app.notes.readings.get(&net).unwrap();
+        assert_eq!(label, "D 452 mV  R OL");
+
+        app.actions.push(Action::ClearReading {
+            net,
+            quantity: Quantity::Resistance,
+        });
+        frame(&mut app, vec![]);
+        assert_eq!(app.notes.readings.get(&net).unwrap(), "D 452 mV");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

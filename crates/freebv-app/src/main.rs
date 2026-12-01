@@ -11,6 +11,7 @@ mod camera;
 mod export;
 mod fz_key;
 mod icons;
+mod meter;
 mod notes;
 mod render;
 mod scene;
