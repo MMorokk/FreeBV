@@ -181,6 +181,72 @@ pub struct Settings {
     /// ASUS FZ decryption key the user supplied, as text. FreeBV ships none.
     pub fz_key: Option<String>,
     pub schematic: SchematicSettings,
+    pub trace: TraceSettings,
+}
+
+/// How the pads of a selected net are joined on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetLines {
+    /// A line from the clicked pad to every other pad.
+    Web,
+    /// One short path through every pad.
+    Constellation,
+}
+
+impl NetLines {
+    pub fn label(self) -> &'static str {
+        match self {
+            NetLines::Web => "Web (star from the clicked pad)",
+            NetLines::Constellation => "Constellation (one path through all pads)",
+        }
+    }
+}
+
+/// Net tracing preferences (Mycelium depth, line style, link parts).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TraceSettings {
+    pub lines: NetLines,
+    /// Line thickness in points.
+    pub line_width: f32,
+    /// Link hops to follow from the selected net (0 to 3).
+    pub depth: u8,
+    pub fuses: bool,
+    pub inductors: bool,
+    pub resistors: bool,
+    /// Resistors up to this many ohms count as links.
+    pub max_ohms: f64,
+    pub jumpers: bool,
+}
+
+impl Default for TraceSettings {
+    fn default() -> Self {
+        let r = freebv_core::trace::LinkRules::default();
+        TraceSettings {
+            lines: NetLines::Web,
+            line_width: 1.2,
+            depth: 0,
+            fuses: r.fuses,
+            inductors: r.inductors,
+            resistors: r.resistors,
+            max_ohms: r.max_ohms,
+            jumpers: r.jumpers,
+        }
+    }
+}
+
+impl TraceSettings {
+    pub const MAX_DEPTH: u8 = 3;
+
+    pub fn rules(&self) -> freebv_core::trace::LinkRules {
+        freebv_core::trace::LinkRules {
+            fuses: self.fuses,
+            inductors: self.inductors,
+            resistors: self.resistors,
+            max_ohms: self.max_ohms,
+            jumpers: self.jumpers,
+        }
+    }
 }
 
 /// Where the schematic pane sits in the main window.
@@ -296,6 +362,7 @@ impl Default for Settings {
             show_info_panel: true,
             fz_key: None,
             schematic: SchematicSettings::default(),
+            trace: TraceSettings::default(),
         }
     }
 }

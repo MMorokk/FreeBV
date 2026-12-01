@@ -19,6 +19,7 @@
 mod builder;
 mod geometry;
 mod shapes;
+pub mod trace;
 
 pub use builder::{BoardBuilder, PartSpec, PinSpec, ViaSpec};
 pub use geometry::{Point, Rect};
