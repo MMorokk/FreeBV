@@ -2723,8 +2723,8 @@ fn context_menu(
     }
 }
 
-/// The schematic search for a board item: a part's name, or a pin's or
-/// test point's net.
+/// The schematic search for a board item: a part's name, or a pin's, test
+/// point's or via's net.
 fn schematic_query(scene: &Scene, item: Item) -> Option<Action> {
     let b = &scene.board;
     let (text, source) = match item {
@@ -2744,6 +2744,10 @@ fn schematic_query(scene: &Scene, item: Item) -> Option<Action> {
         },
         Item::Nail(i) => {
             let n = &b.net(b.nails[i].net?).name;
+            (n.clone(), format!("Net {n}"))
+        }
+        Item::Via(i) => {
+            let n = &b.net(b.vias[i].net?).name;
             (n.clone(), format!("Net {n}"))
         }
     };
