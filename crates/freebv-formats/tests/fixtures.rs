@@ -184,7 +184,7 @@ const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
         114,
         333,
     ),
-    ("eagle/adafruit-aht20.brd", Format::Eagle, 11, 55),
+    ("eagle/adafruit-aht20.brd", Format::Eagle, 11, 46),
     ("pads-asc/ClaySight_MK1.asc", Format::Pads, 0, 273),
     ("pads-asc/LCORE_2.asc", Format::Pads, 16, 50),
     ("pads-asc/TMS1mmX19.asc", Format::Pads, 0, 1211),

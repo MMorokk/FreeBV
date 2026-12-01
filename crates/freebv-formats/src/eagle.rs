@@ -509,7 +509,11 @@ fn add_element(
     }
 
     // Package artwork, then the element's own (smashed) name and value.
-    add_silk(b, pkg, place, Some((part, name, value)));
+    // A smashed element draws its name and value from its own attributes
+    // instead of the package's `>NAME` and `>VALUE` texts.
+    let smashed_el = el.attribute("smashed") == Some("yes");
+    let (pkg_name_text, pkg_value_text) = if smashed_el { ("", "") } else { (name, value) };
+    add_silk(b, pkg, place, Some((part, pkg_name_text, pkg_value_text)));
     let mut smashed = Vec::new();
     for a in children(el, "attribute") {
         if a.attribute("display") == Some("off") {
