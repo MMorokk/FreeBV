@@ -162,6 +162,90 @@ pub struct Settings {
     pub show_info_panel: bool,
     /// ASUS FZ decryption key the user supplied, as text. FreeBV ships none.
     pub fz_key: Option<String>,
+    pub schematic: SchematicSettings,
+}
+
+/// Where the schematic pane sits in the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Dock {
+    Right,
+    Left,
+    Bottom,
+}
+
+impl Dock {
+    pub const ALL: [Dock; 3] = [Dock::Right, Dock::Left, Dock::Bottom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Dock::Right => "Right",
+            Dock::Left => "Left",
+            Dock::Bottom => "Bottom",
+        }
+    }
+}
+
+/// How search hits are marked on the schematic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HitStyle {
+    Filled,
+    Outline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SchematicSettings {
+    /// Show the pane (docked or popped out).
+    pub show: bool,
+    pub dock: Dock,
+    /// In its own window instead of docked.
+    pub popped_out: bool,
+    /// Share of the window the docked pane takes (0.4 = 60/40 split).
+    pub split: f32,
+    pub hit_style: HitStyle,
+    /// Swap black and white, for a dark schematic.
+    pub invert: bool,
+    pub antialias: bool,
+    /// The wheel zooms (true) or scrolls the page (false). Ctrl swaps.
+    pub wheel_zooms: bool,
+    /// Zoom factor for one wheel notch.
+    pub zoom_rate: f32,
+    /// Zoom in on a hit when jumping to it.
+    pub zoom_to_hit: bool,
+    pub match_mode: freebv_pdf::MatchMode,
+    pub case_sensitive: bool,
+    /// Try trimmed and extended names when the exact name is missing.
+    pub variants: bool,
+    /// Open a PDF named like the board when the board opens.
+    pub auto_load: bool,
+    /// Right click on a part or pin searches the schematic (Shift+right
+    /// click for the menu). Off: right click always opens the menu.
+    pub right_click_search: bool,
+    /// Schematic chosen for each board, by board path.
+    pub per_board: std::collections::BTreeMap<String, std::path::PathBuf>,
+}
+
+impl Default for SchematicSettings {
+    fn default() -> Self {
+        SchematicSettings {
+            show: true,
+            dock: Dock::Right,
+            popped_out: false,
+            split: 0.4,
+            hit_style: HitStyle::Filled,
+            invert: false,
+            antialias: true,
+            wheel_zooms: true,
+            zoom_rate: 1.2,
+            zoom_to_hit: true,
+            match_mode: freebv_pdf::MatchMode::Whole,
+            case_sensitive: false,
+            variants: true,
+            auto_load: true,
+            right_click_search: true,
+            per_board: Default::default(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -192,6 +276,7 @@ impl Default for Settings {
             search_zoom: true,
             show_info_panel: true,
             fz_key: None,
+            schematic: SchematicSettings::default(),
         }
     }
 }

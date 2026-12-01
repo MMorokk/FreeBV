@@ -13,6 +13,7 @@ mod fz_key;
 mod icons;
 mod render;
 mod scene;
+mod schematic;
 mod search;
 mod settings;
 

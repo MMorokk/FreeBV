@@ -5,9 +5,8 @@ written in Rust. It aims to match the feature set of commercial boardview
 viewers, with every feature free. It runs on Linux and Windows first, with
 macOS also supported.
 
-> **Status: early development.** The board model, the first file parsers
-> and the core viewer (egui on wgpu) are in place. PDF schematic linking is
-> next.
+> **Status: early development.** The board model, the first file parsers,
+> the core viewer (egui on wgpu) and PDF schematic linking are in place.
 
 ## Supported formats
 
@@ -38,7 +37,7 @@ new lines. Unencrypted FZ files open without a key.
 |---|---|
 | `freebv-core` | Format-independent board model: parts, pins, nets, outline, sides, test points |
 | `freebv-formats` | One parser per file format, format detection, BVR3 export |
-| `freebv-pdf` | PDF schematic pane (placeholder) |
+| `freebv-pdf` | PDF schematics: rendering and text with positions (pdfium), name search with fallbacks, Part Find |
 | `freebv-obd` | OpenBoardData client (placeholder) |
 | `freebv-store` | Per-board state, annotations, jobs, library (placeholder) |
 | `freebv-app` | The viewer (egui/eframe on wgpu), plus `info` and `convert` commands |
@@ -58,8 +57,8 @@ Open the viewer, optionally with a board:
 cargo run --release -p freebv-app -- path/to/board.brd
 ```
 
-Building the viewer needs Rust 1.95 or newer; the library crates build with
-1.80. On Linux the window uses Wayland or X11 at run time and needs no extra
+Building the viewer and `freebv-pdf` needs Rust 1.95 or newer; the other
+library crates build with 1.80. On Linux the window uses Wayland or X11 at run time and needs no extra
 packages to build.
 
 Try the parsers on a file:
@@ -71,6 +70,22 @@ cargo run -p freebv-app -- convert path/to/board.cad out.bvr
 
 Sample-board tests read from `tests/fixtures/`, or from the folder in the
 `FREEBV_FIXTURES` environment variable. They skip when the files are missing.
+
+### pdfium (for schematics)
+
+The schematic pane renders PDFs with [pdfium](https://pdfium.googlesource.com/pdfium/)
+(BSD-3-Clause / Apache-2.0), loaded at run time. Release packages include it.
+For a source build, fetch a prebuilt copy:
+
+```sh
+scripts/fetch-pdfium.sh target/release   # next to the freebv executable
+```
+
+FreeBV looks for the library in `FREEBV_PDFIUM` (the file or its folder),
+next to the executable, in `../lib` and `../Frameworks` beside it, in the
+current folder, and then on the system library path. Without it the board
+viewer works as usual and the pane says what is missing. Schematic tests skip
+without pdfium, unless `FREEBV_REQUIRE_PDFIUM` is set (CI sets it).
 
 ## Viewer controls
 
@@ -96,6 +111,41 @@ Files open from File > Open, the recent-files list, drag and drop, or the
 command line. A photo named `<board>-top.jpg` or `<board>-bottom.jpg` (or
 `.png`) next to the board file is shown under that side. Settings and recent
 files are saved between runs.
+
+## Schematics
+
+![Right click on a pin searches its net in the schematic](docs/screenshots/schematic-board-to-pdf.png)
+
+The schematic pane sits beside the board (right, left or bottom; drag the
+edge to resize, 60/40 by default) or pops out into its own window. A PDF
+whose name starts with the board's name (`board.pdf`,
+`board-schematic.pdf`) opens with the board. Otherwise use
+Schematic > Open PDF, or pick from the PDFs next to the board; FreeBV
+remembers the choice for each board.
+
+| Action | How |
+|---|---|
+| Find a part or net in the schematic | right click it on the board (Shift+right click for the menu), the menu's "Find in schematic", or the info panel's Schematic button |
+| Select a schematic name on the board | right click or double click it in the PDF; it flashes and the board zooms to it |
+| Next / previous hit | `F3` / `Shift+F3`, or Next / Prev |
+| Page | `PgDn` / `PgUp` |
+| Search the PDF text | the search box in the pane |
+| Pan / zoom | drag / wheel (or wheel scrolls, in Options; Ctrl swaps) |
+
+Names are matched as whole words by default. When a name is not found as
+is, FreeBV tries variants and says which one matched: without the KiCad sheet
+path (`/power/PP3V3`), without `/`, `~` or `!` marks, with a suffix the
+schematic adds (`PP3V3_S5` finds `PP3V3_S5_REG`) or without one the board
+adds (`PP3V3_S5_REG` finds `PP3V3_S5`). Options also cover match mode, case,
+highlight style (filled or outline), inverted colours for a dark schematic,
+anti-aliasing and zoom rate.
+
+**Part Find** (Schematic > Part Find) searches a folder of PDFs, to a chosen
+depth, for places where several strings sit within a radius of each other,
+such as `1uF 16V 0201`. Opening a hit loads that schematic at the spot, and
+the board with a matching name next to it.
+
+![Right click on a name in the schematic selects it on the board](docs/screenshots/schematic-pdf-to-board.png)
 
 ## Clean-room policy
 

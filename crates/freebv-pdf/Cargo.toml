@@ -1,15 +1,26 @@
 [package]
 name = "freebv-pdf"
-description = "PDF schematic rendering and search for FreeBV (not implemented yet)."
+description = "PDF schematic rendering, text search and Part Find for FreeBV."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# pdfium-render needs a newer compiler than the other library crates;
+# this crate follows the viewer.
+rust-version = "1.95"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[dependencies]
+[features]
+serde = ["dep:serde"]
 
+[dependencies]
+# pdfium itself is loaded at run time; see src/engine.rs.
+pdfium-render = { version = "0.9.6", default-features = false, features = ["pdfium_latest", "thread_safe"] }
+serde = { version = "1", features = ["derive"], optional = true }
+thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+freebv-formats.workspace = true
