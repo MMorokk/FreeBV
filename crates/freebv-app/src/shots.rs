@@ -16,6 +16,8 @@ struct Shooter {
     tex: Textures,
     time: f64,
     out: PathBuf,
+    /// Texture pixels the last frame uploaded.
+    tex_px: usize,
 }
 
 impl Shooter {
@@ -27,6 +29,7 @@ impl Shooter {
             tex: Textures::default(),
             time: 0.0,
             out,
+            tex_px: 0,
         }
     }
 
@@ -38,8 +41,13 @@ impl Shooter {
             events,
             ..Default::default()
         };
-        let out = self.ctx.run_ui(input, |ui| app.show(ui));
+        let mut out = self.ctx.run_ui(input, |ui| app.show(ui));
         self.tex.apply(&out.textures_delta);
+        self.tex_px = (out.textures_delta.set.values())
+            .flat_map(|ds| ds.iter())
+            .map(|d| d.image.width() * d.image.height())
+            .sum();
+        out.textures_delta.clear();
         out
     }
 
@@ -316,4 +324,218 @@ fn big_board_frame_time() {
     let t = std::time::Instant::now();
     s.idle(&mut app, 20);
     eprintln!("search open: {:?}/frame", t.elapsed() / 20);
+}
+
+/// Per-frame cost of common interactions on real boards and a synthetic
+/// big one: CPU side (UI + tessellation), which is what limits frame rate
+/// in egui.
+#[test]
+#[ignore = "timing; run by hand in release"]
+fn interaction_frame_times() {
+    fn timed(
+        s: &mut Shooter,
+        app: &mut FreeBv,
+        label: &str,
+        mut ev: impl FnMut(usize) -> Vec<Event>,
+    ) {
+        let n = 30;
+        let (mut ui_t, mut tess_t) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut tris = 0;
+        let mut tex_px = 0usize;
+        for i in 0..n {
+            let t = std::time::Instant::now();
+            let out = s.frame(app, ev(i));
+            ui_t += t.elapsed();
+            tex_px += s.tex_px;
+            let t = std::time::Instant::now();
+            let prims = s.ctx.tessellate(out.shapes, out.pixels_per_point);
+            tess_t += t.elapsed();
+            tris = prims
+                .iter()
+                .map(|p| match &p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => m.indices.len() / 3,
+                    _ => 0,
+                })
+                .sum::<usize>();
+        }
+        eprintln!(
+            "{label:<34} ui {:>7.2?}  tess {:>7.2?}  tris {tris}  tex upload {} px/frame",
+            ui_t / n as u32,
+            tess_t / n as u32,
+            tex_px / n
+        );
+    }
+    let mut boards: Vec<(String, Option<Scene>)> = vec![
+        ("bvr/whitequark-example.bvr".into(), None),
+        ("gencad/meadow-f7-micro.cad".into(), None),
+    ];
+    {
+        use freebv_core::{BoardBuilder, PartSpec, PinSpec};
+        let mut b = BoardBuilder::new();
+        for i in 0..4000u32 {
+            let side = if i % 3 == 0 { Side::Bottom } else { Side::Top };
+            let p = b.add_part(PartSpec::new(format!("U{i}"), side));
+            let (x0, y0) = ((i % 80) as f64 * 300.0, (i / 80) as f64 * 300.0);
+            for k in 0..25u32 {
+                let net = if k == 0 {
+                    "GND".to_string()
+                } else {
+                    format!("N{}", (i * 7 + k * 13) % 9000)
+                };
+                b.add_pin(
+                    p,
+                    PinSpec::at(Point::new(
+                        x0 + (k % 5) as f64 * 40.0,
+                        y0 + (k / 5) as f64 * 40.0,
+                    ))
+                    .net(net),
+                );
+            }
+        }
+        let scene = Scene::new(b.finish(), "big.brd".into(), freebv_formats::Format::Brd);
+        boards.push(("synthetic 100k pins".into(), Some(scene)));
+    }
+    for (name, scene) in boards {
+        eprintln!("== {name}");
+        let mut s = Shooter::new(std::env::temp_dir());
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        match scene {
+            Some(sc) => app.install(sc, [None, None]),
+            None => {
+                let p = fixture(&name);
+                if !p.is_file() {
+                    eprintln!("missing");
+                    continue;
+                }
+                app.open(p);
+                s.wait_loaded(&mut app);
+            }
+        }
+        app.actions.push(Action::Fit);
+        s.idle(&mut app, 3);
+        let c = app.main_vp.0.center();
+        timed(&mut s, &mut app, "idle, fit", |_| vec![]);
+        timed(&mut s, &mut app, "hover moving", |i| {
+            vec![Event::PointerMoved(
+                c + Vec2::new(i as f32 * 3.0, i as f32 * 2.0),
+            )]
+        });
+        timed(&mut s, &mut app, "wheel zoom", |_| {
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 1.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }]
+        });
+        timed(&mut s, &mut app, "wheel zoom back out", |_| {
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, -1.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }]
+        });
+        app.actions.push(Action::Fit);
+        s.idle(&mut app, 2);
+        let gnd = app
+            .scene
+            .as_ref()
+            .unwrap()
+            .board
+            .nets
+            .iter()
+            .position(|n| n.is_ground())
+            .map(|i| NetId(i as u32));
+        if let Some(g) = gnd {
+            app.actions.push(Action::SelectNet(g));
+            s.idle(&mut app, 2);
+            timed(&mut s, &mut app, "ground net selected", |_| vec![]);
+            timed(&mut s, &mut app, "ground net + hover moving", |i| {
+                vec![Event::PointerMoved(c + Vec2::new(i as f32 * 3.0, 0.0))]
+            });
+        }
+        app.actions.push(Action::SelectNet(NetId(3)));
+        s.idle(&mut app, 2);
+        timed(&mut s, &mut app, "signal net selected", |_| vec![]);
+        app.actions.push(Action::ToggleButterfly);
+        s.idle(&mut app, 2);
+        timed(&mut s, &mut app, "butterfly", |_| vec![]);
+        app.actions.push(Action::ToggleButterfly);
+        app.actions.push(Action::ShowSearch);
+        s.idle(&mut app, 2);
+        s.frame(&mut app, vec![Event::Text("C".into())]);
+        timed(&mut s, &mut app, "search open, 'C' typed", |_| vec![]);
+    }
+}
+
+/// Zooming back over sizes already seen must not lay out or rasterise
+/// board text again: the font atlas used to be refilled and re-uploaded
+/// every frame while zooming.
+#[test]
+fn zoom_reuses_font_atlas() {
+    let path = fixture("gencad/meadow-f7-micro.cad");
+    if !path.is_file() {
+        eprintln!("skipping: {} missing", path.display());
+        return;
+    }
+    let mut s = Shooter::new(std::env::temp_dir());
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.open(path);
+    s.wait_loaded(&mut app);
+    let wheel = |dy: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, dy),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    let c = app.main_vp.0.center();
+    s.frame(&mut app, vec![Event::PointerMoved(c)]);
+    let start = app.cam.scale;
+    for dy in [1.0, -1.0] {
+        for _ in 0..25 {
+            s.frame(&mut app, wheel(dy));
+        }
+    }
+    assert!(
+        (app.cam.scale / start - 1.0).abs() < 1e-6,
+        "wheel zoom is immediate and reversible"
+    );
+    let mut uploaded = 0;
+    for dy in [1.0, -1.0] {
+        for _ in 0..25 {
+            s.frame(&mut app, wheel(dy));
+            uploaded += s.tex_px;
+        }
+    }
+    assert_eq!(
+        uploaded, 0,
+        "second zoom pass uploaded {uploaded} texture pixels"
+    );
+}
+
+#[test]
+fn text_steps() {
+    use crate::render::text_step;
+    let mut steps: Vec<u32> = (50..=2000)
+        .map(|t| (text_step(t as f32 / 10.0) * 100.0) as u32)
+        .collect();
+    steps.dedup();
+    assert!(steps.len() <= 25, "{} sizes", steps.len());
+    for t in 50..=480 {
+        let size = t as f32 / 10.0;
+        let r = text_step(size) / size;
+        assert!((0.94..=1.06).contains(&r), "{size} -> {}", text_step(size));
+    }
 }
