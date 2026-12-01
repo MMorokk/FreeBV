@@ -21,10 +21,11 @@ macOS also supported.
 | KiCad board (KiCad 4 and later) | `.kicad_pcb` | yes | pad shapes, vias, silkscreen, outline |
 | Eagle board, XML (Eagle 6 and later) | `.brd` | yes | pad shapes, vias, silkscreen, outline |
 | PADS PowerPCB / Layout ASCII | `.asc` | yes | pad shapes, vias, decal outlines, board outline |
+| HyperLynx BoardSim | `.hyp` | yes | pad shapes, vias, outline; lists only connected pins |
 
 Formats are detected from file contents, not the extension, because several
 formats share `.brd` and `.cad`. Planned next: binary Eagle (5 and
-earlier), Allegro extracts, HyperLynx, IPC-2581, EasyEDA Pro, Teboview TVW,
+earlier), Allegro extracts, IPC-2581, EasyEDA Pro, Teboview TVW,
 XZZ and more (see the feature spec).
 
 ### ASUS FZ keys

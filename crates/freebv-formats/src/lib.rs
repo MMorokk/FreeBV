@@ -22,6 +22,7 @@
 //! | KiCad board | `.kicad_pcb` | [`kicad`] |
 //! | Eagle board (XML, version 6 and later) | `.brd` | [`eagle`] |
 //! | PADS PowerPCB ASCII | `.asc` | [`pads`] |
+//! | HyperLynx BoardSim | `.hyp` | [`hyperlynx`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
@@ -34,6 +35,7 @@ pub mod export;
 pub mod fz;
 pub mod gencad;
 mod geom;
+pub mod hyperlynx;
 pub mod kicad;
 pub mod pads;
 mod sexpr;
@@ -59,10 +61,11 @@ pub enum Format {
     KiCad,
     Eagle,
     Pads,
+    HyperLynx,
 }
 
 impl Format {
-    pub const ALL: [Format; 10] = [
+    pub const ALL: [Format; 11] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -73,6 +76,7 @@ impl Format {
         Format::KiCad,
         Format::Eagle,
         Format::Pads,
+        Format::HyperLynx,
     ];
 
     pub fn name(self) -> &'static str {
@@ -87,6 +91,7 @@ impl Format {
             Format::KiCad => "KiCad",
             Format::Eagle => "Eagle",
             Format::Pads => "PADS ASCII",
+            Format::HyperLynx => "HyperLynx",
         }
     }
 
@@ -101,6 +106,7 @@ impl Format {
             Format::KiCad => &["kicad_pcb"],
             Format::Eagle => &["brd"],
             Format::Pads => &["asc"],
+            Format::HyperLynx => &["hyp"],
         }
     }
 
@@ -123,6 +129,7 @@ impl Format {
             Format::KiCad => kicad::parse(bytes),
             Format::Eagle => eagle::parse(bytes),
             Format::Pads => pads::parse(bytes),
+            Format::HyperLynx => hyperlynx::parse(bytes),
         }
     }
 }
@@ -181,6 +188,8 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         Some(Format::Eagle)
     } else if pads::is_pads(bytes) {
         Some(Format::Pads)
+    } else if hyperlynx::is_hyperlynx(bytes) {
+        Some(Format::HyperLynx)
     } else if gencad::is_gencad(bytes) {
         Some(Format::GenCad)
     } else if fz::is_plain_fz(bytes) {
@@ -256,7 +265,8 @@ mod tests {
     /// Truncated or corrupted input must give an error, never a panic.
     #[test]
     fn no_panics_on_damaged_input() {
-        let samples: [&[u8]; 7] = [
+        let samples: [&[u8]; 8] = [
+            hyperlynx::tests::SAMPLE.as_bytes(),
             brd::tests::SAMPLE.as_bytes(),
             kicad::tests::SAMPLE.as_bytes(),
             eagle::tests::SAMPLE.as_bytes(),
@@ -298,6 +308,10 @@ mod tests {
         assert_eq!(detect(kicad::tests::SAMPLE.as_bytes()), Some(Format::KiCad));
         assert_eq!(detect(eagle::tests::SAMPLE.as_bytes()), Some(Format::Eagle));
         assert_eq!(detect(pads::tests::SAMPLE.as_bytes()), Some(Format::Pads));
+        assert_eq!(
+            detect(hyperlynx::tests::SAMPLE.as_bytes()),
+            Some(Format::HyperLynx)
+        );
         assert_eq!(detect(b"plain text"), None);
         assert!(matches!(load(b"plain text"), Err(Error::UnknownFormat)));
     }
