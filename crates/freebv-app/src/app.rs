@@ -4125,7 +4125,7 @@ mod tests {
                 Event::PointerMoved(c),
                 Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Line,
-                    delta: Vec2::new(0.0, 3.0),
+                    delta: Vec2::new(0.0, 40.0),
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Wheel,
                     modifiers: Modifiers::COMMAND,

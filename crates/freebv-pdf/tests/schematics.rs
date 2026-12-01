@@ -271,3 +271,54 @@ fn part_find_over_the_fixture_folder() {
         "{hits:?}"
     );
 }
+
+/// Zoomed-in views render a small region at a high scale. It must show that
+/// region, not the page's top left corner (which left the view blank).
+#[test]
+fn zoomed_regions_show_their_own_part_of_the_page() {
+    if !engine_or_skip() {
+        return;
+    }
+    for (_, pdf) in pairs() {
+        let doc = Document::open(&pdf).unwrap();
+        let size = doc.pages[0];
+        let text = doc.page_text(0).unwrap();
+        // A word away from the top left corner.
+        let w = text
+            .words
+            .iter()
+            .find(|w| w.rect.x0 > size.width * 0.3 && w.rect.y0 > size.height * 0.3)
+            .expect("a word in the middle of the page");
+        let (cx, cy) = ((w.rect.x0 + w.rect.x1) / 2.0, (w.rect.y0 + w.rect.y1) / 2.0);
+        let r = PRect::new(cx - 20.0, cy - 20.0, cx + 20.0, cy + 20.0);
+        for scale in [2.0f32, 6.0] {
+            let (full, _) = doc
+                .render(0, size.rect(), scale, RenderOptions::default())
+                .unwrap();
+            let (part, got) = doc.render(0, r, scale, RenderOptions::default()).unwrap();
+            let (mut diff, mut n, mut dark) = (0u64, 0u64, 0u64);
+            for y in 0..part.height {
+                for x in 0..part.width {
+                    let fx = x + (got.x0 * scale).round() as u32;
+                    let fy = y + (got.y0 * scale).round() as u32;
+                    if fx >= full.width || fy >= full.height {
+                        continue;
+                    }
+                    let a = part.rgba[((y * part.width + x) * 4) as usize] as i32;
+                    let b = full.rgba[((fy * full.width + fx) * 4) as usize] as i32;
+                    let i = ((y * part.width + x) * 4) as usize;
+                    dark += (part.rgba[i..i + 3].iter().any(|&c| c < 128)) as u64;
+                    diff += (a - b).unsigned_abs() as u64;
+                    n += 1;
+                }
+            }
+            let name = pdf.display();
+            assert!(dark > 0, "{name}: region around {:?} is blank", w.text);
+            assert!(
+                diff / n.max(1) < 2,
+                "{name}: region at scale {scale} differs from the page: {}",
+                diff / n.max(1)
+            );
+        }
+    }
+}

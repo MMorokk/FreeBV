@@ -186,12 +186,13 @@ impl Document {
             region.y0 + h as f32 / scale,
         );
         let page = self.page(index)?;
+        // Shift the page so the region's corner lands on the bitmap's.
+        // This goes through the render matrix: pdfium-render ignores
+        // `set_origin` when form data is off, which drew the page's top
+        // left corner instead of the region (a blank view when zoomed in).
         let cfg = PdfRenderConfig::new()
+            .translate(PdfPoints::new(-region.x0), PdfPoints::new(-region.y0))?
             .scale_page_by_factor(scale)
-            .set_origin(
-                -(region.x0 * scale).round() as Pixels,
-                -(region.y0 * scale).round() as Pixels,
-            )
             .set_clear_color(PdfColor::WHITE)
             .clear_before_rendering(true)
             .render_annotations(true)
