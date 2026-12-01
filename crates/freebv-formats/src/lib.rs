@@ -20,7 +20,7 @@
 //! | GenCAD 1.4 | `.cad` | [`gencad`] |
 //! | ASUS FZ (key supplied by the user) | `.fz` | [`fz`] |
 //! | KiCad board | `.kicad_pcb` | [`kicad`] |
-//! | Eagle board (XML, version 6 and later) | `.brd` | [`eagle`] |
+//! | Eagle board (XML, and binary from version 3) | `.brd` | [`eagle`] |
 //! | PADS PowerPCB ASCII | `.asc` | [`pads`] |
 //! | HyperLynx BoardSim | `.hyp` | [`hyperlynx`] |
 //! | IPC-2581 (plain or zipped) | `.xml`, `.zip`, `.cvg` | [`ipc2581`] |
@@ -35,6 +35,7 @@ pub mod brd;
 pub mod brd2;
 pub mod bvr;
 pub mod eagle;
+mod eagle_bin;
 pub mod easyeda;
 pub mod export;
 pub mod fz;
