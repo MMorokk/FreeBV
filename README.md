@@ -62,7 +62,7 @@ library crates build with 1.80. On Linux the window uses Wayland or X11 at run t
 packages to build. It runs natively on Wayland whenever `WAYLAND_DISPLAY` is
 set (drawing its own title bar where the compositor doesn't, as on GNOME) and
 falls back to X11 otherwise. To force X11/XWayland, start it with
-`WAYLAND_DISPLAY= freebv`.
+`env -u WAYLAND_DISPLAY freebv`.
 
 Try the parsers on a file:
 
