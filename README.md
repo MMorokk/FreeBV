@@ -24,10 +24,11 @@ macOS also supported.
 | HyperLynx BoardSim | `.hyp` | yes | pad shapes, vias, outline; lists only connected pins |
 | IPC-2581 (B and C), plain or zipped | `.xml`, `.zip` | yes | pad shapes, vias, silkscreen, outline |
 | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | yes | pad shapes, vias, silkscreen, outline |
+| EasyEDA Pro project | `.epro` | yes | pad shapes, vias, silkscreen, outline; first board of the project |
 
 Formats are detected from file contents, not the extension, because several
 formats share `.brd` and `.cad`. Planned next: binary Eagle (5 and
-earlier), Allegro binary, EasyEDA Pro, Teboview TVW,
+earlier), Allegro binary, Teboview TVW,
 XZZ and more (see the feature spec).
 
 ### ASUS FZ keys

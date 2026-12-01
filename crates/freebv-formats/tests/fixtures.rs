@@ -111,6 +111,13 @@ const EXPECTED: &[(&str, Format, usize, usize, usize)] = &[
         3135,
         595,
     ),
+    (
+        "easyeda-pro/yuzuki-chameleon.epro",
+        Format::EasyEdaPro,
+        199,
+        1149,
+        213,
+    ),
 ];
 
 #[test]
@@ -226,6 +233,12 @@ const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
         Format::Allegro,
         1711,
         1198,
+    ),
+    (
+        "easyeda-pro/yuzuki-chameleon.epro",
+        Format::EasyEdaPro,
+        660,
+        269,
     ),
 ];
 
