@@ -1,0 +1,2 @@
+# Keep fixtures byte-exact on every platform (SHA256SUMS must match).
+* -text
