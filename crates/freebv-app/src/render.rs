@@ -2,10 +2,10 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke, StrokeKind, TextureHandle};
-use freebv_core::{NetId, PartId, PinId, Point, Side};
+use freebv_core::{NetId, PartId, PinId, Point, Side, SilkKind};
 
 use crate::camera::Xf;
-use crate::scene::{Scene, NAIL_RADIUS};
+use crate::scene::{PadGeom, Scene, NAIL_RADIUS};
 use crate::settings::{HiddenMode, Settings};
 
 /// Something on the board the mouse can point at.
@@ -14,6 +14,7 @@ pub enum Item {
     Pin(PinId),
     Part(PartId),
     Nail(usize),
+    Via(usize),
 }
 
 /// Colours for one theme.
@@ -37,6 +38,9 @@ pub struct Palette {
     pub pin_text: Color32,
     pub net_web: Color32,
     pub nail: Color32,
+    pub via: Color32,
+    pub drill: Color32,
+    pub silk: Color32,
     pub grid_minor: Color32,
     pub grid_major: Color32,
     pub axis: Color32,
@@ -64,6 +68,9 @@ impl Palette {
             pin_text: Color32::from_rgb(15, 15, 15),
             net_web: Color32::from_rgba_unmultiplied(255, 235, 60, 170),
             nail: Color32::from_rgb(80, 200, 220),
+            via: Color32::from_rgb(170, 140, 70),
+            drill: Color32::from_rgb(10, 10, 12),
+            silk: Color32::from_rgba_unmultiplied(235, 235, 225, 200),
             grid_minor: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
             grid_major: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
             axis: Color32::from_rgba_unmultiplied(120, 200, 255, 120),
@@ -91,6 +98,9 @@ impl Palette {
             pin_text: Color32::WHITE,
             net_web: Color32::from_rgba_unmultiplied(200, 120, 0, 190),
             nail: Color32::from_rgb(0, 130, 160),
+            via: Color32::from_rgb(150, 115, 30),
+            drill: Color32::from_rgb(250, 250, 250),
+            silk: Color32::from_rgba_unmultiplied(30, 30, 40, 200),
             grid_minor: Color32::from_rgba_unmultiplied(0, 0, 0, 16),
             grid_major: Color32::from_rgba_unmultiplied(0, 0, 0, 40),
             axis: Color32::from_rgba_unmultiplied(0, 90, 200, 120),
@@ -272,6 +282,21 @@ pub fn draw_board(
         }
     }
 
+    if layers.silkscreen {
+        draw_silkscreen(
+            &painter,
+            xf,
+            scene,
+            pal,
+            visible,
+            layers.silk_values,
+            &part_state,
+        );
+    }
+    if layers.vias {
+        draw_vias(&painter, xf, scene, settings, hl, pal, visible);
+    }
+
     // Pins.
     let net_pin_count = hl.net.map(|n| board.net(n).pins.len()).unwrap_or(0);
     if layers.pins {
@@ -303,7 +328,18 @@ pub fn draw_board(
                 color = pal.part_highlight;
             }
             let color = fade(color, alpha);
-            if rp < 1.5 {
+            let geom = scene.pads[id.index()]
+                .as_ref()
+                .filter(|_| layers.pad_shapes);
+            let hovered = hl.hover == Some(Item::Pin(id));
+            let ring = hovered || hl.pin == Some(id);
+            if let (Some(g), true) = (geom, xf.px(scene.pin_extent[id.index()]) >= 1.5) {
+                draw_pad(&painter, xf, g, color, layers.pin_fill);
+                if ring {
+                    let pts: Vec<Pos2> = g.outline.iter().map(|p| xf.to_screen(*p)).collect();
+                    painter.add(Shape::closed_line(pts, Stroke::new(2.0, pal.pin_hover)));
+                }
+            } else if rp < 1.5 {
                 let h = rp.max(0.75);
                 painter.rect_filled(
                     egui::Rect::from_center_size(c, egui::vec2(h * 2.0, h * 2.0)),
@@ -315,9 +351,14 @@ pub fn draw_board(
             } else {
                 painter.circle_stroke(c, rp, Stroke::new(1.0, color));
             }
-            let hovered = hl.hover == Some(Item::Pin(id));
-            if hovered || hl.pin == Some(id) {
+            if ring && geom.is_none() {
                 painter.circle_stroke(c, rp + 2.0, Stroke::new(2.0, pal.pin_hover));
+            }
+            if let (true, Some(d)) = (layers.drills, pin.drill) {
+                let dr = xf.px(d / 2.0);
+                if dr >= 1.5 && dr < rp.max(xf.px(scene.pin_extent[id.index()])) {
+                    painter.circle_filled(c, dr, fade(pal.drill, alpha));
+                }
             }
             if layers.pin1_marker
                 && rp >= 3.0
@@ -404,6 +445,145 @@ pub fn draw_board(
     // Part labels last so they sit on top of the pins.
     for (id, alpha) in label_parts {
         draw_part_label(&painter, xf, scene, settings, pal, id, alpha);
+    }
+}
+
+/// Fills (or outlines) a pad shape.
+fn draw_pad(painter: &Painter, xf: &Xf, g: &PadGeom, color: Color32, fill: bool) {
+    let pts: Vec<Pos2> = g.outline.iter().map(|p| xf.to_screen(*p)).collect();
+    if !fill {
+        painter.add(Shape::closed_line(pts, Stroke::new(1.0, color)));
+    } else if g.convex {
+        painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+    } else {
+        let mut mesh = Mesh::default();
+        for tri in &g.triangles {
+            let base = mesh.vertices.len() as u32;
+            for p in tri {
+                mesh.vertices.push(Vertex {
+                    pos: xf.to_screen(*p),
+                    uv: WHITE_UV,
+                    color,
+                });
+            }
+            mesh.indices.extend([base, base + 1, base + 2]);
+        }
+        painter.add(Shape::mesh(mesh));
+    }
+}
+
+fn draw_vias(
+    painter: &Painter,
+    xf: &Xf,
+    scene: &Scene,
+    settings: &Settings,
+    hl: &Highlight<'_>,
+    pal: &Palette,
+    visible: freebv_core::Rect,
+) {
+    let mut ids = Vec::new();
+    scene.vias_in(visible, &mut ids);
+    for i in ids {
+        let i = i as usize;
+        let via = &scene.board.vias[i];
+        if !via.side.visible_from(xf.side) {
+            continue;
+        }
+        let c = xf.to_screen(via.position);
+        let r = xf.px(scene.via_radius[i]);
+        let on_net = hl.net.is_some() && via.net == hl.net;
+        let mut color = if on_net { pal.pin_selected } else { pal.via };
+        if !on_net && hl.hover_net.is_some() && via.net == hl.hover_net {
+            color = pal.part_highlight;
+        }
+        if r < 1.0 {
+            // Too small to see as a ring. Still show vias on the picked net.
+            if on_net {
+                painter.circle_filled(c, 1.5, color);
+            }
+            continue;
+        }
+        painter.circle_filled(c, r, color);
+        if settings.layers.drills {
+            let dr = via.drill.map_or(r * 0.5, |d| xf.px(d / 2.0)).min(r * 0.8);
+            if dr >= 1.0 {
+                painter.circle_filled(c, dr, pal.drill);
+            }
+        }
+        if hl.hover == Some(Item::Via(i)) {
+            painter.circle_stroke(c, r + 2.0, Stroke::new(2.0, pal.pin_hover));
+        }
+    }
+}
+
+/// Silkscreen artwork of the side being viewed. Lines are drawn at least one
+/// pixel wide; text is kept readable (never upside down or mirrored).
+fn draw_silkscreen(
+    painter: &Painter,
+    xf: &Xf,
+    scene: &Scene,
+    pal: &Palette,
+    visible: freebv_core::Rect,
+    show_values: bool,
+    part_state: &dyn Fn(PartId) -> Option<f32>,
+) {
+    for (i, (silk, bounds)) in scene
+        .board
+        .silkscreen
+        .iter()
+        .zip(&scene.silk_bounds)
+        .enumerate()
+    {
+        if (scene.silk_extra_text[i] && !show_values)
+            || !silk.side.visible_from(xf.side)
+            || bounds.max.x < visible.min.x
+            || bounds.min.x > visible.max.x
+            || bounds.max.y < visible.min.y
+            || bounds.min.y > visible.max.y
+        {
+            continue;
+        }
+        let alpha = match silk.part {
+            Some(p) => match part_state(p) {
+                Some(a) => a,
+                None => continue,
+            },
+            None => 1.0,
+        };
+        let color = fade(pal.silk, alpha);
+        let stroke = Stroke::new(xf.px(silk.width).max(1.0), color);
+        match &silk.kind {
+            SilkKind::Path(pts) => {
+                let pts: Vec<Pos2> = pts.iter().map(|p| xf.to_screen(*p)).collect();
+                painter.add(Shape::line(pts, stroke));
+            }
+            SilkKind::Circle { center, radius } => {
+                painter.circle_stroke(xf.to_screen(*center), xf.px(*radius), stroke);
+            }
+            SilkKind::Text(t) => {
+                let size = xf.px(t.height);
+                if !(5.0..=400.0).contains(&size) {
+                    continue;
+                }
+                // Baseline direction on screen, from two board points.
+                let dir = Point::new(1.0, 0.0).rotated(t.rotation);
+                let a = xf.to_screen(t.position);
+                let b = xf.to_screen(t.position + Point::new(dir.x * 100.0, dir.y * 100.0));
+                let mut angle = (b.y - a.y).atan2(b.x - a.x);
+                if angle > std::f32::consts::FRAC_PI_2 + 0.01 {
+                    angle -= std::f32::consts::PI;
+                } else if angle < -std::f32::consts::FRAC_PI_2 - 0.01 {
+                    angle += std::f32::consts::PI;
+                }
+                let galley =
+                    painter.layout_no_wrap(t.text.clone(), FontId::proportional(size), color);
+                // Centre the rotated galley on the anchor.
+                let half = galley.size() / 2.0;
+                let rot = egui::emath::Rot2::from_angle(angle);
+                let pos = a - rot * half;
+                painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
+            }
+        }
     }
 }
 

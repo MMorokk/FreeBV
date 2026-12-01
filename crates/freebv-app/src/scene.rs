@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use freebv_core::{Board, NetId, PartId, PinId, Point, Rect, Side};
+use freebv_core::{Board, NetId, PadShape, PartId, PinId, Point, Rect, Side, SilkKind};
 use freebv_formats::Format;
 
 /// Pin radius used when a part has a single pin and the file gives none.
@@ -39,6 +39,36 @@ pub struct HideRules {
     pub too_large: bool,
     /// Size limit as a fraction of the board's bounding box area.
     pub max_area_fraction: f64,
+}
+
+/// A pad shape turned into board-coordinate polygons, ready to draw.
+#[derive(Debug, Clone)]
+pub struct PadGeom {
+    /// Closed outline (first point not repeated).
+    pub outline: Vec<Point>,
+    /// Fill triangles. A single fan when the outline is convex.
+    pub triangles: Vec<[Point; 3]>,
+    pub convex: bool,
+}
+
+impl PadGeom {
+    fn new(shape: &PadShape, center: Point) -> Option<PadGeom> {
+        let outline = shape.outline(center);
+        if outline.len() < 3 {
+            return None;
+        }
+        let convex = !matches!(shape, PadShape::Polygon(_)) || is_convex(&outline);
+        let triangles = if convex {
+            Vec::new()
+        } else {
+            ear_clip(&outline)
+        };
+        Some(PadGeom {
+            outline,
+            triangles,
+            convex,
+        })
+    }
 }
 
 /// Viewer-side data for one part.
@@ -152,9 +182,22 @@ pub struct Scene {
     pub path: PathBuf,
     pub format: Format,
     pub bounds: Rect,
-    /// Drawing radius of each pin, in mils.
+    /// Drawing radius of each pin, in mils. For shaped pads this is the
+    /// equivalent radius (labels and markers are sized from it).
     pub pin_radius: Vec<f64>,
+    /// Distance from each pin centre to the farthest point of its pad.
+    pub pin_extent: Vec<f64>,
     pub max_pin_radius: f64,
+    /// Pad shapes from the file, per pin.
+    pub pads: Vec<Option<PadGeom>>,
+    /// Drawing radius of each via, in mils.
+    pub via_radius: Vec<f64>,
+    /// Bounding box of each silkscreen item.
+    pub silk_bounds: Vec<Rect>,
+    /// Part texts on the silkscreen other than the reference designator
+    /// (usually the value). CAD exports include them even where they sit
+    /// on hidden fabrication layers, so they have their own layer toggle.
+    pub silk_extra_text: Vec<bool>,
     pub parts: Vec<PartInfo>,
     /// Board fill as triangles (board coordinates), from the closed
     /// outline paths.
@@ -165,7 +208,11 @@ pub struct Scene {
     pin_grid: Grid,
     part_grid: Grid,
     nail_grid: Grid,
+    via_grid: Grid,
 }
+
+/// Via radius when the file gives none: a typical 0.6 mm via pad.
+pub const VIA_RADIUS: f64 = 12.0;
 
 impl Scene {
     pub fn new(board: Board, path: PathBuf, format: Format) -> Scene {
@@ -177,7 +224,18 @@ impl Scene {
             })
             .expanded(1.0);
         let pin_radius = pin_radii(&board);
-        let max_pin_radius = pin_radius.iter().copied().fold(1.0, f64::max);
+        let pads: Vec<Option<PadGeom>> = board
+            .pins
+            .iter()
+            .map(|p| p.shape.as_ref().and_then(|s| PadGeom::new(s, p.position)))
+            .collect();
+        let pin_extent: Vec<f64> = board
+            .pins
+            .iter()
+            .zip(&pin_radius)
+            .map(|(p, &r)| p.shape.as_ref().map_or(r, |s| s.extent().max(r)))
+            .collect();
+        let max_pin_radius = pin_extent.iter().copied().fold(1.0, f64::max);
         let board_area = (bounds.width() * bounds.height()).max(1.0);
 
         let ground: Vec<bool> = board.nets.iter().map(|n| n.is_ground()).collect();
@@ -187,7 +245,7 @@ impl Scene {
             .enumerate()
             .map(|(i, part)| {
                 let pid = PartId(i as u32);
-                let pads = pad_hull(&board, pid, &pin_radius);
+                let pads = pad_hull(&board, pid, &pin_radius, &pads);
                 let (outline, from_file) = if part.outline.len() >= 2
                     && plausible_outline(&part.outline, &pads, board_area)
                 {
@@ -230,7 +288,7 @@ impl Scene {
 
         let mut pin_grid = Grid::new(bounds, board.pins.len());
         for (i, pin) in board.pins.iter().enumerate() {
-            let r = pin_radius[i];
+            let r = pin_extent[i];
             pin_grid.insert(
                 Rect {
                     min: Point::new(pin.position.x - r, pin.position.y - r),
@@ -249,6 +307,29 @@ impl Scene {
             nail_grid.insert(Rect { min: p, max: p }.expanded(NAIL_RADIUS), i as u32);
         }
 
+        let via_radius: Vec<f64> = board
+            .vias
+            .iter()
+            .map(|v| match v.radius {
+                Some(r) if r.is_finite() && r > 0.1 => r,
+                _ => v.drill.map_or(VIA_RADIUS, |d| (d * 0.9).max(d / 2.0 + 2.0)),
+            })
+            .collect();
+        let mut via_grid = Grid::new(bounds, board.vias.len());
+        for (i, via) in board.vias.iter().enumerate() {
+            let p = via.position;
+            via_grid.insert(Rect { min: p, max: p }.expanded(via_radius[i]), i as u32);
+        }
+        let silk_bounds = board.silkscreen.iter().map(silk_bounds).collect();
+        let silk_extra_text = board
+            .silkscreen
+            .iter()
+            .map(|silk| match (&silk.kind, silk.part) {
+                (SilkKind::Text(t), Some(p)) => t.text.trim() != board.part(p).name,
+                _ => false,
+            })
+            .collect();
+
         let fill_triangles = board_fill(&board);
         let pins_top = board.pins.iter().filter(|p| p.side == Side::Top).count();
         let pins_bottom = board.pins.iter().filter(|p| p.side == Side::Bottom).count();
@@ -259,7 +340,12 @@ impl Scene {
             format,
             bounds,
             pin_radius,
+            pin_extent,
             max_pin_radius,
+            pads,
+            via_radius,
+            silk_bounds,
+            silk_extra_text,
             parts,
             fill_triangles,
             ground,
@@ -268,6 +354,7 @@ impl Scene {
             pin_grid,
             part_grid,
             nail_grid,
+            via_grid,
         }
     }
 
@@ -296,6 +383,25 @@ impl Scene {
         self.nail_grid.query(r, out);
     }
 
+    pub fn vias_in(&self, r: Rect, out: &mut Vec<u32>) {
+        self.via_grid.query(r, out);
+    }
+
+    /// The via under `p` on a side visible from `view`, nearest first.
+    pub fn via_at(&self, p: Point, view: Side, slack: f64) -> Option<usize> {
+        let mut ids = Vec::new();
+        self.vias_in(Rect { min: p, max: p }.expanded(slack), &mut ids);
+        ids.into_iter()
+            .map(|i| i as usize)
+            .filter_map(|i| {
+                let v = &self.board.vias[i];
+                let d = v.position.distance(p);
+                (v.side.visible_from(view) && d <= self.via_radius[i] + slack).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
     /// The pin under `p` on a side visible from `view`, nearest first.
     pub fn pin_at(
         &self,
@@ -310,8 +416,13 @@ impl Scene {
             .map(PinId)
             .filter(|&id| self.board.pin(id).side.visible_from(view) && accept(id))
             .filter_map(|id| {
-                let d = self.board.pin(id).position.distance(p);
-                (d <= self.pin_radius[id.index()] + slack).then_some((id, d))
+                let pin = self.board.pin(id);
+                let d = pin.position.distance(p);
+                let inside = match &pin.shape {
+                    Some(shape) => shape.contains(pin.position, p),
+                    None => false,
+                };
+                (inside || d <= self.pin_radius[id.index()] + slack).then_some((id, d))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
@@ -486,10 +597,15 @@ fn plausible_outline(outline: &[Point], pads: &[Point], board_area: f64) -> bool
     holds_pads && o_area <= p_area * 16.0 + 40_000.0 && o_area <= board_area * 0.5
 }
 
-/// Convex hull around the pads of a part (each pad as a square).
-fn pad_hull(board: &Board, part: PartId, radii: &[f64]) -> Vec<Point> {
+/// Convex hull around the pads of a part (each pad as its shape from the
+/// file, or else as a square).
+fn pad_hull(board: &Board, part: PartId, radii: &[f64], pads: &[Option<PadGeom>]) -> Vec<Point> {
     let mut pts = Vec::new();
     for &pin in &board.part(part).pins {
+        if let Some(g) = &pads[pin.index()] {
+            pts.extend(g.outline.iter().copied());
+            continue;
+        }
         let c = board.pin(pin).position;
         let r = radii[pin.index()] * 1.25;
         pts.push(Point::new(c.x - r, c.y - r));
@@ -592,6 +708,50 @@ fn area(poly: &[Point]) -> f64 {
         / 2.0
 }
 
+/// Bounding box of a silkscreen item. Text gets a generous box from its
+/// height and length, since the exact glyph extent is up to the renderer.
+fn silk_bounds(silk: &freebv_core::Silk) -> Rect {
+    let empty = Rect {
+        min: Point::default(),
+        max: Point::default(),
+    };
+    match &silk.kind {
+        SilkKind::Path(p) => Rect::from_points(p.iter().copied()).unwrap_or(empty),
+        SilkKind::Circle { center, radius } => Rect {
+            min: *center,
+            max: *center,
+        }
+        .expanded(*radius),
+        SilkKind::Text(t) => {
+            let half = t.height * (t.text.chars().count() as f64 * 0.4 + 0.5);
+            Rect {
+                min: t.position,
+                max: t.position,
+            }
+            .expanded(half)
+        }
+    }
+}
+
+/// True if the polygon turns the same way at every corner.
+fn is_convex(poly: &[Point]) -> bool {
+    let n = poly.len();
+    let mut sign = 0.0;
+    for i in 0..n {
+        let (a, b, c) = (poly[i], poly[(i + 1) % n], poly[(i + 2) % n]);
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if cross.abs() < 1e-9 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = cross.signum();
+        } else if cross.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
 /// Even-odd point in polygon test.
 pub fn point_in_polygon(poly: &[Point], p: Point) -> bool {
     let n = poly.len();
@@ -657,6 +817,76 @@ fn ear_clip(poly: &[Point]) -> Vec<[Point; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shaped_pads_vias_and_hits() {
+        use freebv_core::{BoardBuilder, PartSpec, PinSpec, ViaSpec};
+        let mut b = BoardBuilder::new();
+        let u = b.add_part(PartSpec::new("U1", Side::Top));
+        b.add_pin(
+            u,
+            PinSpec {
+                net: Some("A".into()),
+                shape: Some(PadShape::Rect {
+                    width: 80.0,
+                    height: 10.0,
+                    rotation: 0.0,
+                }),
+                ..PinSpec::at(Point::new(0.0, 0.0))
+            },
+        );
+        b.add_pin(u, PinSpec::at(Point::new(0.0, 100.0)).net("B"));
+        b.add_via(ViaSpec {
+            position: Point::new(200.0, 0.0),
+            net: Some("A".into()),
+            drill: Some(10.0),
+            ..Default::default()
+        });
+        // An L-shaped (concave) pad gets triangles.
+        b.add_pin(
+            u,
+            PinSpec {
+                shape: Some(PadShape::Polygon(vec![
+                    Point::new(0.0, 0.0),
+                    Point::new(20.0, 0.0),
+                    Point::new(20.0, 10.0),
+                    Point::new(10.0, 10.0),
+                    Point::new(10.0, 20.0),
+                    Point::new(0.0, 20.0),
+                ])),
+                ..PinSpec::at(Point::new(100.0, 100.0))
+            },
+        );
+        let scene = Scene::new(b.finish(), PathBuf::from("t"), Format::GenCad);
+
+        // The equivalent radius is 5, but the pad reaches out to x = 40.
+        assert_eq!(scene.pin_radius[0], 5.0);
+        assert!(scene.pin_extent[0] > 40.0);
+        let hit = scene.pin_at(Point::new(38.0, 2.0), Side::Top, 0.0, |_| true);
+        assert_eq!(hit, Some(PinId(0)));
+        assert_eq!(
+            scene.pin_at(Point::new(0.0, 8.0), Side::Top, 0.0, |_| true),
+            None
+        );
+        // The part hull covers the whole rectangle.
+        assert!(point_in_convex(&scene.parts[0].hull, Point::new(39.0, 0.0)));
+
+        let g = scene.pads[2].as_ref().unwrap();
+        assert!(!g.convex);
+        assert_eq!(g.triangles.len(), 4);
+        assert!(scene.pads[1].is_none());
+
+        assert_eq!(
+            scene.via_at(Point::new(203.0, 0.0), Side::Top, 0.0),
+            Some(0)
+        );
+        assert_eq!(
+            scene.via_at(Point::new(203.0, 0.0), Side::Bottom, 0.0),
+            Some(0)
+        );
+        assert_eq!(scene.via_at(Point::new(260.0, 0.0), Side::Top, 0.0), None);
+        assert!(scene.via_radius[0] > 5.0);
+    }
 
     #[test]
     fn prefixes() {

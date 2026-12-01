@@ -79,16 +79,38 @@ pub fn svg(scene: &Scene, side: Side) -> String {
         let net = board
             .pin_net_name(freebv_core::PinId(i as u32))
             .unwrap_or("");
-        let _ = writeln!(
-            out,
-            r#"<circle cx="{:.2}" cy="{:.2}" r="{:.2}" fill="{color}"><title>{}.{} {}</title></circle>"#,
-            tx(pin.position.x),
-            ty(pin.position.y),
-            scene.pin_radius[i],
+        let title = format!(
+            "<title>{}.{} {}</title>",
             esc(&board.part(pin.part).name),
             esc(&pin.number),
-            esc(net),
+            esc(net)
         );
+        if let Some(g) = &scene.pads[i] {
+            let _ = writeln!(
+                out,
+                r#"<polygon points="{}" fill="{color}">{title}</polygon>"#,
+                pts(&g.outline)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                r#"<circle cx="{:.2}" cy="{:.2}" r="{:.2}" fill="{color}">{title}</circle>"#,
+                tx(pin.position.x),
+                ty(pin.position.y),
+                scene.pin_radius[i],
+            );
+        }
+    }
+    for (i, via) in board.vias.iter().enumerate() {
+        if via.side.visible_from(side) {
+            let _ = writeln!(
+                out,
+                r##"<circle cx="{:.2}" cy="{:.2}" r="{:.2}" fill="#a08c46"/>"##,
+                tx(via.position.x),
+                ty(via.position.y),
+                scene.via_radius[i],
+            );
+        }
     }
     for nail in &board.nails {
         if nail.side.visible_from(side) {
@@ -98,6 +120,27 @@ pub fn svg(scene: &Scene, side: Side) -> String {
                 tx(nail.position.x),
                 ty(nail.position.y),
             );
+        }
+    }
+    out.push_str("</g>\n<g id=\"silkscreen\" fill=\"none\" stroke=\"#555\" stroke-width=\"5\">\n");
+    for silk in &board.silkscreen {
+        if !silk.side.visible_from(side) {
+            continue;
+        }
+        match &silk.kind {
+            freebv_core::SilkKind::Path(p) => {
+                let _ = writeln!(out, r#"<polyline points="{}"/>"#, pts(p));
+            }
+            freebv_core::SilkKind::Circle { center, radius } => {
+                let _ = writeln!(
+                    out,
+                    r#"<circle cx="{:.2}" cy="{:.2}" r="{radius:.2}"/>"#,
+                    tx(center.x),
+                    ty(center.y)
+                );
+            }
+            // Texts are left out: part names are written below.
+            freebv_core::SilkKind::Text(_) => {}
         }
     }
     out.push_str("</g>\n<g id=\"names\" font-family=\"sans-serif\" text-anchor=\"middle\" dominant-baseline=\"central\" fill=\"#000\">\n");

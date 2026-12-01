@@ -89,6 +89,15 @@ pub struct Layers {
     pub part_values: bool,
     pub pin1_marker: bool,
     pub test_points: bool,
+    /// Draw pads with their shape from the file (rectangles, ovals,
+    /// octagons, polygons) instead of circles.
+    pub pad_shapes: bool,
+    /// Drill holes of through-hole pins and vias.
+    pub drills: bool,
+    pub vias: bool,
+    pub silkscreen: bool,
+    /// Silkscreen texts other than reference designators (values).
+    pub silk_values: bool,
     pub grid: bool,
     pub centrelines: bool,
     pub origin: bool,
@@ -115,6 +124,11 @@ impl Default for Layers {
             part_values: false,
             pin1_marker: true,
             test_points: true,
+            pad_shapes: true,
+            drills: true,
+            vias: true,
+            silkscreen: true,
+            silk_values: false,
             grid: false,
             centrelines: false,
             origin: false,
