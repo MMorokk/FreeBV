@@ -69,8 +69,8 @@ pub fn svg(scene: &Scene, side: Side) -> String {
         if !pin.side.visible_from(side) {
             continue;
         }
-        let color = if pin.net.is_none() {
-            "#999999"
+        let color = if scene.is_nc(pin.net) {
+            "#375fd7"
         } else if scene.is_ground(pin.net) {
             "#96969b"
         } else {

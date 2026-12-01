@@ -168,6 +168,9 @@ pub struct Settings {
     /// clicked on the board (it would light up half the board). Search and
     /// the schematic can still select it.
     pub muted_ground: bool,
+    /// Draw not connected pins (no net, `NC`, `NC_*`, ...) blue and ignore
+    /// clicks on them.
+    pub muted_nc: bool,
     pub hide_large: bool,
     /// Size limit, as a percentage of the board's bounding box.
     pub hide_large_percent: f64,
@@ -351,6 +354,7 @@ impl Default for Settings {
             hide_unconnected: false,
             hide_ground: false,
             muted_ground: true,
+            muted_nc: true,
             hide_large: true,
             hide_large_percent: 25.0,
             hidden_mode: HiddenMode::ShownInactive,

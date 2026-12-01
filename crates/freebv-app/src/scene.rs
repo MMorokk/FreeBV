@@ -214,6 +214,8 @@ pub struct Scene {
     /// outline paths.
     pub fill_triangles: Vec<[Point; 3]>,
     pub ground: Vec<bool>,
+    /// Per net: its name says "not connected" (see `Net::is_nc`).
+    pub nc: Vec<bool>,
     pub pins_top: usize,
     pub pins_bottom: usize,
     pin_grid: Grid,
@@ -250,6 +252,7 @@ impl Scene {
         let board_area = (bounds.width() * bounds.height()).max(1.0);
 
         let ground: Vec<bool> = board.nets.iter().map(|n| n.is_ground()).collect();
+        let nc: Vec<bool> = board.nets.iter().map(|n| n.is_nc()).collect();
         let parts: Vec<PartInfo> = board
             .parts
             .iter()
@@ -357,6 +360,7 @@ impl Scene {
             parts,
             fill_triangles,
             ground,
+            nc,
             pins_top,
             pins_bottom,
             pin_grid,
@@ -368,6 +372,11 @@ impl Scene {
 
     pub fn is_ground(&self, net: Option<NetId>) -> bool {
         net.is_some_and(|n| self.ground[n.index()])
+    }
+
+    /// No net at all, or a net named like "not connected" (`NC_*`, ...).
+    pub fn is_nc(&self, net: Option<NetId>) -> bool {
+        net.is_none_or(|n| self.nc[n.index()])
     }
 
     pub fn file_name(&self) -> String {
@@ -512,7 +521,7 @@ impl Scene {
             .links_on_net(net)
             .into_iter()
             .filter_map(|(_, n)| n)
-            .filter(|&n| !self.ground[n.index()])
+            .filter(|&n| !self.ground[n.index()] && !self.nc[n.index()])
             .collect();
         out.sort_by(|a, b| self.board.net(*a).name.cmp(&self.board.net(*b).name));
         out.dedup();
