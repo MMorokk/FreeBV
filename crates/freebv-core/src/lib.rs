@@ -158,6 +158,13 @@ impl Net {
     pub fn is_ground(&self) -> bool {
         is_ground_name(&self.name)
     }
+
+    /// Heuristic: nets whose name says "not connected" (`NC_U1900_A3`,
+    /// `NC12`, `unconnected-(U1-Pad3)`, ...). Plain `NC` and empty names
+    /// never become nets at all; see [`builder::is_unconnected_name`].
+    pub fn is_nc(&self) -> bool {
+        is_nc_name(&self.name)
+    }
 }
 
 /// Heuristic ground-net check on a bare name. See [`Net::is_ground`].
@@ -172,6 +179,29 @@ pub fn is_ground_name(name: &str) -> bool {
         || n.starts_with("GND_")
         || n.ends_with("_GND")
         || n.starts_with("GND-")
+}
+
+/// Heuristic "not connected" check on a bare name. See [`Net::is_nc`].
+pub fn is_nc_name(name: &str) -> bool {
+    if builder::is_unconnected_name(name) {
+        return true;
+    }
+    let n = name.trim().to_ascii_uppercase();
+    // NC_xxx, NC-xxx, NC.xxx, NC12 (but not NCS, NCLK_..., NCE).
+    let nc_prefixed = n
+        .strip_prefix("NC")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| matches!(c, '_' | '-' | '.' | '(' | '/') || c.is_ascii_digit());
+    nc_prefixed
+        || n == "N.C."
+        || n == "N.C"
+        || n == "NOCONNECT"
+        || n == "NO_CONNECT"
+        || n == "NO-CONNECT"
+        || n == "NOT_CONNECTED"
+        || n.starts_with("UNCONNECTED")
+        || n.starts_with("NO_CONNECT_")
+        || n.ends_with("_NC")
 }
 
 /// A test point ("nail" in bed-of-nails tester terms).
@@ -418,6 +448,27 @@ mod tests {
         }
         for n in ["PP3V3_S5", "GNDSENSE", "VSSA_SENSE", ""] {
             assert!(!is_ground_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn nc_heuristic() {
+        for n in [
+            "NC",
+            "nc",
+            "N/C",
+            "",
+            "NC_U1900_A3",
+            "NC12",
+            "NC-3",
+            "unconnected-(U1-Pad3)",
+            "NO_CONNECT",
+            "PIN5_NC",
+        ] {
+            assert!(is_nc_name(n), "{n}");
+        }
+        for n in ["NCS", "NCLK", "NCE_SPI", "GND", "PP3V3", "SYNC", "VCC"] {
+            assert!(!is_nc_name(n), "{n}");
         }
     }
 

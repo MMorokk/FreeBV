@@ -40,14 +40,13 @@ pub fn net_color(name: &str, dark: bool) -> Color32 {
 impl TraceView {
     pub fn build(scene: &Scene, start: NetId, settings: &TraceSettings, dark: bool) -> TraceView {
         let board = &scene.board;
-        let depth = if scene.ground[start.index()] {
+        let skip = |n: NetId| scene.ground[n.index()] || scene.nc[n.index()];
+        let depth = if skip(start) {
             0
         } else {
             settings.depth.min(TraceSettings::MAX_DEPTH)
         };
-        let t = trace::trace_net(board, start, depth, &settings.rules(), |n| {
-            scene.ground[n.index()]
-        });
+        let t = trace::trace_net(board, start, depth, &settings.rules(), skip);
         let colors: HashMap<NetId, Color32> = t
             .nets
             .iter()
@@ -70,7 +69,7 @@ impl TraceView {
         let paths = if settings.lines == NetLines::Constellation {
             t.nets
                 .iter()
-                .filter(|tn| !scene.ground[tn.net.index()])
+                .filter(|tn| !skip(tn.net))
                 .map(|tn| {
                     let pins = &board.net(tn.net).pins;
                     if pins.len() > MAX_CONSTELLATION_PADS {

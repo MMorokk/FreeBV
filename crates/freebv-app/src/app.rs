@@ -1559,7 +1559,8 @@ impl FreeBv {
                     ui.checkbox(&mut l.part_hull, "Part hull (pad outline)");
                     ui.checkbox(&mut l.pins, "Pins");
                     ui.checkbox(&mut l.pin_fill, "Pin fill");
-                    ui.checkbox(&mut l.pin1_marker, "Pin 1 marker");
+                    ui.checkbox(&mut l.pin1_marker, "Pin 1 marker")
+                        .on_hover_text("A small dot on the corner of each part's pin 1 (or A1), to show orientation.");
                     ui.checkbox(&mut l.pad_shapes, "Pad shapes");
                     ui.checkbox(&mut l.drills, "Drill holes");
                     ui.checkbox(&mut l.vias, "Vias");
@@ -2077,11 +2078,19 @@ impl FreeBv {
             // With muted ground on, a click on ground never selects the
             // ground net: a ground pin selects its part instead, and ground
             // test points and vias do nothing.
-            let muted = |net: Option<NetId>| self.settings.muted_ground && scene.is_ground(net);
+            //
+            // With NC pins muted, a click on a not connected pin (or an NC
+            // test point or via) does nothing: there is no net to show.
+            let nc = |net: Option<NetId>| self.settings.muted_nc && scene.is_nc(net);
+            let muted = |net: Option<NetId>| {
+                (self.settings.muted_ground && scene.is_ground(net)) || nc(net)
+            };
             match hit {
                 Some(Item::Pin(pin)) => {
                     let p = scene.board.pin(pin);
-                    if muted(p.net) {
+                    if nc(p.net) {
+                        // Unclickable.
+                    } else if muted(p.net) {
                         self.actions.push(Action::SelectPart { part: p.part, add });
                     } else {
                         self.actions.push(Action::SelectPin(pin));
@@ -2566,6 +2575,8 @@ impl FreeBv {
                 }
                 if scene.ground[net.index()] {
                     ui.label(RichText::new("Ground net: no net lines or tracing.").small().italics());
+                } else if scene.nc[net.index()] {
+                    ui.label(RichText::new("Not connected: no net lines or tracing.").small().italics());
                 } else {
                     ui.horizontal(|ui| {
                         ui.label("Trace")
@@ -3128,6 +3139,14 @@ impl FreeBv {
                         .on_hover_text(
                             "Clicking a ground pin selects its part instead. \
                              Search can still select a ground net.",
+                        );
+                        ui.checkbox(
+                            &mut s.muted_nc,
+                            "Blue not connected (NC) pins; clicking them does nothing",
+                        )
+                        .on_hover_text(
+                            "Pins with no net or a net named NC, N/C, NC_*, \
+                             unconnected-*, ... are drawn blue and ignore clicks.",
                         );
                     });
                 egui::CollapsingHeader::new("Labels and tooltips")
@@ -4402,6 +4421,7 @@ mod tests {
                     p.side.visible_from(side)
                         && p.net.is_some()
                         && !scene.is_ground(p.net)
+                        && !scene.is_nc(p.net)
                         && vp.shrink(5.0).contains(xf.to_screen(p.position))
                         && app.part_active(scene, p.part)
                         && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
@@ -4416,6 +4436,7 @@ mod tests {
                 .find(|v| {
                     v.net.is_some()
                         && !scene.is_ground(v.net)
+                        && !scene.is_nc(v.net)
                         && v.side.visible_from(side)
                         && vp.shrink(5.0).contains(xf.to_screen(v.position))
                         && scene
@@ -4868,6 +4889,7 @@ mod tests {
                 .find(|(i, p)| {
                     p.net.is_some()
                         && scene.is_ground(p.net) == ground
+                        && !scene.is_nc(p.net)
                         && p.side.visible_from(side)
                         && vp.shrink(5.0).contains(xf.to_screen(p.position))
                         && app.part_active(scene, p.part)
@@ -4915,6 +4937,82 @@ mod tests {
         frame(&mut app, click(at, PointerButton::Primary));
         frame(&mut app, vec![]);
         assert_eq!(app.sel.net, Some(gnd_net));
+    }
+
+    #[test]
+    fn clicking_nc_pin_does_nothing() {
+        let root = std::env::var_os("FREEBV_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+            });
+        // Has a KiCad style "unconnected-(U3-NC-Pad4)" net.
+        let board = root.join("brd/thunderfly-TFRPM01.brd");
+        if !board.is_file() {
+            eprintln!("skipping: no {}", board.display());
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        assert!(app.settings.muted_nc, "on by default");
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        app.open_now(&board).unwrap();
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        let find = |app: &FreeBv, nc: bool| {
+            let scene = app.scene.as_ref().unwrap();
+            let (vp, side) = app.main_vp;
+            let xf = Xf::new(app.cam, side, vp);
+            scene
+                .board
+                .pins
+                .iter()
+                .enumerate()
+                .find(|(i, p)| {
+                    scene.is_nc(p.net) == nc
+                        && !scene.is_ground(p.net)
+                        && p.side.visible_from(side)
+                        && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                        && app.part_active(scene, p.part)
+                        && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+                })
+                .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position)))
+                .expect("pin on screen")
+        };
+        let (nc, nc_at) = find(&app, true);
+        assert!(
+            app.scene.as_ref().unwrap().board.pin(nc).net.is_some(),
+            "named NC net"
+        );
+
+        // Select a signal pin, then click the NC pin: nothing changes.
+        let (sig, at) = find(&app, false);
+        frame(&mut app, click(at, PointerButton::Primary));
+        frame(&mut app, vec![]);
+        assert_eq!(app.sel.pin, Some(sig));
+        let before = (app.sel.pin, app.sel.net, app.sel.parts.clone());
+        for _ in 0..5 {
+            frame(&mut app, vec![]);
+        }
+        frame(&mut app, click(nc_at, PointerButton::Primary));
+        frame(&mut app, vec![]);
+        assert_eq!((app.sel.pin, app.sel.net, app.sel.parts.clone()), before);
+
+        // With the setting off, the NC pin is clickable again.
+        app.settings.muted_nc = false;
+        for _ in 0..5 {
+            frame(&mut app, vec![]);
+        }
+        frame(&mut app, click(nc_at, PointerButton::Primary));
+        frame(&mut app, vec![]);
+        assert_eq!(app.sel.pin, Some(nc));
     }
 
     #[test]
