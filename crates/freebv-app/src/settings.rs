@@ -191,6 +191,87 @@ pub struct Settings {
     pub meter: MeterSettings,
     /// Value labels appear once a pin is this many pixels in radius.
     pub reading_label_px: f32,
+    /// Board colours. `Classic` follows the dark / light setting.
+    pub board_theme: BoardTheme,
+    /// The user's own board colours, used by [`BoardTheme::Custom`].
+    pub custom_palette: Option<crate::render::Palette>,
+}
+
+/// Board colour schemes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BoardTheme {
+    #[default]
+    Classic,
+    Olive,
+    Retro,
+    Custom,
+}
+
+/// The themes offered in menus: each sets the board colours and whether
+/// the window is dark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeChoice {
+    Dark,
+    Light,
+    Olive,
+    Retro,
+    Custom,
+}
+
+impl ThemeChoice {
+    pub const ALL: [ThemeChoice; 5] = [
+        ThemeChoice::Dark,
+        ThemeChoice::Light,
+        ThemeChoice::Olive,
+        ThemeChoice::Retro,
+        ThemeChoice::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeChoice::Dark => "Dark",
+            ThemeChoice::Light => "Light",
+            ThemeChoice::Olive => "Olive",
+            ThemeChoice::Retro => "Retro",
+            ThemeChoice::Custom => "Custom",
+        }
+    }
+}
+
+impl Settings {
+    pub fn theme(&self) -> ThemeChoice {
+        match self.board_theme {
+            BoardTheme::Classic if self.dark => ThemeChoice::Dark,
+            BoardTheme::Classic => ThemeChoice::Light,
+            BoardTheme::Olive => ThemeChoice::Olive,
+            BoardTheme::Retro => ThemeChoice::Retro,
+            BoardTheme::Custom => ThemeChoice::Custom,
+        }
+    }
+
+    pub fn set_theme(&mut self, t: ThemeChoice) {
+        match t {
+            ThemeChoice::Dark | ThemeChoice::Light => {
+                self.board_theme = BoardTheme::Classic;
+                self.dark = t == ThemeChoice::Dark;
+            }
+            ThemeChoice::Olive => {
+                self.board_theme = BoardTheme::Olive;
+                self.dark = true;
+            }
+            ThemeChoice::Retro => {
+                self.board_theme = BoardTheme::Retro;
+                self.dark = true;
+            }
+            ThemeChoice::Custom => {
+                // Start from what is on screen now.
+                if self.custom_palette.is_none() {
+                    self.custom_palette = Some(crate::render::Palette::for_settings(self));
+                }
+                self.board_theme = BoardTheme::Custom;
+            }
+        }
+    }
 }
 
 /// Multimeter link preferences.
@@ -399,6 +480,8 @@ impl Default for Settings {
             trace: TraceSettings::default(),
             meter: MeterSettings::default(),
             reading_label_px: 15.0,
+            board_theme: BoardTheme::Classic,
+            custom_palette: None,
         }
     }
 }
@@ -412,5 +495,36 @@ impl Settings {
             too_large: self.hide_large,
             max_area_fraction: self.hide_large_percent / 100.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::Palette;
+
+    #[test]
+    fn themes() {
+        let mut s = Settings::default();
+        assert_eq!(s.theme(), ThemeChoice::Dark);
+        for t in ThemeChoice::ALL {
+            s.set_theme(t);
+            assert_eq!(s.theme(), t);
+        }
+        s.set_theme(ThemeChoice::Light);
+        assert!(!s.dark);
+        assert_eq!(Palette::for_settings(&s), Palette::light());
+        s.set_theme(ThemeChoice::Retro);
+        assert!(s.dark);
+        assert_eq!(Palette::for_settings(&s).background, egui::Color32::BLACK);
+        // Custom keeps the colours it was first given.
+        let mut pal = Palette::olive();
+        pal.pin = egui::Color32::from_rgb(1, 2, 3);
+        s.custom_palette = Some(pal);
+        s.set_theme(ThemeChoice::Custom);
+        assert_eq!(
+            Palette::for_settings(&s).pin,
+            egui::Color32::from_rgb(1, 2, 3)
+        );
     }
 }

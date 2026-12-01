@@ -380,6 +380,20 @@ fn shots() {
     type_text(&mut s, &mut app, "whitequark");
     s.idle(&mut app, 10);
     s.shoot(&mut app, "11-library");
+
+    // 12. Olive and retro themes.
+    for (name, t) in [
+        ("12-theme-olive", crate::settings::ThemeChoice::Olive),
+        ("13-theme-retro", crate::settings::ThemeChoice::Retro),
+    ] {
+        let mut s = Shooter::new(dir.clone());
+        let mut app = new_app();
+        app.settings.set_theme(t);
+        app.open(fixture("bvr/arduino-uno-r3.bvr"));
+        s.wait_loaded(&mut app);
+        s.idle(&mut app, 4);
+        s.shoot(&mut app, name);
+    }
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.

@@ -20,7 +20,8 @@ use crate::scene::Scene;
 use crate::schematic::{SchAction, SchematicPane};
 use crate::search::{self, Hit, MatchMode};
 use crate::settings::{
-    Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, Settings, TraceSettings,
+    BoardTheme, Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, Settings, ThemeChoice,
+    TraceSettings,
 };
 use crate::tracing::TraceView;
 use freebv_store::{Quantity, Target, ViewState};
@@ -1571,7 +1572,14 @@ impl FreeBv {
                     });
                     ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
-                    ui.checkbox(&mut self.settings.dark, "Dark theme");
+                    ui.menu_button("Theme", |ui| {
+                        let cur = self.settings.theme();
+                        for t in ThemeChoice::ALL {
+                            if ui.radio(cur == t, t.label()).clicked() {
+                                self.settings.set_theme(t);
+                            }
+                        }
+                    });
                 });
                 ui.menu_button("Layers", |ui| {
                     let l = &mut self.settings.layers;
@@ -3295,7 +3303,18 @@ impl FreeBv {
                 egui::CollapsingHeader::new("Look")
                     .default_open(true)
                     .show(ui, |ui| {
-                        ui.checkbox(&mut s.dark, "Dark theme");
+                        ui.horizontal(|ui| {
+                            ui.label("Theme");
+                            let cur = s.theme();
+                            for t in ThemeChoice::ALL {
+                                if ui.selectable_label(cur == t, t.label()).clicked() {
+                                    s.set_theme(t);
+                                }
+                            }
+                        });
+                        if s.board_theme == BoardTheme::Custom {
+                            custom_theme_editor(ui, s);
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Board photo opacity");
                             ui.add(egui::Slider::new(&mut s.photo_opacity, 0.0..=1.0));
@@ -3327,7 +3346,8 @@ impl FreeBv {
                     // chosen for each board are not preferences.
                     let key = s.fz_key.take();
                     let per_board = std::mem::take(&mut s.schematic.per_board);
-                    *s = Settings { fz_key: key, ..Settings::default() };
+                    let custom = s.custom_palette.take();
+                    *s = Settings { fz_key: key, custom_palette: custom, ..Settings::default() };
                     s.schematic.per_board = per_board;
                 }
             });
@@ -3657,6 +3677,54 @@ fn readings_block(
                     ui.end_row();
                 }
             });
+    });
+}
+
+/// Colour pickers for the custom board theme.
+fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
+    let pal = s.custom_palette.get_or_insert_with(Palette::dark);
+    egui::Grid::new("custom-theme")
+        .num_columns(4)
+        .show(ui, |ui| {
+            let rows: [(&str, &mut Color32); 16] = [
+                ("Background", &mut pal.background),
+                ("Board", &mut pal.board_fill),
+                ("Board outline", &mut pal.board_outline),
+                ("Part fill", &mut pal.part_fill),
+                ("Part outline", &mut pal.part_outline),
+                ("Selected part", &mut pal.part_selected),
+                ("Pins", &mut pal.pin),
+                ("Ground pins", &mut pal.pin_ground),
+                ("Selected net", &mut pal.pin_selected),
+                ("Net lines", &mut pal.net_web),
+                ("Text", &mut pal.text),
+                ("Pin text", &mut pal.pin_text),
+                ("Silkscreen", &mut pal.silk),
+                ("Vias", &mut pal.via),
+                ("Test points", &mut pal.nail),
+                ("Readings", &mut pal.reading),
+            ];
+            for (i, (label, c)) in rows.into_iter().enumerate() {
+                ui.color_edit_button_srgba(c);
+                ui.label(label);
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut s.dark, "Dark window");
+        ui.label("Start from:");
+        for (label, p) in [
+            ("Dark", Palette::dark()),
+            ("Light", Palette::light()),
+            ("Olive", Palette::olive()),
+            ("Retro", Palette::retro()),
+        ] {
+            if ui.small_button(label).clicked() {
+                s.custom_palette = Some(p);
+            }
+        }
     });
 }
 

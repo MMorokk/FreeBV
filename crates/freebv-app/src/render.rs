@@ -19,7 +19,8 @@ pub enum Item {
 }
 
 /// Colours for one theme.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Palette {
     pub background: Color32,
     pub board_fill: Color32,
@@ -51,6 +52,12 @@ pub struct Palette {
     pub grid_major: Color32,
     pub axis: Color32,
     pub inactive_alpha: f32,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Palette::dark()
+    }
 }
 
 impl Palette {
@@ -120,11 +127,63 @@ impl Palette {
         }
     }
 
+    /// Olive drab board on a warm dark background, like an old military
+    /// PCB.
+    pub fn olive() -> Palette {
+        Palette {
+            background: Color32::from_rgb(24, 24, 18),
+            board_fill: Color32::from_rgb(58, 64, 34),
+            board_outline: Color32::from_rgb(214, 200, 140),
+            part_fill: Color32::from_rgba_unmultiplied(40, 42, 28, 150),
+            part_outline: Color32::from_rgb(190, 184, 150),
+            part_hull: Color32::from_rgb(150, 140, 100),
+            pin: Color32::from_rgb(214, 160, 70),
+            pin_ground: Color32::from_rgb(120, 122, 100),
+            pin_nc: Color32::from_rgb(90, 92, 80),
+            silk: Color32::from_rgba_unmultiplied(240, 232, 200, 200),
+            via: Color32::from_rgb(160, 130, 70),
+            ..Palette::dark()
+        }
+    }
+
+    /// Black screen, bright outlines and pads: the look of the early
+    /// boardview viewers.
+    pub fn retro() -> Palette {
+        Palette {
+            background: Color32::BLACK,
+            board_fill: Color32::BLACK,
+            board_outline: Color32::from_rgb(0, 220, 0),
+            part_fill: Color32::TRANSPARENT,
+            part_outline: Color32::from_rgb(200, 200, 200),
+            part_hull: Color32::from_rgb(120, 120, 120),
+            pin: Color32::from_rgb(0, 160, 255),
+            pin_ground: Color32::from_rgb(90, 90, 90),
+            pin_nc: Color32::from_rgb(70, 70, 70),
+            pin_selected: Color32::from_rgb(255, 255, 0),
+            text: Color32::WHITE,
+            pin_text: Color32::BLACK,
+            silk: Color32::from_rgba_unmultiplied(200, 200, 200, 160),
+            via: Color32::from_rgb(120, 120, 0),
+            grid_minor: Color32::from_rgba_unmultiplied(0, 255, 0, 18),
+            grid_major: Color32::from_rgba_unmultiplied(0, 255, 0, 40),
+            ..Palette::dark()
+        }
+    }
+
     pub fn for_settings(s: &Settings) -> Palette {
-        if s.dark {
-            Palette::dark()
-        } else {
-            Palette::light()
+        use crate::settings::BoardTheme;
+        match s.board_theme {
+            BoardTheme::Classic if s.dark => Palette::dark(),
+            BoardTheme::Classic => Palette::light(),
+            BoardTheme::Olive => Palette::olive(),
+            BoardTheme::Retro => Palette::retro(),
+            BoardTheme::Custom => s.custom_palette.unwrap_or_else(|| {
+                if s.dark {
+                    Palette::dark()
+                } else {
+                    Palette::light()
+                }
+            }),
         }
     }
 }
