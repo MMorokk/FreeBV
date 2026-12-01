@@ -56,6 +56,31 @@ const EXPECTED: &[(&str, Format, usize, usize, usize)] = &[
         127,
     ),
     ("gencad/flypi.cad", Format::GenCad, 47, 158, 57),
+    (
+        "kicad/whitequark-example.kicad_pcb",
+        Format::KiCad,
+        264,
+        1137,
+        251,
+    ),
+    (
+        "kicad/meadow-f7-micro.kicad_pcb",
+        Format::KiCad,
+        111,
+        710,
+        226,
+    ),
+    (
+        "kicad/stackchan-m5-pantilt.kicad_pcb",
+        Format::KiCad,
+        33,
+        137,
+        41,
+    ),
+    ("eagle/adafruit-aht20.brd", Format::Eagle, 15, 44, 6),
+    ("pads-asc/ClaySight_MK1.asc", Format::Pads, 36, 140, 32),
+    ("pads-asc/LCORE_2.asc", Format::Pads, 30, 74, 14),
+    ("pads-asc/TMS1mmX19.asc", Format::Pads, 373, 1760, 346),
 ];
 
 #[test]
@@ -75,6 +100,11 @@ fn sample_counts() {
 #[test]
 fn pins_inside_outline() {
     for &(rel, format, ..) in EXPECTED {
+        // This PADS design holds a second, unoutlined board beside the
+        // outlined one (its parts are routed there, see pads_routes_end_on_pins).
+        if rel == "pads-asc/TMS1mmX19.asc" {
+            continue;
+        }
         let Some(b) = load(rel, format) else { continue };
         let outline = freebv_core::Rect::from_points(b.outline.iter().flatten().copied())
             .unwrap()
@@ -135,21 +165,38 @@ fn whitequark_brd2_matches_bvr3() {
     assert!(compared > 1000, "only {compared} pins compared");
 }
 
-/// (file, vias, silkscreen items) for the GenCAD samples.
-const GENCAD_EXTRAS: &[(&str, usize, usize)] = &[
-    ("gencad/flypi.cad", 12, 528),
-    ("gencad/hexberry-v-20q100.cad", 230, 643),
-    ("gencad/meadow-f7-micro.cad", 493, 398),
-    ("gencad/stackchan-m5-pantilt.cad", 0, 90),
+/// (file, format, vias, silkscreen items) for samples from CAD formats.
+const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
+    ("gencad/flypi.cad", Format::GenCad, 12, 528),
+    ("gencad/hexberry-v-20q100.cad", Format::GenCad, 230, 643),
+    ("gencad/meadow-f7-micro.cad", Format::GenCad, 493, 398),
+    ("gencad/stackchan-m5-pantilt.cad", Format::GenCad, 0, 90),
+    (
+        "kicad/whitequark-example.kicad_pcb",
+        Format::KiCad,
+        416,
+        726,
+    ),
+    ("kicad/meadow-f7-micro.kicad_pcb", Format::KiCad, 493, 324),
+    (
+        "kicad/stackchan-m5-pantilt.kicad_pcb",
+        Format::KiCad,
+        114,
+        333,
+    ),
+    ("eagle/adafruit-aht20.brd", Format::Eagle, 11, 55),
+    ("pads-asc/ClaySight_MK1.asc", Format::Pads, 0, 273),
+    ("pads-asc/LCORE_2.asc", Format::Pads, 16, 50),
+    ("pads-asc/TMS1mmX19.asc", Format::Pads, 0, 1211),
 ];
 
-/// GenCAD samples carry pad shapes, vias and silkscreen. Pads must be the
+/// CAD samples carry pad shapes, vias and silkscreen. Pads must be the
 /// right way round: a pad turned the wrong way on a fine-pitch part covers
 /// its neighbours' centres.
 #[test]
-fn gencad_pads_vias_silkscreen() {
-    for &(rel, vias, silk) in GENCAD_EXTRAS {
-        let Some(b) = load(rel, Format::GenCad) else {
+fn cad_pads_vias_silkscreen() {
+    for &(rel, format, vias, silk) in CAD_EXTRAS {
+        let Some(b) = load(rel, format) else {
             continue;
         };
         assert_eq!((b.vias.len(), b.silkscreen.len()), (vias, silk), "{rel}");
@@ -165,12 +212,13 @@ fn gencad_pads_vias_silkscreen() {
                 let pa = b.pin(a);
                 let Some(shape) = &pa.shape else { continue };
                 // Pads that share a pin number (thermal pads split in
-                // several, castellations) may overlap on purpose.
-                let hit = part
-                    .pins
-                    .iter()
-                    .map(|&o| b.pin(o))
-                    .any(|o| o.number != pa.number && shape.contains(pa.position, o.position));
+                // several, castellations) or a net (USB-C's doubled ground
+                // and power pins) may overlap on purpose.
+                let hit = part.pins.iter().map(|&o| b.pin(o)).any(|o| {
+                    o.number != pa.number
+                        && (o.net != pa.net || o.net.is_none())
+                        && shape.contains(pa.position, o.position)
+                });
                 if hit {
                     overlapping.push(format!("{}.{}", part.name, pa.number));
                 }
@@ -178,11 +226,10 @@ fn gencad_pads_vias_silkscreen() {
         }
         // hexberry U8: the exposed pad covers paste-only "none" pins.
         assert!(overlapping.len() <= 4, "{rel}: {overlapping:?}");
-        // Footprint artwork stays near the board. (Texts are not checked:
-        // KiCad exports hidden value texts too, some far off the board.)
-        let outline = freebv_core::Rect::from_points(b.outline.iter().flatten().copied())
-            .unwrap()
-            .expanded(500.0);
+        // Footprint artwork stays near the board and its pins. (Texts are
+        // not checked: KiCad exports hidden value texts too, some far off
+        // the board.)
+        let outline = b.bounds().unwrap().expanded(500.0);
         for s in &b.silkscreen {
             let p = match &s.kind {
                 freebv_core::SilkKind::Path(p) => p[0],
@@ -192,4 +239,205 @@ fn gencad_pads_vias_silkscreen() {
             assert!(outline.contains(p), "{rel}: silkscreen at {p:?}");
         }
     }
+}
+
+/// Checks that every pin of `a` has a pin with the same part and number in
+/// `b` at the same place (after shifting by the median offset, as exporters
+/// move the origin) and on the same net. Returns how many pins matched.
+fn assert_same_pins(a: &Board, b: &Board, tolerance: f64, what: &str) -> usize {
+    use std::collections::HashMap;
+    let mut by_key: HashMap<(&str, &str), Vec<&freebv_core::Pin>> = HashMap::new();
+    for pin in &b.pins {
+        by_key
+            .entry((b.part(pin.part).name.as_str(), pin.number.as_str()))
+            .or_default()
+            .push(pin);
+    }
+    fn key<'x>(board: &'x Board, p: &'x freebv_core::Pin) -> (&'x str, &'x str) {
+        (board.part(p.part).name.as_str(), p.number.as_str())
+    }
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let firsts: Vec<_> = a
+        .pins
+        .iter()
+        .filter_map(|p| Some((p, by_key.get(&key(a, p))?[0])))
+        .collect();
+    let dx = median(
+        firsts
+            .iter()
+            .map(|(p, q)| q.position.x - p.position.x)
+            .collect(),
+    );
+    let dy = median(
+        firsts
+            .iter()
+            .map(|(p, q)| q.position.y - p.position.y)
+            .collect(),
+    );
+    let net = |board: &Board, p: &freebv_core::Pin| {
+        p.net
+            .map(|n| board.net(n).name.trim_start_matches('/').to_owned())
+    };
+    let mut matched = 0;
+    for p in &a.pins {
+        let Some(cands) = by_key.get(&key(a, p)) else {
+            continue;
+        };
+        let want = freebv_core::Point::new(p.position.x + dx, p.position.y + dy);
+        let best = cands
+            .iter()
+            .min_by(|x, y| {
+                x.position
+                    .distance(want)
+                    .total_cmp(&y.position.distance(want))
+            })
+            .unwrap();
+        let (part, number) = key(a, p);
+        assert!(
+            best.position.distance(want) <= tolerance,
+            "{what}: {part}.{number} is {:.1} mil off",
+            best.position.distance(want)
+        );
+        assert_eq!(net(a, p), net(b, best), "{what}: {part}.{number} net");
+        matched += 1;
+    }
+    matched
+}
+
+/// The KiCad sources of the whitequark BVR and the Meadow GenCAD give the
+/// same pins, in the same places (top and bottom side), on the same nets.
+#[test]
+fn kicad_matches_its_exports() {
+    if let (Some(k), Some(bvr)) = (
+        load("kicad/whitequark-example.kicad_pcb", Format::KiCad),
+        load("bvr/whitequark-example.bvr", Format::Bvr3),
+    ) {
+        assert!(k.parts.iter().any(|p| p.side == Side::Bottom));
+        // BVR rounds to whole mils.
+        let n = assert_same_pins(&k, &bvr, 2.0, "whitequark");
+        assert_eq!(n, k.pins.len());
+    }
+    if let (Some(k), Some(cad)) = (
+        load("kicad/meadow-f7-micro.kicad_pcb", Format::KiCad),
+        load("gencad/meadow-f7-micro.cad", Format::GenCad),
+    ) {
+        let n = assert_same_pins(&k, &cad, 0.5, "meadow");
+        assert!(n >= 700, "{n}");
+    }
+}
+
+/// In PADS files each routed connection names its two pins and starts and
+/// ends on them, which checks part placement, rotation and mirroring.
+#[test]
+fn pads_routes_end_on_pins() {
+    for rel in [
+        "pads-asc/ClaySight_MK1.asc",
+        "pads-asc/LCORE_2.asc",
+        "pads-asc/TMS1mmX19.asc",
+    ] {
+        let Some(b) = load(rel, Format::Pads) else {
+            continue;
+        };
+        let text = std::fs::read_to_string(fixture(rel).unwrap()).unwrap();
+        let lines: Vec<Vec<&str>> = text
+            .lines()
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        let is_num = |s: &str| s.parse::<f64>().is_ok();
+        let mut in_route = false;
+        let (mut ok, mut bottom) = (0, 0);
+        for (i, f) in lines.iter().enumerate() {
+            let Some(&first) = f.first() else { continue };
+            if first.starts_with('*') && first.ends_with('*') && first.len() > 2 {
+                if first != "*SIGNAL*" && first != "*REMARK*" {
+                    in_route = first == "*ROUTE*";
+                }
+                continue;
+            }
+            if !in_route || is_num(first) || f.len() < 2 {
+                continue;
+            }
+            let corners: Vec<freebv_core::Point> = lines[i + 1..]
+                .iter()
+                .take_while(|l| l.first().is_some_and(|s| is_num(s)))
+                .map(|l| {
+                    let v = |k: usize| l[k].parse::<f64>().unwrap() / 38100.0;
+                    freebv_core::Point::new(v(0), v(1))
+                })
+                .collect();
+            let (Some(&start), Some(&end)) = (corners.first(), corners.last()) else {
+                continue;
+            };
+            for (name, at) in [(f[0], start), (f[1], end)] {
+                let (part, pin) = name.rsplit_once('.').unwrap();
+                let part = b.find_part(part).unwrap_or_else(|| panic!("{rel}: {part}"));
+                let pin = b
+                    .find_pin(part, pin)
+                    .unwrap_or_else(|| panic!("{rel}: {name}"));
+                let d = b.pin(pin).position.distance(at);
+                assert!(d < 0.5, "{rel}: {name} is {d:.1} mil from its route");
+                ok += 1;
+                if b.part(part).side == Side::Bottom {
+                    bottom += 1;
+                }
+            }
+        }
+        assert!(ok > 100, "{rel}: only {ok} route ends checked");
+        if rel.contains("LCORE") {
+            assert!(bottom > 20, "{rel}: only {bottom} bottom-side ends");
+        }
+    }
+}
+
+/// Eagle signal wires end on the pads they connect, which checks package
+/// placement and rotation. Ground here is a copper pour with few wires.
+#[test]
+fn eagle_wires_end_on_pins() {
+    let rel = "eagle/adafruit-aht20.brd";
+    let Some(b) = load(rel, Format::Eagle) else {
+        return;
+    };
+    let text = std::fs::read_to_string(fixture(rel).unwrap()).unwrap();
+    let opts = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let doc = roxmltree::Document::parse_with_options(&text, opts).unwrap();
+    let mils =
+        |n: roxmltree::Node, k: &str| n.attribute(k).unwrap().parse::<f64>().unwrap() / 0.0254;
+    let mut checked = 0;
+    for sig in doc.descendants().filter(|n| n.has_tag_name("signal")) {
+        let name = sig.attribute("name").unwrap();
+        if name == "GND" {
+            continue;
+        }
+        let ends: Vec<freebv_core::Point> = sig
+            .children()
+            .filter(|n| n.has_tag_name("wire"))
+            .flat_map(|w| {
+                [
+                    freebv_core::Point::new(mils(w, "x1"), mils(w, "y1")),
+                    freebv_core::Point::new(mils(w, "x2"), mils(w, "y2")),
+                ]
+            })
+            .collect();
+        let net = b.find_net(name).unwrap();
+        for &pin in &b.net(net).pins {
+            let at = b.pin(pin).position;
+            let d = ends
+                .iter()
+                .map(|e| e.distance(at))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                d < 2.0,
+                "{name}: pin {} is {d:.1} mil from any wire",
+                b.pin(pin).number
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 20, "{checked}");
 }
