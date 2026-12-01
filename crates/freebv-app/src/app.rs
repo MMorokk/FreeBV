@@ -13,6 +13,7 @@ use freebv_core::{NetId, PartId, PinId, Point, Rect, Side};
 
 use crate::camera::{Camera, Xf};
 use crate::fz_key::{FzPrompt, PromptOutcome};
+use crate::notes::{Notes, Resolved};
 use crate::render::{self, Highlight, Item, Palette};
 use crate::scene::Scene;
 use crate::schematic::{SchAction, SchematicPane};
@@ -21,6 +22,7 @@ use crate::settings::{
     Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, Settings, TraceSettings,
 };
 use crate::tracing::TraceView;
+use freebv_store::{Target, ViewState};
 
 const MAX_RECENT: usize = 12;
 const MAX_HISTORY: usize = 50;
@@ -92,6 +94,12 @@ pub enum Action {
     SetTraceDepth(u8),
     CycleTraceDepth,
     ToggleConstellation,
+    /// Write a new note on a part, pin or net.
+    AddNote(Target),
+    /// Edit the note with this index.
+    EditNote(usize),
+    /// Select and show the item a note is on.
+    GoToTarget(Target),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +220,8 @@ pub struct FreeBv {
     net_lists: Option<NetLists>,
     /// The selected net's Mycelium trace and constellation paths.
     trace: Option<TraceView>,
+    /// Notes and saved per-board state.
+    pub notes: Notes,
 }
 
 /// The info panel's lists for one selected net.
@@ -265,6 +275,7 @@ impl Default for FreeBv {
             themed: false,
             net_lists: None,
             trace: None,
+            notes: Notes::default(),
             title: String::new(),
         }
     }
@@ -315,7 +326,26 @@ impl FreeBv {
             }
         }
         app.prune_recent();
+        app.notes.store = freebv_store::Store::open_default();
         app
+    }
+
+    /// How the board is shown now, for the per-board state.
+    fn view_state(&self) -> ViewState {
+        ViewState {
+            rotation: self.cam.rotation % 4,
+            mirror: self.cam.mirror,
+            bottom: self.cam.side == Side::Bottom,
+            butterfly: self.butterfly,
+        }
+    }
+
+    /// Saves the open board's view to its state file.
+    pub fn save_board_state(&mut self) {
+        if self.scene.is_some() {
+            let v = self.view_state();
+            self.notes.save_view(v);
+        }
     }
 
     pub fn save_to(&self, storage: &mut dyn eframe::Storage) {
@@ -363,6 +393,9 @@ impl FreeBv {
     }
 
     fn install(&mut self, scene: Scene, photos: [Option<ColorImage>; 2]) {
+        // Remember how the previous board was left.
+        self.save_board_state();
+        self.notes.load(&scene);
         let path = scene.path.clone();
         let path_for_schematic = path.clone();
         self.recent.retain(|p| p != &path);
@@ -382,6 +415,13 @@ impl FreeBv {
             },
             ..Camera::default()
         };
+        // The way this board was last left wins over the load heuristics.
+        if let Some(v) = self.notes.state.view {
+            self.cam.rotation = v.rotation % 4;
+            self.cam.mirror = v.mirror;
+            self.cam.side = if v.bottom { Side::Bottom } else { Side::Top };
+            self.butterfly = v.butterfly;
+        }
         self.scene = Some(scene);
         self.search.cache = Default::default();
         self.net_lists = None;
@@ -695,6 +735,32 @@ impl FreeBv {
                 let label = t.lines.label();
                 self.toast(ctx, format!("Net lines: {label}"));
             }
+            Action::AddNote(target) => self.notes.start_new(target),
+            Action::EditNote(i) => self.notes.start_edit(i),
+            Action::GoToTarget(target) => {
+                let found = self
+                    .scene
+                    .as_ref()
+                    .and_then(|sc| crate::notes::resolve(sc, &target));
+                match found {
+                    Some(Resolved::Item(Item::Part(p))) => {
+                        self.apply(
+                            ctx,
+                            Action::SelectPart {
+                                part: p,
+                                add: false,
+                            },
+                        );
+                        self.apply(ctx, Action::ViewPart(p));
+                    }
+                    Some(Resolved::Item(Item::Pin(p))) => {
+                        self.apply(ctx, Action::SelectPin(p));
+                        self.apply(ctx, Action::CentrePin(p));
+                    }
+                    Some(Resolved::Net(n)) => self.apply(ctx, Action::SelectNet(n)),
+                    _ => self.toast(ctx, format!("{} is not on this board", target.label())),
+                }
+            }
             Action::CycleHidden => {
                 self.settings.hidden_mode = self.settings.hidden_mode.next();
                 let label = self.settings.hidden_mode.label();
@@ -884,6 +950,7 @@ impl FreeBv {
         self.settings_window(&ctx);
         self.about_window(&ctx);
         self.shortcuts_window(&ctx);
+        self.note_window(&ctx);
         self.error_window(&ctx);
         self.fz_key_window(&ctx);
 
@@ -1948,6 +2015,7 @@ impl FreeBv {
             hover,
             hover_net: self.hover_panel_net.or(search_net),
             trace: self.trace.as_ref(),
+            notes: Some(&self.notes.marks),
         };
         let now = ui.input(|i| i.time);
         for &(vp, side) in &vps {
@@ -2000,7 +2068,8 @@ impl FreeBv {
         let mut response = response;
         if show_tip {
             if let Some(h) = hit {
-                response = response.on_hover_ui_at_pointer(|ui| item_tooltip(ui, scene, h));
+                response =
+                    response.on_hover_ui_at_pointer(|ui| item_tooltip(ui, scene, h, &self.notes));
             }
         }
 
@@ -2363,6 +2432,15 @@ impl FreeBv {
                         });
                     }
                 });
+                notes_block(ui, &self.notes, Target::net(&n.name), &mut acts);
+                if let Some(pin) = self.sel.pin.filter(|p| board.pin(*p).net == Some(net)) {
+                    let pn = board.pin(pin);
+                    let t = Target::pin(&board.part(pn.part).name, &pn.number);
+                    if !self.notes.on(&t).is_empty() {
+                        ui.label(RichText::new(format!("Pin {}", t.label())).strong());
+                        notes_block(ui, &self.notes, t, &mut acts);
+                    }
+                }
                 if scene.ground[net.index()] {
                     ui.label(RichText::new("Ground net: no net lines or tracing.").small().italics());
                 } else {
@@ -2532,6 +2610,7 @@ impl FreeBv {
                         ui.end_row();
                     }
                 });
+                notes_block(ui, &self.notes, Target::part(&p.name), &mut acts);
                 egui::CollapsingHeader::new(format!("Pins of {}", p.name))
                     .id_salt(("pins-of", part.0))
                     .default_open(p.pins.len() <= 16)
@@ -2556,6 +2635,44 @@ impl FreeBv {
             if self.sel.net.is_none() && self.sel.parts.is_empty() {
                 ui.label(RichText::new("Click a pin to select its net, or a part to see its details. Ctrl+F or / finds a part, net or pin. F1 lists every shortcut.").italics());
                 ui.separator();
+            }
+
+            // Every note on the board.
+            if !self.notes.state.notes.is_empty() {
+                let all = &self.notes.state.notes;
+                egui::CollapsingHeader::new(format!("Notes on this board ({})", all.len()))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        for (i, note) in all.iter().enumerate() {
+                            let found = crate::notes::resolve(scene, &note.target);
+                            ui.horizontal(|ui| {
+                                let label = format!("{} {}", capitalise(note.target.kind()), note.target.label());
+                                let r = ui.add_enabled(found.is_some(), egui::Button::selectable(false, RichText::new(label).strong()))
+                                    .on_disabled_hover_text("Not on this board (the file changed?)");
+                                if r.hovered() {
+                                    match found {
+                                        Some(Resolved::Item(it)) => hover_item = Some(it),
+                                        Some(Resolved::Net(n)) => hover_net = Some(n),
+                                        None => {}
+                                    }
+                                }
+                                if r.clicked() {
+                                    acts.push(Action::GoToTarget(note.target.clone()));
+                                }
+                                if ui.small_button("Edit").clicked() {
+                                    acts.push(Action::EditNote(i));
+                                }
+                            });
+                            let first = note.text.lines().next().unwrap_or("");
+                            let more = note.text.lines().count() > 1 || first.chars().count() > 80;
+                            let short: String = first.chars().take(80).collect();
+                            ui.label(RichText::new(if more { format!("{short}…") } else { short }).small())
+                                .on_hover_text(&note.text);
+                        }
+                    });
+            }
+            if let Some(e) = &self.notes.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
             }
 
             // Inspection history.
@@ -3010,6 +3127,64 @@ impl FreeBv {
         self.show_settings = open;
     }
 
+    fn note_window(&mut self, ctx: &egui::Context) {
+        let Some(ed) = self.notes.editor.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let (mut save, mut delete, mut cancel) = (false, false, false);
+        // Before the text box sees them: Ctrl+Enter saves, Esc cancels.
+        let (ctrl_enter, esc) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        let title = format!("Note on {} {}", ed.target.kind(), ed.target.label());
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(360.0)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut ed.text)
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("What you found, measured or replaced"),
+                );
+                if ed.focus {
+                    r.request_focus();
+                    ed.focus = false;
+                }
+                ui.horizontal(|ui| {
+                    save = ui.button("Save").on_hover_text("Ctrl+Enter").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                    if ed.index.is_some() {
+                        delete = ui.button("Delete").clicked();
+                    }
+                });
+                ui.label(
+                    RichText::new("Notes are saved for this board in FreeBV's data folder.")
+                        .small()
+                        .weak(),
+                );
+            });
+        let Some(scene) = &self.scene else {
+            self.notes.editor = None;
+            return;
+        };
+        if save || ctrl_enter {
+            self.notes.commit(scene);
+        } else if delete {
+            if let Some(i) = self.notes.editor.as_ref().and_then(|e| e.index) {
+                self.notes.delete(scene, i);
+            }
+        } else if cancel || esc || !open {
+            self.notes.editor = None;
+        }
+    }
+
     fn about_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_about;
         egui::Window::new("About FreeBV")
@@ -3176,6 +3351,28 @@ impl FreeBv {
         if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.show_shortcuts = false;
         }
+    }
+}
+
+/// The notes on `target`, each word-wrapped with an Edit button, and an
+/// Add note button.
+fn notes_block(ui: &mut egui::Ui, notes: &Notes, target: Target, acts: &mut Vec<Action>) {
+    for (i, text) in notes.on(&target) {
+        egui::Frame::group(ui.style())
+            .fill(ui.visuals().faint_bg_color)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(text);
+                if ui.small_button("Edit").clicked() {
+                    acts.push(Action::EditNote(i));
+                }
+            });
+    }
+    if ui
+        .small_button(format!("Add note to {}…", target.kind()))
+        .clicked()
+    {
+        acts.push(Action::AddNote(target));
     }
 }
 
@@ -3368,7 +3565,31 @@ fn pad_description(shape: &freebv_core::PadShape) -> String {
     }
 }
 
-fn item_tooltip(ui: &mut egui::Ui, scene: &Scene, item: Item) {
+fn item_tooltip(ui: &mut egui::Ui, scene: &Scene, item: Item, notes: &Notes) {
+    item_details(ui, scene, item);
+    let mut targets: Vec<Target> = crate::notes::target_of(scene, item).into_iter().collect();
+    let net = match item {
+        Item::Pin(p) => scene.board.pin(p).net,
+        _ => None,
+    };
+    if let Some(n) = net {
+        targets.push(Target::net(&scene.board.net(n).name));
+    }
+    for t in targets {
+        for (_, text) in notes.on(&t) {
+            ui.separator();
+            ui.label(
+                RichText::new(format!("Note on {} {}", t.kind(), t.label()))
+                    .small()
+                    .strong(),
+            );
+            ui.set_max_width(320.0);
+            ui.label(text);
+        }
+    }
+}
+
+fn item_details(ui: &mut egui::Ui, scene: &Scene, item: Item) {
     let b = &scene.board;
     match item {
         Item::Pin(pin) => {
@@ -3477,8 +3698,24 @@ fn context_menu(
                 }
             }
             if ui.button("Copy pin name").clicked() {
-                acts.push(Action::Copy(name));
+                acts.push(Action::Copy(name.clone()));
                 ui.close();
+            }
+            if ui.button(format!("Add note to pin {name}…")).clicked() {
+                acts.push(Action::AddNote(Target::pin(
+                    &b.part(p.part).name,
+                    &p.number,
+                )));
+                ui.close();
+            }
+            if let Some(net) = p.net {
+                if ui
+                    .button(format!("Add note to net {}…", b.net(net).name))
+                    .clicked()
+                {
+                    acts.push(Action::AddNote(Target::net(&b.net(net).name)));
+                    ui.close();
+                }
             }
             if ui
                 .button(format!("Select part {}", b.part(p.part).name))
@@ -3509,6 +3746,10 @@ fn context_menu(
             }
             if ui.button("Copy name").clicked() {
                 acts.push(Action::Copy(name.clone()));
+                ui.close();
+            }
+            if ui.button(format!("Add note to {name}…")).clicked() {
+                acts.push(Action::AddNote(Target::part(name)));
                 ui.close();
             }
             if ui
@@ -3730,6 +3971,7 @@ impl eframe::App for FreeBv {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.save_to(storage);
+        self.save_board_state();
     }
 }
 
@@ -4141,6 +4383,80 @@ mod tests {
             frame(&mut app, vec![key(Key::T, Modifiers::NONE)]);
         }
         assert_eq!(app.settings.trace.depth, 0);
+    }
+
+    #[test]
+    fn notes_and_view_are_saved_per_board() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("freebv-notes-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let new_app = || FreeBv {
+            headless: true,
+            notes: Notes {
+                store: Some(freebv_store::Store::at(&data)),
+                ..Notes::default()
+            },
+            ..FreeBv::default()
+        };
+
+        let mut app = new_app();
+        app.open(path.clone());
+        run_until_loaded(&mut app, &ctx);
+        let scene = app.scene.as_ref().unwrap();
+        let u3 = scene.board.find_part("U3").unwrap();
+        let pin = scene.board.part(u3).pins[0];
+        let pin_number = scene.board.pin(pin).number.clone();
+
+        // Write a note through the editor, as the context menu does.
+        app.actions.push(Action::AddNote(Target::part("U3")));
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        assert!(app.notes.editor.is_some());
+        frame(&mut app, vec![Event::Text("Reflowed, still no 3V3".into())]);
+        frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+        assert!(app.notes.editor.is_none());
+        assert_eq!(app.notes.state.notes.len(), 1);
+        assert!(app.notes.marks.contains(&Item::Part(u3)));
+        app.notes
+            .state
+            .add_note(Target::pin("U3", &pin_number), "0.45 V diode");
+        app.notes.save();
+
+        // Rotate and flip, then leave the board.
+        app.actions.push(Action::Rotate(1));
+        app.actions.push(Action::FlipSide(None));
+        frame(&mut app, vec![]);
+        let cam = app.cam;
+        app.save_board_state();
+
+        let mut app = new_app();
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+        frame(&mut app, vec![]);
+        assert_eq!(app.notes.state.notes.len(), 2);
+        assert_eq!(app.notes.state.notes[0].text, "Reflowed, still no 3V3");
+        assert!(app.notes.marks.contains(&Item::Pin(pin)));
+        assert_eq!(app.cam.rotation, cam.rotation);
+        assert_eq!(app.cam.side, cam.side);
+
+        // Editing to an empty text deletes the note.
+        app.actions.push(Action::EditNote(0));
+        frame(&mut app, vec![]);
+        app.notes.editor.as_mut().unwrap().text.clear();
+        frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+        assert_eq!(app.notes.state.notes.len(), 1);
+        assert!(!app.notes.marks.contains(&Item::Part(u3)));
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

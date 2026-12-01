@@ -271,6 +271,37 @@ fn shots() {
         s.idle(&mut app, 20);
         s.shoot(&mut app, "08-net-trace");
     }
+
+    // 9. Notes: marks on the board, notes in the panel, the editor open.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    let st = &mut app.notes.state;
+    st.add_note(
+        freebv_store::Target::part("U3"),
+        "Replaced 2026-12-01. Board now boots, 3V3 rail fine.",
+    );
+    st.add_note(freebv_store::Target::part("C11"), "Was shorted to ground");
+    if let Some(scene) = app.scene.as_ref() {
+        app.notes.rebuild_marks(scene);
+        if let Some(u3) = scene.board.find_part("U3") {
+            app.actions.push(Action::SelectPart {
+                part: u3,
+                add: false,
+            });
+        }
+    }
+    app.actions
+        .push(Action::AddNote(freebv_store::Target::net("EN3V3")));
+    s.idle(&mut app, 3);
+    type_text(
+        &mut s,
+        &mut app,
+        "Measures 0.38 V diode mode, expected 0.45",
+    );
+    s.idle(&mut app, 10);
+    s.shoot(&mut app, "09-notes");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.
