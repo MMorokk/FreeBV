@@ -96,6 +96,21 @@ const EXPECTED: &[(&str, Format, usize, usize, usize)] = &[
         620,
         114,
     ),
+    // Fetched by fetch-external.sh; skipped when not downloaded.
+    (
+        "external/CutiePi_V2_3.brd.alg",
+        Format::Allegro,
+        296,
+        1064,
+        241,
+    ),
+    (
+        "external/BeagleBone-AI.brd.alg",
+        Format::Allegro,
+        716,
+        3135,
+        595,
+    ),
 ];
 
 #[test]
@@ -205,6 +220,13 @@ const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
     ("pads-asc/LCORE_2.asc", Format::Pads, 16, 50),
     ("pads-asc/TMS1mmX19.asc", Format::Pads, 0, 1211),
     ("ipc2581/hexberry-v-20q100.zip", Format::Ipc2581, 230, 1132),
+    ("external/CutiePi_V2_3.brd.alg", Format::Allegro, 1146, 4308),
+    (
+        "external/BeagleBone-AI.brd.alg",
+        Format::Allegro,
+        1711,
+        1198,
+    ),
 ];
 
 /// CAD samples carry pad shapes, vias and silkscreen. Pads must be the

@@ -24,9 +24,11 @@
 //! | PADS PowerPCB ASCII | `.asc` | [`pads`] |
 //! | HyperLynx BoardSim | `.hyp` | [`hyperlynx`] |
 //! | IPC-2581 (plain or zipped) | `.xml`, `.zip`, `.cvg` | [`ipc2581`] |
+//! | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | [`allegro`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
+pub mod allegro;
 pub mod bdv;
 pub mod brd;
 pub mod brd2;
@@ -66,10 +68,11 @@ pub enum Format {
     Pads,
     HyperLynx,
     Ipc2581,
+    Allegro,
 }
 
 impl Format {
-    pub const ALL: [Format; 12] = [
+    pub const ALL: [Format; 13] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -82,6 +85,7 @@ impl Format {
         Format::Pads,
         Format::HyperLynx,
         Format::Ipc2581,
+        Format::Allegro,
     ];
 
     pub fn name(self) -> &'static str {
@@ -98,6 +102,7 @@ impl Format {
             Format::Pads => "PADS ASCII",
             Format::HyperLynx => "HyperLynx",
             Format::Ipc2581 => "IPC-2581",
+            Format::Allegro => "Allegro extract",
         }
     }
 
@@ -114,6 +119,7 @@ impl Format {
             Format::Pads => &["asc"],
             Format::HyperLynx => &["hyp"],
             Format::Ipc2581 => &["xml", "cvg", "zip"],
+            Format::Allegro => &["alg", "txt"],
         }
     }
 
@@ -138,6 +144,7 @@ impl Format {
             Format::Pads => pads::parse(bytes),
             Format::HyperLynx => hyperlynx::parse(bytes),
             Format::Ipc2581 => ipc2581::parse(bytes),
+            Format::Allegro => allegro::parse(bytes),
         }
     }
 }
@@ -196,6 +203,8 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         Some(Format::Eagle)
     } else if pads::is_pads(bytes) {
         Some(Format::Pads)
+    } else if allegro::is_allegro(bytes) {
+        Some(Format::Allegro)
     } else if ipc2581::is_ipc2581(bytes) {
         Some(Format::Ipc2581)
     } else if hyperlynx::is_hyperlynx(bytes) {
@@ -275,7 +284,8 @@ mod tests {
     /// Truncated or corrupted input must give an error, never a panic.
     #[test]
     fn no_panics_on_damaged_input() {
-        let samples: [&[u8]; 9] = [
+        let samples: [&[u8]; 10] = [
+            allegro::tests::SAMPLE.as_bytes(),
             ipc2581::tests::SAMPLE.as_bytes(),
             hyperlynx::tests::SAMPLE.as_bytes(),
             brd::tests::SAMPLE.as_bytes(),
