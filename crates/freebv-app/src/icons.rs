@@ -16,18 +16,43 @@ pub enum Icon {
     FlipVertical,
     Mirror,
     Butterfly,
-    Single,
     Hidden,
     ShownInactive,
     ShownActive,
+    /// The info panel: a window with a side bar.
+    Panel,
+    /// A schematic page.
+    Schematic,
 }
 
 /// A toolbar button showing `icon`.
 pub fn button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 24.0), Sense::click());
+    toggle(ui, icon, tip, false)
+}
+
+/// A toolbar button that shows whether its mode is on.
+pub fn toggle(ui: &mut Ui, icon: Icon, tip: &str, on: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::click());
     let resp = resp.on_hover_text(tip);
     if ui.is_rect_visible(rect) {
         let v = ui.style().interact(&resp);
+        if on {
+            let sel = ui.visuals().selection;
+            ui.painter().rect(
+                rect,
+                5.0,
+                sel.bg_fill,
+                Stroke::new(1.0, sel.stroke.color.gamma_multiply(0.5)),
+                egui::StrokeKind::Inside,
+            );
+            paint(
+                ui.painter(),
+                rect.shrink(6.0),
+                icon,
+                Stroke::new(1.5, sel.stroke.color),
+            );
+            return resp;
+        }
         if resp.hovered() || resp.is_pointer_button_down_on() {
             ui.painter().rect(
                 rect,
@@ -39,7 +64,7 @@ pub fn button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
         }
         paint(
             ui.painter(),
-            rect.shrink(5.0),
+            rect.shrink(6.0),
             icon,
             Stroke::new(1.5, v.fg_stroke.color),
         );
@@ -193,23 +218,19 @@ fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
                 s,
             ));
         }
-        Icon::Butterfly | Icon::Single => {
-            if icon == Icon::Butterfly {
-                p.rect_stroke(
-                    Rect::from_min_max(r.min, pos2(c.x - 1.5, r.max.y)),
-                    1.0,
-                    s,
-                    egui::StrokeKind::Middle,
-                );
-                p.rect_stroke(
-                    Rect::from_min_max(pos2(c.x + 1.5, r.min.y), r.max),
-                    1.0,
-                    s,
-                    egui::StrokeKind::Middle,
-                );
-            } else {
-                p.rect_stroke(r, 1.0, s, egui::StrokeKind::Middle);
-            }
+        Icon::Butterfly => {
+            p.rect_stroke(
+                Rect::from_min_max(r.min, pos2(c.x - 1.5, r.max.y)),
+                1.0,
+                s,
+                egui::StrokeKind::Middle,
+            );
+            p.rect_stroke(
+                Rect::from_min_max(pos2(c.x + 1.5, r.min.y), r.max),
+                1.0,
+                s,
+                egui::StrokeKind::Middle,
+            );
         }
         Icon::Hidden => {
             eye(p, r, s);
@@ -220,5 +241,37 @@ fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
         }
         Icon::ShownInactive => eye(p, r, Stroke::new(s.width, s.color.gamma_multiply(0.45))),
         Icon::ShownActive => eye(p, r, s),
+        Icon::Panel => {
+            p.rect_stroke(r, 1.5, s, egui::StrokeKind::Middle);
+            let x = r.right() - r.width() * 0.38;
+            p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], s);
+            for i in 0..3 {
+                let y = r.top() + 3.5 + i as f32 * 3.0;
+                p.line_segment(
+                    [pos2(x + 2.0, y), pos2(r.right() - 2.0, y)],
+                    Stroke::new(1.0, s.color),
+                );
+            }
+        }
+        Icon::Schematic => {
+            let page = Rect::from_min_max(
+                pos2(r.left() + 1.5, r.top()),
+                pos2(r.right() - 1.5, r.bottom()),
+            );
+            p.rect_stroke(page, 1.0, s, egui::StrokeKind::Middle);
+            // A resistor zigzag between two leads.
+            let y = c.y;
+            let x0 = page.left() + 2.0;
+            let x1 = page.right() - 2.0;
+            let w = (x1 - x0) / 6.0;
+            let mut pts = vec![pos2(x0, y), pos2(x0 + w, y)];
+            for i in 0..4 {
+                let dy = if i % 2 == 0 { -2.5 } else { 2.5 };
+                pts.push(pos2(x0 + w * (1.5 + i as f32), y + dy));
+            }
+            pts.push(pos2(x1 - w, y));
+            pts.push(pos2(x1, y));
+            p.add(Shape::line(pts, Stroke::new(1.2, s.color)));
+        }
     }
 }

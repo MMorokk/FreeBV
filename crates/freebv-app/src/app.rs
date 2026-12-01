@@ -50,6 +50,8 @@ pub enum Action {
     ZoomPart(PartId),
     ZoomNet(NetId),
     CentrePin(PinId),
+    /// Zoom in on one pin's part and ring the pin.
+    ZoomPin(PinId),
     PrefixGroup(PartId),
     Copy(String),
     Fit,
@@ -82,6 +84,7 @@ pub enum Action {
     CloseSchematic,
     ToggleSchematic,
     ShowPartFind,
+    ShowShortcuts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +110,11 @@ struct SearchUi {
     active: usize,
     cursor: usize,
     focus: bool,
+    /// Results per column, kept until the query or the options change.
+    cache: [Option<(SearchKey, Vec<Hit>)>; 3],
 }
+
+type SearchKey = (String, MatchMode, bool, bool);
 
 impl Default for SearchUi {
     fn default() -> Self {
@@ -115,12 +122,13 @@ impl Default for SearchUi {
             open: false,
             queries: Default::default(),
             columns: 1,
-            mode: MatchMode::Substring,
+            mode: MatchMode::Smart,
             parts: true,
             nets: true,
             active: 0,
             cursor: 0,
             focus: false,
+            cache: Default::default(),
         }
     }
 }
@@ -158,8 +166,11 @@ pub struct FreeBv {
     hover_board: Option<Item>,
     hover_panel: Option<Item>,
     hover_panel_net: Option<NetId>,
+    /// The search result under the pointer or the cursor, shown on the board.
+    hover_search: Option<Hit>,
     loading: Option<(PathBuf, Receiver<LoadResult>)>,
-    error: Option<String>,
+    /// A board that failed to open, and why.
+    error: Option<(PathBuf, String)>,
     fz_prompt: Option<FzPrompt>,
     search: SearchUi,
     multi: MultiUi,
@@ -184,6 +195,11 @@ pub struct FreeBv {
     pending_schematic: Option<PathBuf>,
     /// Set by tests and headless runs: never open native dialogs.
     pub headless: bool,
+    show_shortcuts: bool,
+    /// FreeBV's widget style is installed on the first frame.
+    themed: bool,
+    /// Last window title sent, so it is only sent when it changes.
+    title: String,
 }
 
 impl Default for FreeBv {
@@ -200,6 +216,7 @@ impl Default for FreeBv {
             hover_board: None,
             hover_panel: None,
             hover_panel_net: None,
+            hover_search: None,
             loading: None,
             error: None,
             fz_prompt: None,
@@ -225,6 +242,9 @@ impl Default for FreeBv {
             sch: SchematicPane::default(),
             pending_schematic: None,
             headless: false,
+            show_shortcuts: false,
+            themed: false,
+            title: String::new(),
         }
     }
 }
@@ -235,7 +255,7 @@ pub fn load_scene(path: &Path, options: &freebv_formats::LoadOptions) -> LoadRes
     let loaded = freebv_formats::load_path_with(path, options).map_err(|e| match e {
         Error::FzKeyRequired => LoadError::FzKey { rejected: false },
         Error::FzKeyRejected => LoadError::FzKey { rejected: true },
-        e => LoadError::Message(format!("{}: {e}", path.display())),
+        e => LoadError::Message(e.to_string()),
     })?;
     let scene = Scene::new(loaded.board, path.to_path_buf(), loaded.format);
     Ok((scene, load_photos(path)))
@@ -311,7 +331,7 @@ impl FreeBv {
     #[cfg(test)]
     pub fn open_now(&mut self, path: &Path) -> Result<(), String> {
         let r = load_scene(path, &self.load_options()).map_err(|e| match e {
-            LoadError::Message(m) => m,
+            LoadError::Message(m) => format!("{}: {m}", path.display()),
             LoadError::FzKey { rejected } => {
                 self.fz_prompt = Some(FzPrompt::new(path.to_path_buf(), rejected));
                 "FZ key needed".to_string()
@@ -342,6 +362,7 @@ impl FreeBv {
             ..Camera::default()
         };
         self.scene = Some(scene);
+        self.search.cache = Default::default();
         self.sel = Selection::default();
         self.extra_parts.clear();
         self.history.clear();
@@ -506,6 +527,17 @@ impl FreeBv {
                 self.show_side(side);
                 self.cam.center = pos;
                 self.zoom_ring = Some((pos, r, ctx.input(|i| i.time)));
+            }
+            Action::ZoomPin(pin) => {
+                let Some(scene) = &self.scene else { return };
+                let p = scene.board.pin(pin);
+                let (pos, side, part) = (p.position, p.side, p.part);
+                let r = scene.parts[part.index()].bounds;
+                let pr = scene.pin_radius[pin.index()];
+                self.show_side(side);
+                self.zoom_to(ctx, r, 3.0);
+                self.cam.center = pos;
+                self.zoom_ring = Some((pos, pr * 2.0, ctx.input(|i| i.time)));
             }
             Action::PrefixGroup(part) => {
                 let Some(scene) = &self.scene else { return };
@@ -679,6 +711,7 @@ impl FreeBv {
             Action::ToggleSchematic => {
                 self.settings.schematic.show = !self.settings.schematic.show;
             }
+            Action::ShowShortcuts => self.show_shortcuts = !self.show_shortcuts,
             Action::ShowPartFind => {
                 self.sch.part_find.open = true;
                 if self.sch.part_find.folder.is_empty() {
@@ -765,8 +798,13 @@ impl FreeBv {
     /// Runs one frame of the whole UI.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if !self.themed {
+            crate::theme::install(&ctx);
+            self.themed = true;
+        }
         self.poll_background(&ctx);
         self.apply_theme(&ctx);
+        self.update_title(&ctx);
         self.handle_input(&ctx);
 
         if let Some(p) = self.pending_schematic.take() {
@@ -797,6 +835,7 @@ impl FreeBv {
         self.multisearch_window(&ctx);
         self.settings_window(&ctx);
         self.about_window(&ctx);
+        self.shortcuts_window(&ctx);
         self.error_window(&ctx);
         self.fz_key_window(&ctx);
 
@@ -813,7 +852,9 @@ impl FreeBv {
     fn schematic_pane(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let s = &self.settings.schematic;
-        if !s.show {
+        // An empty pane only takes room from the board: show it once a PDF
+        // is open (or opening). Schematic > Open PDF and the toolbar open one.
+        if !s.show || self.sch.path.is_none() {
             return;
         }
         let mut acts = Vec::new();
@@ -859,6 +900,7 @@ impl FreeBv {
                         .resizable(true)
                         .default_size(avail.width() * split)
                         .min_size(200.0)
+                        .max_size((avail.width() - 240.0).max(200.0))
                         .show(ui, |ui| acts = sch.ui(ui, settings, false))
                         .response
                 }
@@ -867,6 +909,7 @@ impl FreeBv {
                         .resizable(true)
                         .default_size(avail.height() * split)
                         .min_size(150.0)
+                        .max_size((avail.height() - 160.0).max(150.0))
                         .show(ui, |ui| acts = sch.ui(ui, settings, false))
                         .response
                 }
@@ -918,6 +961,19 @@ impl FreeBv {
         }
     }
 
+    /// "board.brd - FreeBV" in the title bar, so the task bar says which
+    /// board is open.
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let title = match &self.scene {
+            Some(s) => format!("{} - FreeBV", s.file_name()),
+            None => "FreeBV".to_string(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
     fn apply_theme(&self, ctx: &egui::Context) {
         let theme = if self.settings.dark {
             egui::Theme::Dark
@@ -944,13 +1000,17 @@ impl FreeBv {
                 Ok(Err(LoadError::Message(e))) => {
                     let p = path.clone();
                     self.loading = None;
-                    self.error = Some(e);
                     self.recent.retain(|r| r != &p || r.is_file());
+                    self.error = Some((p, e));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    let p = path.clone();
                     self.loading = None;
-                    self.error = Some("Loading stopped unexpectedly.".into());
+                    self.error = Some((
+                        p,
+                        "the loader stopped unexpectedly (the file may be damaged)".into(),
+                    ));
                 }
             }
         }
@@ -1036,8 +1096,26 @@ impl FreeBv {
         if settings {
             self.actions.push(Action::ShowSettings);
         }
-        if ctx.egui_wants_keyboard_input() || self.scene.is_none() {
+        if ctx.egui_wants_keyboard_input() {
             return;
+        }
+        let (help, slash) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::F1)
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Text(t) if t == "?")),
+                i.key_pressed(Key::Slash) && !i.modifiers.shift,
+            )
+        });
+        if help {
+            self.actions.push(Action::ShowShortcuts);
+        }
+        if self.scene.is_none() {
+            return;
+        }
+        if slash {
+            self.actions.push(Action::ShowSearch);
         }
         let s = &self.settings;
         let vp = self.active_vp.unwrap_or(self.main_vp).0;
@@ -1351,6 +1429,13 @@ impl FreeBv {
                     }
                 });
                 ui.menu_button("Help", |ui| {
+                    if ui
+                        .add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1"))
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowShortcuts);
+                    }
+                    ui.separator();
                     if ui.button("About FreeBV").clicked() {
                         self.show_about = true;
                     }
@@ -1361,87 +1446,167 @@ impl FreeBv {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        use crate::icons::{button, Icon};
-        let mut tool = |ui: &mut egui::Ui, icon: Icon, tip: &str, act: Action| {
+        use crate::icons::{button, toggle, Icon};
+        let loaded = self.scene.is_some();
+        let mut acts = Vec::new();
+        fn tool(acts: &mut Vec<Action>, ui: &mut egui::Ui, icon: Icon, tip: &str, act: Action) {
             if button(ui, icon, tip).clicked() {
-                self.actions.push(act);
+                acts.push(act);
             }
-        };
-        tool(ui, Icon::Open, "Open (Ctrl+O)", Action::OpenDialog);
-        tool(ui, Icon::Search, "Search (Ctrl+F)", Action::ShowSearch);
-        ui.separator();
-        tool(ui, Icon::Fit, "Fit board (F)", Action::Fit);
+        }
         tool(
+            &mut acts,
             ui,
-            Icon::ZoomIn,
-            "Zoom in (+)",
-            Action::Zoom(self.settings.zoom_step_large),
+            Icon::Open,
+            "Open board (Ctrl+O)",
+            Action::OpenDialog,
         );
-        tool(
-            ui,
-            Icon::ZoomOut,
-            "Zoom out (-)",
-            Action::Zoom(1.0 / self.settings.zoom_step_large),
-        );
-        tool(ui, Icon::RotateLeft, "Rotate left (<)", Action::Rotate(1));
-        tool(
-            ui,
-            Icon::RotateRight,
-            "Rotate right (>)",
-            Action::Rotate(-1),
-        );
-        ui.separator();
-        tool(
-            ui,
-            Icon::FlipSide,
-            "Flip side (Space, middle click)",
-            Action::FlipSide(None),
-        );
-        tool(
-            ui,
-            Icon::FlipVertical,
-            "Flip vertical (V)",
-            Action::FlipVertical,
-        );
-        tool(ui, Icon::Mirror, "Mirror (M)", Action::Mirror);
-        if self.butterfly {
+        ui.add_enabled_ui(loaded, |ui| {
             tool(
+                &mut acts,
                 ui,
-                Icon::Single,
-                "Single side view (B)",
-                Action::ToggleButterfly,
+                Icon::Search,
+                "Find part, net or pin (Ctrl+F or /)",
+                Action::ShowSearch,
             );
-        } else {
+            ui.separator();
+            tool(&mut acts, ui, Icon::Fit, "Fit board (F)", Action::Fit);
             tool(
+                &mut acts,
+                ui,
+                Icon::ZoomIn,
+                "Zoom in (+)",
+                Action::Zoom(self.settings.zoom_step_large),
+            );
+            tool(
+                &mut acts,
+                ui,
+                Icon::ZoomOut,
+                "Zoom out (-)",
+                Action::Zoom(1.0 / self.settings.zoom_step_large),
+            );
+            tool(
+                &mut acts,
+                ui,
+                Icon::RotateLeft,
+                "Rotate left (,)",
+                Action::Rotate(1),
+            );
+            tool(
+                &mut acts,
+                ui,
+                Icon::RotateRight,
+                "Rotate right (.)",
+                Action::Rotate(-1),
+            );
+            ui.separator();
+            tool(
+                &mut acts,
+                ui,
+                Icon::FlipSide,
+                "Flip to the other side (Space, middle click)",
+                Action::FlipSide(None),
+            );
+            tool(
+                &mut acts,
+                ui,
+                Icon::FlipVertical,
+                "Flip vertical (V)",
+                Action::FlipVertical,
+            );
+            if toggle(ui, Icon::Mirror, "Mirror (M)", self.cam.mirror).clicked() {
+                acts.push(Action::Mirror);
+            }
+            if toggle(
                 ui,
                 Icon::Butterfly,
-                "Butterfly view (B)",
-                Action::ToggleButterfly,
-            );
-        }
-        ui.separator();
-        let hidden_icon = match self.settings.hidden_mode {
-            HiddenMode::Hidden => Icon::Hidden,
-            HiddenMode::ShownInactive => Icon::ShownInactive,
-            HiddenMode::ShownActive => Icon::ShownActive,
-        };
-        tool(
-            ui,
-            hidden_icon,
-            &format!("{} (H)", self.settings.hidden_mode.label()),
-            Action::CycleHidden,
-        );
-        let side = if self.butterfly {
-            "Top | Bottom".to_string()
-        } else {
-            format!(
-                "{:?}{}",
-                self.cam.side,
-                if self.cam.mirror { " (mirrored)" } else { "" }
+                "Butterfly: both sides at once (B)",
+                self.butterfly,
             )
-        };
-        ui.separator();
-        ui.label(RichText::new(side).strong());
+            .clicked()
+            {
+                acts.push(Action::ToggleButterfly);
+            }
+            ui.separator();
+            let hidden_icon = match self.settings.hidden_mode {
+                HiddenMode::Hidden => Icon::Hidden,
+                HiddenMode::ShownInactive => Icon::ShownInactive,
+                HiddenMode::ShownActive => Icon::ShownActive,
+            };
+            if button(
+                ui,
+                hidden_icon,
+                &format!("{} (H to change)", self.settings.hidden_mode.label()),
+            )
+            .clicked()
+            {
+                acts.push(Action::CycleHidden);
+            }
+            ui.separator();
+            // Which side is shown; click to flip.
+            let side = if self.butterfly {
+                "TOP | BOTTOM".to_string()
+            } else {
+                let s = match self.cam.side {
+                    Side::Bottom => "BOTTOM",
+                    _ => "TOP",
+                };
+                if self.cam.mirror {
+                    format!("{s} · MIRRORED")
+                } else {
+                    s.to_string()
+                }
+            };
+            if loaded {
+                let theme = crate::theme::Theme::of(ui);
+                let r = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(side).monospace().strong().color(theme.accent),
+                        )
+                        .frame_when_inactive(false),
+                    )
+                    .on_hover_text("Side shown. Click (or Space) to flip.");
+                if r.clicked() && !self.butterfly {
+                    acts.push(Action::FlipSide(None));
+                }
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add(egui::Button::new(RichText::new("?").strong()).frame_when_inactive(false))
+                .on_hover_text("Keyboard shortcuts (F1)")
+                .clicked()
+            {
+                acts.push(Action::ShowShortcuts);
+            }
+            ui.add_enabled_ui(loaded, |ui| {
+                if toggle(
+                    ui,
+                    Icon::Panel,
+                    "Info panel",
+                    self.settings.show_info_panel && loaded,
+                )
+                .clicked()
+                {
+                    self.settings.show_info_panel = !self.settings.show_info_panel;
+                }
+            });
+            let sch_on = self.settings.schematic.show && self.sch.path.is_some();
+            let tip = if self.sch.path.is_some() {
+                format!("Schematic pane: {}", self.sch.file_name())
+            } else {
+                "Open a PDF schematic".to_string()
+            };
+            if toggle(ui, Icon::Schematic, &tip, sch_on).clicked() {
+                if self.sch.path.is_some() {
+                    acts.push(Action::ToggleSchematic);
+                } else {
+                    acts.push(Action::OpenSchematicDialog);
+                }
+            }
+        });
+        self.actions.extend(acts);
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1466,8 +1631,13 @@ impl FreeBv {
                     ui.label(format!("{}", scene.format));
                     ui.separator();
                     ui.label(self.selection_summary(scene));
+                    if let Some(h) = self.hover_board {
+                        ui.separator();
+                        let theme = crate::theme::Theme::of(ui);
+                        ui.label(RichText::new(hover_summary(scene, h)).color(theme.accent));
+                    }
                 } else {
-                    ui.label("Open a board with File > Open or drop a file here.");
+                    ui.label("No board open");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(p) = self.pointer_board {
@@ -1555,14 +1725,13 @@ impl FreeBv {
         let painter = ui.painter_at(rect);
         let Some(scene) = &self.scene else {
             painter.rect_filled(rect, 0.0, pal.background);
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "FreeBV\n\nOpen a boardview file (Ctrl+O) or drop one here.",
-                egui::FontId::proportional(18.0),
-                pal.text.gamma_multiply(0.7),
-            );
             self.pointer_board = None;
+            self.main_vp = (rect, Side::Top);
+            if self.loading.is_some() {
+                self.loading_overlay(ui, rect);
+            } else {
+                self.welcome(ui, rect);
+            }
             return;
         };
         let vps = self.viewports(rect);
@@ -1663,14 +1832,20 @@ impl FreeBv {
         }
 
         // Draw each side.
-        let hover = self.hover_panel.or(hit);
+        let (search_item, search_net) = match self.hover_search {
+            Some(Hit::Part(p)) => (Some(Item::Part(p)), None),
+            Some(Hit::Pin(p)) => (Some(Item::Pin(p)), None),
+            Some(Hit::Net(n)) => (None, Some(n)),
+            None => (None, None),
+        };
+        let hover = self.hover_panel.or(search_item).or(hit);
         let hl = Highlight {
             net: self.sel.net,
             pin: self.sel.pin,
             parts: &self.sel.parts,
             extra_parts: &self.extra_parts,
             hover,
-            hover_net: self.hover_panel_net,
+            hover_net: self.hover_panel_net.or(search_net),
         };
         let now = ui.input(|i| i.time);
         for &(vp, side) in &vps {
@@ -1741,6 +1916,148 @@ impl FreeBv {
         if self.settings.show_minimap {
             self.minimap(ui, rect, &pal);
         }
+        if self.loading.is_some() {
+            self.loading_overlay(ui, rect);
+        }
+    }
+
+    /// A card over the canvas while a board loads.
+    fn loading_overlay(&self, ui: &mut egui::Ui, rect: ScreenRect) {
+        let Some((path, _)) = &self.loading else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let card = ScreenRect::from_center_size(rect.center(), Vec2::new(320.0, 64.0));
+        let v = ui.visuals();
+        ui.painter()
+            .rect_filled(card, 8.0, v.window_fill.gamma_multiply(0.96));
+        ui.painter()
+            .rect_stroke(card, 8.0, v.window_stroke, egui::StrokeKind::Inside);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(card.shrink(14.0))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.add(egui::Spinner::new().size(24.0));
+        child.vertical(|ui| {
+            ui.label(RichText::new(format!("Opening {name}")).strong());
+            ui.label(
+                RichText::new("Reading parts, pins and nets…")
+                    .small()
+                    .weak(),
+            );
+        });
+    }
+
+    /// The start page: open a board, pick a recent one, or drop a file.
+    fn welcome(&mut self, ui: &mut egui::Ui, rect: ScreenRect) {
+        let theme = crate::theme::Theme::of(ui);
+        let width = 460.0_f32.min(rect.width() - 32.0);
+        let recent: Vec<PathBuf> = self.recent.iter().take(8).cloned().collect();
+        let height = 230.0 + recent.len() as f32 * 42.0;
+        let top = (rect.center().y - height / 2.0).max(rect.top() + 24.0);
+        let area = ScreenRect::from_min_size(
+            Pos2::new(rect.center().x - width / 2.0, top),
+            Vec2::new(width, height),
+        );
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("FreeBV")
+                    .size(30.0)
+                    .strong()
+                    .color(theme.accent),
+            );
+            ui.label(RichText::new(env!("CARGO_PKG_VERSION")).small().weak());
+        });
+        ui.label(RichText::new("Open boardview viewer for board repair").weak());
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            let open = egui::Button::new(RichText::new("Open board…").size(15.0).strong())
+                .min_size(Vec2::new(150.0, 32.0))
+                .fill(ui.visuals().selection.bg_fill);
+            if ui.add(open).clicked() {
+                self.actions.push(Action::OpenDialog);
+            }
+            ui.label(
+                RichText::new(format!(
+                    "{}  ·  or drop a file anywhere",
+                    ui.ctx().format_shortcut(&SC_OPEN)
+                ))
+                .weak(),
+            );
+        });
+        ui.add_space(16.0);
+        if !recent.is_empty() {
+            ui.label(RichText::new("Recent boards").strong());
+            ui.add_space(2.0);
+            for (i, p) in recent.iter().enumerate() {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let dir = p
+                    .parent()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default();
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &name,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(14.0),
+                        color: ui.visuals().strong_text_color(),
+                        ..Default::default()
+                    },
+                );
+                job.append(
+                    &format!("\n{dir}"),
+                    0.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(11.0),
+                        color: ui.visuals().weak_text_color(),
+                        ..Default::default()
+                    },
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(width - 20.0);
+                let r = ui
+                    .add(
+                        egui::Button::new(job)
+                            .frame_when_inactive(false)
+                            .min_size(Vec2::new(width, 36.0)),
+                    )
+                    .on_hover_text(p.display().to_string());
+                if r.clicked() {
+                    self.actions.push(Action::Open(p.clone()));
+                }
+                let _ = i;
+            }
+            ui.add_space(12.0);
+        }
+        let formats: Vec<&str> = freebv_formats::Format::ALL
+            .iter()
+            .map(|f| f.name())
+            .collect();
+        ui.label(
+            RichText::new(format!(
+                "Reads {}. PDF schematics open beside the board.",
+                formats.join(", ")
+            ))
+            .small()
+            .weak(),
+        );
+        ui.label(
+            RichText::new("Press F1 for keyboard shortcuts.")
+                .small()
+                .weak(),
+        );
     }
 
     fn minimap(&mut self, ui: &mut egui::Ui, canvas: ScreenRect, pal: &Palette) {
@@ -1872,7 +2189,10 @@ impl FreeBv {
                 } else {
                     "Hide minimap"
                 };
-                if ui.small_button(label).clicked() {
+                if ui
+                    .add(egui::Button::new(RichText::new(label).small()).frame_when_inactive(false))
+                    .clicked()
+                {
                     collapsed = !collapsed;
                 }
             });
@@ -1957,7 +2277,7 @@ impl FreeBv {
                         .show(ui, |ui| {
                             for (part, other) in links {
                                 let other = other.map(|o| board.net(o).name.as_str()).unwrap_or("not connected");
-                                let txt = format!("{}  →  {}", board.part(part).name, other);
+                                let txt = format!("{}  ->  {}", board.part(part).name, other);
                                 let r = ui.selectable_label(board_hover == Some(Item::Part(part)), txt);
                                 if r.hovered() {
                                     hover_item = Some(Item::Part(part));
@@ -2071,7 +2391,7 @@ impl FreeBv {
             }
 
             if self.sel.net.is_none() && self.sel.parts.is_empty() {
-                ui.label(RichText::new("Click a pin to select its net, or a part to see its details. Ctrl+F searches.").italics());
+                ui.label(RichText::new("Click a pin to select its net, or a part to see its details. Ctrl+F or / finds a part, net or pin. F1 lists every shortcut.").italics());
                 ui.separator();
             }
 
@@ -2112,6 +2432,7 @@ impl FreeBv {
     // ----------------------------------------------------------------- windows
 
     fn search_window(&mut self, ctx: &egui::Context) {
+        self.hover_search = None;
         if !self.search.open {
             return;
         }
@@ -2122,6 +2443,7 @@ impl FreeBv {
         let board = &scene.board;
         let mut open = true;
         let mut acts = Vec::new();
+        let mut preview: Option<Hit> = None;
         let st = &mut self.search;
         let (up, down, enter, esc) = ctx.input(|i| {
             (
@@ -2131,33 +2453,20 @@ impl FreeBv {
                 i.key_pressed(Key::Escape),
             )
         });
-        egui::Window::new("Search")
+        // Top left of the board, away from where a result is zoomed to.
+        let at = self.main_vp.0.left_top() + Vec2::new(12.0, 12.0);
+        egui::Window::new("Find part, net or pin")
             .open(&mut open)
-            .default_width(380.0)
+            .default_pos(at)
+            .default_width(400.0)
             .resizable(true)
+            .collapsible(false)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut st.parts, "Parts");
-                    ui.checkbox(&mut st.nets, "Nets");
-                    egui::ComboBox::from_id_salt("match-mode")
-                        .selected_text(st.mode.label())
-                        .show_ui(ui, |ui| {
-                            for m in MatchMode::ALL {
-                                ui.selectable_value(&mut st.mode, m, m.label());
-                            }
-                        });
-                    ui.label("Columns");
-                    ui.add(egui::DragValue::new(&mut st.columns).range(1..=3));
-                });
-                ui.checkbox(
-                    &mut self.settings.search_zoom,
-                    "Zoom to the result (otherwise centre on it)",
-                );
-                ui.separator();
                 ui.columns(st.columns, |cols| {
                     for (c, ui) in cols.iter_mut().enumerate() {
                         let edit = egui::TextEdit::singleline(&mut st.queries[c])
-                            .hint_text("Part or net name")
+                            .hint_text("R12, PP3V3, U4.37 …")
+                            .font(egui::TextStyle::Heading)
                             .desired_width(f32::INFINITY);
                         let r = ui.add(edit);
                         if c == 0 && st.focus {
@@ -2171,8 +2480,22 @@ impl FreeBv {
                         if r.changed() {
                             st.cursor = 0;
                         }
-                        let hits =
-                            search::search(board, &st.queries[c], st.mode, st.parts, st.nets, 300);
+                        let key = (st.queries[c].clone(), st.mode, st.parts, st.nets);
+                        if st.cache[c].as_ref().is_none_or(|(k, _)| *k != key) {
+                            let hits = search::search(
+                                board,
+                                &st.queries[c],
+                                st.mode,
+                                st.parts,
+                                st.nets,
+                                300,
+                            );
+                            st.cache[c] = Some((key, hits));
+                        }
+                        let hits = st.cache[c]
+                            .as_ref()
+                            .map(|(_, h)| h.clone())
+                            .unwrap_or_default();
                         if st.active == c && !hits.is_empty() {
                             if down {
                                 st.cursor = (st.cursor + 1).min(hits.len() - 1);
@@ -2180,28 +2503,39 @@ impl FreeBv {
                             if up {
                                 st.cursor = st.cursor.saturating_sub(1);
                             }
+                            let cur = hits[st.cursor.min(hits.len() - 1)];
+                            preview = Some(cur);
                             if enter {
-                                pick(hits[st.cursor.min(hits.len() - 1)], &mut acts);
+                                pick(cur, &mut acts);
                                 r.request_focus();
                             }
                         }
+                        if !st.queries[c].trim().is_empty() {
+                            ui.label(
+                                RichText::new(match hits.len() {
+                                    0 => "No matches".to_string(),
+                                    1 => "1 match".to_string(),
+                                    300 => "300+ matches".to_string(),
+                                    n => format!("{n} matches"),
+                                })
+                                .small()
+                                .weak(),
+                            );
+                        }
+                        let mut hovered = None;
                         egui::ScrollArea::vertical()
                             .id_salt(("results", c))
-                            .max_height(320.0)
+                            .max_height(360.0)
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 for (i, h) in hits.iter().enumerate() {
-                                    let label = match h {
-                                        Hit::Part(p) => format!("Part  {}", board.part(*p).name),
-                                        Hit::Net(n) => format!(
-                                            "Net   {}  ({} pins)",
-                                            board.net(*n).name,
-                                            board.net(*n).pins.len()
-                                        ),
-                                    };
                                     let current = st.active == c && st.cursor == i;
-                                    let resp = ui.selectable_label(current, label);
+                                    let resp = result_row(ui, board, *h, current);
                                     if current && (up || down) {
                                         resp.scroll_to_me(None);
+                                    }
+                                    if resp.hovered() {
+                                        hovered = Some(*h);
                                     }
                                     if resp.clicked() {
                                         st.active = c;
@@ -2209,14 +2543,36 @@ impl FreeBv {
                                         pick(*h, &mut acts);
                                     }
                                 }
-                                if hits.is_empty() && !st.queries[c].trim().is_empty() {
-                                    ui.label(RichText::new("No matches").italics());
-                                }
                             });
+                        if hovered.is_some() {
+                            preview = hovered;
+                        }
                     }
                 });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.toggle_value(&mut st.parts, "Parts")
+                        .on_hover_text("Search part names (and PART.PIN)");
+                    ui.toggle_value(&mut st.nets, "Nets")
+                        .on_hover_text("Search net names");
+                    egui::ComboBox::from_id_salt("match-mode")
+                        .selected_text(st.mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in MatchMode::ALL {
+                                ui.selectable_value(&mut st.mode, m, m.label());
+                            }
+                        });
+                    ui.toggle_value(&mut self.settings.search_zoom, "Zoom to result")
+                        .on_hover_text("Off: centre on the result without zooming");
+                    ui.add(
+                        egui::DragValue::new(&mut st.columns)
+                            .range(1..=3)
+                            .prefix("Columns: "),
+                    )
+                    .on_hover_text("Search up to three names side by side");
+                });
                 ui.label(
-                    RichText::new("Up and Down to choose, Enter to go, Esc to close")
+                    RichText::new("Up / Down to choose · Enter jumps · Esc closes")
                         .small()
                         .weak(),
                 );
@@ -2225,6 +2581,7 @@ impl FreeBv {
             open = false;
         }
         st.open = open;
+        self.hover_search = preview.filter(|_| open);
         self.actions.extend(acts);
 
         fn pick(h: Hit, acts: &mut Vec<Action>) {
@@ -2239,6 +2596,10 @@ impl FreeBv {
                 Hit::Net(n) => {
                     acts.push(Action::SelectNet(n));
                     acts.push(Action::ZoomNet(n));
+                }
+                Hit::Pin(p) => {
+                    acts.push(Action::SelectPin(p));
+                    acts.push(Action::ZoomPin(p));
                 }
             }
         }
@@ -2478,23 +2839,284 @@ impl FreeBv {
     }
 
     fn error_window(&mut self, ctx: &egui::Context) {
-        let Some(err) = self.error.clone() else {
+        let Some((path, err)) = self.error.clone() else {
             return;
         };
         let mut open = true;
-        egui::Window::new("Could not open file")
+        let mut close = false;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        egui::Window::new("Could not open the file")
             .open(&mut open)
             .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width(420.0)
             .show(ctx, |ui| {
-                ui.label(err);
-                if ui.button("OK").clicked() {
-                    self.error = None;
-                }
+                let theme = crate::theme::Theme::of(ui);
+                ui.label(RichText::new(&name).heading().strong());
+                ui.label(RichText::new(path.display().to_string()).small().weak());
+                ui.add_space(6.0);
+                ui.label(RichText::new(capitalise(&err)).color(theme.danger));
+                ui.add_space(4.0);
+                ui.label(error_hint(&path, &err));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Open another file…").clicked() {
+                        self.actions.push(Action::OpenDialog);
+                        close = true;
+                    }
+                    if !self.recent.is_empty() && ui.button("Open the last board").clicked() {
+                        self.actions.push(Action::Open(self.recent[0].clone()));
+                        close = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
             });
-        if !open {
+        if !open || close || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.error = None;
         }
     }
+
+    fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        if !self.show_shortcuts {
+            return;
+        }
+        let mut open = true;
+        let cmd = |k: Key| ctx.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k));
+        let groups: [(&str, Vec<(String, &str)>); 4] = [
+            (
+                "Files and windows",
+                vec![
+                    (cmd(Key::O), "Open a board"),
+                    (cmd(Key::F), "Find part, net or pin"),
+                    ("/".into(), "Find (when the board has focus)"),
+                    (cmd(Key::M), "Multisearch: nets shared by parts"),
+                    (cmd(Key::Comma), "Settings"),
+                    ("F12".into(), "Screenshot"),
+                    ("F1  or  ?".into(), "This list"),
+                ],
+            ),
+            (
+                "View",
+                vec![
+                    ("F  /  Home".into(), "Fit the board"),
+                    ("+  -".into(), "Zoom (Shift: bigger steps)"),
+                    ("Wheel".into(), "Zoom at the pointer"),
+                    ("Drag".into(), "Pan (left or right button)"),
+                    ("Arrows".into(), "Pan (Shift: faster)"),
+                    (",  .".into(), "Rotate left / right"),
+                    ("Space, middle click".into(), "Flip to the other side"),
+                    ("V".into(), "Flip vertically"),
+                    ("M".into(), "Mirror"),
+                    ("B".into(), "Butterfly: both sides at once"),
+                    ("H".into(), "Hidden parts: hide / dim / show"),
+                ],
+            ),
+            (
+                "Selecting",
+                vec![
+                    ("Click pin".into(), "Select its net"),
+                    ("Click part".into(), "Select the part"),
+                    ("Ctrl/Shift+click".into(), "Add a part to the selection"),
+                    ("Right click".into(), "Find in schematic (Shift: menu)"),
+                    ("Esc".into(), "Clear the selection"),
+                    ("Up Down Enter".into(), "Pick a search result and jump"),
+                ],
+            ),
+            (
+                "Schematic",
+                vec![
+                    ("Right click a name".into(), "Select it on the board"),
+                    ("F3  /  Shift+F3".into(), "Next / previous hit"),
+                    ("PgUp  PgDn".into(), "Previous / next page"),
+                ],
+            ),
+        ];
+        egui::Window::new("Keyboard shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.columns(2, |cols| {
+                    for (i, (title, rows)) in groups.iter().enumerate() {
+                        let ui = &mut cols[if i == 0 || i == 3 { 0 } else { 1 }];
+                        ui.label(RichText::new(*title).strong());
+                        egui::Grid::new(("keys", i))
+                            .num_columns(2)
+                            .spacing([16.0, 4.0])
+                            .show(ui, |ui| {
+                                for (k, what) in rows {
+                                    ui.label(
+                                        RichText::new(k)
+                                            .monospace()
+                                            .background_color(ui.visuals().code_bg_color),
+                                    );
+                                    ui.label(*what);
+                                    ui.end_row();
+                                }
+                            });
+                        ui.add_space(10.0);
+                    }
+                });
+            });
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.show_shortcuts = false;
+        }
+    }
+}
+
+/// One line about the item under the pointer, for the status bar.
+fn hover_summary(scene: &Scene, item: Item) -> String {
+    let b = &scene.board;
+    let net = |n: Option<NetId>| n.map(|n| b.net(n).name.as_str()).unwrap_or("not connected");
+    match item {
+        Item::Pin(pin) => {
+            let p = b.pin(pin);
+            let mut s = format!("{}.{}", b.part(p.part).name, p.number);
+            if let Some(name) = p.name.as_ref().filter(|n| **n != p.number) {
+                s.push_str(&format!(" ({name})"));
+            }
+            s.push_str(&format!("  ·  {}", net(p.net)));
+            s
+        }
+        Item::Part(id) => {
+            let part = b.part(id);
+            match &part.value {
+                Some(v) => format!("{}  {}", part.name, v),
+                None => part.name.clone(),
+            }
+        }
+        Item::Via(i) => format!("Via  ·  {}", net(b.vias[i].net)),
+        Item::Nail(i) => format!(
+            "Test point {}  ·  {}",
+            b.nails[i].probe,
+            net(b.nails[i].net)
+        ),
+    }
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// What the user can do about a load error.
+fn error_hint(path: &Path, err: &str) -> String {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let formats: Vec<&str> = freebv_formats::Format::ALL
+        .iter()
+        .map(|f| f.name())
+        .collect();
+    let later = match ext.as_str() {
+        "kicad_pcb" => Some("KiCad"),
+        "asc" => Some("PADS ASCII"),
+        "hyp" => Some("HyperLynx"),
+        "epro" => Some("EasyEDA Pro"),
+        "tvw" => Some("Tebo TVW"),
+        "cad" | "brd" | "bvr" | "bdv" | "fz" => None,
+        _ => None,
+    };
+    if err.starts_with("unrecognised") {
+        match later {
+            Some(f) => format!(
+                "{f} files are not supported yet. FreeBV reads {}.",
+                formats.join(", ")
+            ),
+            None => format!(
+                "This does not look like a boardview file FreeBV knows. It reads {}.",
+                formats.join(", ")
+            ),
+        }
+    } else if err.starts_with("could not read") {
+        "Check that the file still exists and that you can read it.".into()
+    } else {
+        "The file may be damaged, or written by an exporter FreeBV does not handle yet. \
+         If other viewers open it, please report it with the file."
+            .into()
+    }
+}
+
+/// One search result: a coloured kind tag, the name, and a detail.
+fn result_row(
+    ui: &mut egui::Ui,
+    board: &freebv_core::Board,
+    h: Hit,
+    current: bool,
+) -> egui::Response {
+    let theme = crate::theme::Theme::of(ui);
+    let (tag, color, name, detail) = match h {
+        Hit::Part(p) => {
+            let part = board.part(p);
+            let mut d = Vec::new();
+            if let Some(v) = &part.value {
+                d.push(v.clone());
+            }
+            d.push(format!("{} pins", part.pins.len()));
+            if part.side == Side::Bottom {
+                d.push("bottom".into());
+            }
+            ("PART", theme.part, part.name.clone(), d.join(" · "))
+        }
+        Hit::Net(n) => {
+            let net = board.net(n);
+            (
+                "NET",
+                theme.net,
+                net.name.clone(),
+                format!("{} pins", net.pins.len()),
+            )
+        }
+        Hit::Pin(p) => {
+            let net = board.pin_net_name(p).unwrap_or("not connected").to_string();
+            ("PIN", theme.pin, h.name(board), net)
+        }
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    job.append(
+        tag,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::monospace(small.size),
+            color,
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    job.append(
+        &name,
+        8.0,
+        egui::TextFormat {
+            font_id: body,
+            color: ui.visuals().strong_text_color(),
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    job.append(
+        &detail,
+        10.0,
+        egui::TextFormat {
+            font_id: small,
+            color: ui.visuals().weak_text_color(),
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    ui.add(egui::Button::selectable(current, job).min_size(Vec2::new(ui.available_width(), 0.0)))
 }
 
 /// A label that copies its text when clicked.
@@ -2547,7 +3169,12 @@ fn item_tooltip(ui: &mut egui::Ui, scene: &Scene, item: Item) {
                 b.pin_net_name(pin).unwrap_or("not connected")
             ));
             if let Some(net) = p.net {
-                ui.label(format!("{} pins on this net", b.net(net).pins.len()));
+                let n = b.net(net).pins.len();
+                ui.label(if n == 1 {
+                    "Only pin on this net".to_string()
+                } else {
+                    format!("{n} pins on this net")
+                });
             }
             if let Some(probe) = p.probe {
                 ui.label(format!("Probe: {probe}"));
@@ -2826,6 +3453,10 @@ impl eframe::App for FreeBv {
         self.save_to(storage);
     }
 }
+
+#[cfg(test)]
+#[path = "shots.rs"]
+mod shots;
 
 #[cfg(test)]
 mod tests {
@@ -3128,6 +3759,57 @@ mod tests {
             app.apply(&ctx, Action::ClearSelection);
             assert!(app.sel.net.is_none());
         }
+    }
+
+    /// The polish features: F1 sheet, `/` search, jumping to a pin by
+    /// typing PART.PIN, opening a recent board from the start page, and no
+    /// empty schematic pane taking room from the board.
+    #[test]
+    fn shortcuts_pin_search_and_start_page() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            recent: vec![path.clone()],
+            ..FreeBv::default()
+        };
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![key(Key::F1, Modifiers::NONE)]);
+        assert!(app.show_shortcuts);
+        frame(&mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(!app.show_shortcuts);
+
+        // The start page lists the recent board; open it as its button does.
+        app.actions.push(Action::Open(app.recent[0].clone()));
+        frame(&mut app, vec![]);
+        run_until_loaded(&mut app, &ctx);
+        assert!(app.scene.is_some());
+        assert_eq!(app.title, "meadow-f7-micro.cad - FreeBV");
+        // No PDF is next to this board: the board gets the whole width.
+        assert!(app.sch.path.is_none());
+        assert!(app.main_vp.0.width() > 900.0, "{:?}", app.main_vp);
+
+        frame(&mut app, vec![key(Key::Slash, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        assert!(app.search.open);
+        frame(&mut app, vec![Event::Text("U4.37".into())]);
+        frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        let scene = app.scene.as_ref().unwrap();
+        let pin = app.sel.pin.expect("pin selected");
+        let p = scene.board.pin(pin);
+        assert_eq!(scene.board.part(p.part).name, "U4");
+        assert_eq!(p.number, "37");
+        assert_eq!(app.sel.net, p.net);
     }
 
     #[test]

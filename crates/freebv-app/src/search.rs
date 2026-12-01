@@ -1,21 +1,31 @@
 //! Part and net search, kept free of UI code so it can be tested.
 
-use freebv_core::{Board, NetId, PartId};
+use freebv_core::{Board, NetId, PartId, PinId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum MatchMode {
+    /// Exact, then prefix, then contains, then names that match once
+    /// separators are ignored (`pp3v3s5` finds `PP3V3_S5`), then fuzzy
+    /// (the letters in order, `u4vc` finds `U4_VCC`).
     #[default]
+    Smart,
     Substring,
     Prefix,
     Exact,
 }
 
 impl MatchMode {
-    pub const ALL: [MatchMode; 3] = [MatchMode::Substring, MatchMode::Prefix, MatchMode::Exact];
+    pub const ALL: [MatchMode; 4] = [
+        MatchMode::Smart,
+        MatchMode::Substring,
+        MatchMode::Prefix,
+        MatchMode::Exact,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
+            MatchMode::Smart => "Smart (fuzzy)",
             MatchMode::Substring => "Contains",
             MatchMode::Prefix => "Starts with",
             MatchMode::Exact => "Exact",
@@ -27,27 +37,60 @@ impl MatchMode {
 pub enum Hit {
     Part(PartId),
     Net(NetId),
+    /// A pin typed as `PART.PIN` (also `PART-PIN` or `PART PIN`).
+    Pin(PinId),
 }
 
 impl Hit {
-    pub fn name(self, board: &Board) -> &str {
+    pub fn name(self, board: &Board) -> String {
         match self {
-            Hit::Part(p) => &board.part(p).name,
-            Hit::Net(n) => &board.net(n).name,
+            Hit::Part(p) => board.part(p).name.clone(),
+            Hit::Net(n) => board.net(n).name.clone(),
+            Hit::Pin(p) => {
+                let pin = board.pin(p);
+                format!("{}.{}", board.part(pin.part).name, pin.number)
+            }
         }
     }
 }
 
-fn matches(name: &str, query: &str, mode: MatchMode) -> Option<u8> {
+/// Lowercase with `_ - / . space` removed, for separator-blind matching.
+fn squash(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '_' | '-' | '/' | '.' | ' ' | '\\'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Fuzzy score: every query character appears in order. Lower is better;
+/// tight, early matches score best. `None` if it does not match.
+fn fuzzy(name: &str, query: &str) -> Option<u32> {
+    let mut score = 0u32;
+    let mut last: Option<usize> = None;
+    let mut chars = name.char_indices();
+    for q in query.chars() {
+        let (i, _) = chars.by_ref().find(|(_, c)| *c == q)?;
+        score += match last {
+            None => i as u32,
+            Some(l) => (i - l - 1) as u32 * 2,
+        };
+        last = Some(i);
+    }
+    Some(score)
+}
+
+/// Rank of `name` for `query` (already lowercased). Lower is better.
+fn matches(name: &str, query: &str, squashed: &str, mode: MatchMode) -> Option<u32> {
     let n = name.to_lowercase();
     if n == query {
         return Some(0);
     }
+    let prefix = n.starts_with(query);
     match mode {
         MatchMode::Exact => None,
-        MatchMode::Prefix => n.starts_with(query).then_some(1),
+        MatchMode::Prefix => prefix.then_some(1),
         MatchMode::Substring => {
-            if n.starts_with(query) {
+            if prefix {
                 Some(1)
             } else if n.contains(query) {
                 Some(2)
@@ -55,11 +98,68 @@ fn matches(name: &str, query: &str, mode: MatchMode) -> Option<u8> {
                 None
             }
         }
+        MatchMode::Smart => {
+            if prefix {
+                return Some(1);
+            }
+            if n.contains(query) {
+                return Some(2);
+            }
+            if squashed.is_empty() {
+                return None;
+            }
+            let sn = squash(name);
+            if sn == squashed {
+                return Some(3);
+            }
+            if sn.contains(squashed) {
+                return Some(4);
+            }
+            // Fuzzy matches need a few characters, or everything matches.
+            if squashed.chars().count() < 3 {
+                return None;
+            }
+            fuzzy(&sn, squashed).map(|f| 10 + f.min(10_000))
+        }
     }
 }
 
+/// `U4.37`, `U4-37` or `U4 37` as a pin, when the part and pin exist.
+fn pin_query(board: &Board, query: &str) -> Option<PinId> {
+    let q = query.trim();
+    for sep in ['.', '-', ' ', ':'] {
+        let Some((part, pin)) = q.rsplit_once(sep) else {
+            continue;
+        };
+        let (part, pin) = (part.trim(), pin.trim());
+        if part.is_empty() || pin.is_empty() {
+            continue;
+        }
+        let Some(p) = board
+            .parts
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(part))
+        else {
+            continue;
+        };
+        let found = board.parts[p].pins.iter().copied().find(|&id| {
+            let pn = board.pin(id);
+            pn.number.eq_ignore_ascii_case(pin)
+                || pn
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(pin))
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 /// Case-insensitive search. Results come exact match first, then prefix
-/// matches, then the rest, shorter names before longer ones.
+/// matches, then the rest, shorter names before longer ones. A query naming
+/// a pin (`U4.37`) puts that pin first.
 pub fn search(
     board: &Board,
     query: &str,
@@ -72,17 +172,21 @@ pub fn search(
     if q.is_empty() {
         return Vec::new();
     }
-    let mut ranked: Vec<(u8, usize, Hit)> = Vec::new();
+    let squashed = squash(&q);
+    let mut ranked: Vec<(u32, usize, Hit)> = Vec::new();
     if parts {
+        if let Some(pin) = pin_query(board, &q) {
+            ranked.push((0, 0, Hit::Pin(pin)));
+        }
         for (i, p) in board.parts.iter().enumerate() {
-            if let Some(rank) = matches(&p.name, &q, mode) {
+            if let Some(rank) = matches(&p.name, &q, &squashed, mode) {
                 ranked.push((rank, p.name.len(), Hit::Part(PartId(i as u32))));
             }
         }
     }
     if nets {
         for (i, n) in board.nets.iter().enumerate() {
-            if let Some(rank) = matches(&n.name, &q, mode) {
+            if let Some(rank) = matches(&n.name, &q, &squashed, mode) {
                 ranked.push((rank, n.name.len(), Hit::Net(NetId(i as u32))));
             }
         }
@@ -90,7 +194,7 @@ pub fn search(
     ranked.sort_by(|a, b| {
         a.0.cmp(&b.0)
             .then(a.1.cmp(&b.1))
-            .then_with(|| a.2.name(board).cmp(b.2.name(board)))
+            .then_with(|| a.2.name(board).cmp(&b.2.name(board)))
     });
     ranked.truncate(limit);
     ranked.into_iter().map(|(_, _, h)| h).collect()
@@ -197,6 +301,44 @@ mod tests {
             ["SDA"]
         );
         assert!(search(&b, "  ", MatchMode::Substring, true, true, 10).is_empty());
+    }
+
+    #[test]
+    fn smart_mode_ignores_separators_and_is_fuzzy() {
+        let mut bb = BoardBuilder::new();
+        let u = bb.add_part(PartSpec::new("U4", Side::Top));
+        bb.add_pin(
+            u,
+            PinSpec::at(Point::new(0.0, 0.0))
+                .net("PP3V3_S5")
+                .number("37"),
+        );
+        bb.add_pin(
+            u,
+            PinSpec::at(Point::new(10.0, 0.0))
+                .net("/power/VCC_CORE")
+                .number("A1"),
+        );
+        bb.add_pin(u, PinSpec::at(Point::new(20.0, 0.0)).net("GND").number("2"));
+        let b = bb.finish();
+        let names = |q: &str| {
+            search(&b, q, MatchMode::Smart, true, true, 10)
+                .iter()
+                .map(|h| h.name(&b))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("pp3v3s5"), ["PP3V3_S5"]);
+        assert_eq!(names("vcccore"), ["/power/VCC_CORE"]);
+        assert_eq!(names("vccr"), ["/power/VCC_CORE"]);
+        // Plain substring hits still come before fuzzy ones.
+        assert_eq!(names("gnd"), ["GND"]);
+        // Two letters are too few for fuzzy matching.
+        assert!(names("zq").is_empty());
+        // Part.pin jumps to the pin.
+        assert_eq!(names("u4.37")[0], "U4.37");
+        assert_eq!(names("U4-a1")[0], "U4.A1");
+        assert_eq!(names("U4 2")[0], "U4.2");
+        assert!(!names("U4.99").contains(&"U4.99".to_string()));
     }
 
     #[test]

@@ -300,6 +300,9 @@ pub fn draw_board(
     // Pins.
     let net_pin_count = hl.net.map(|n| board.net(n).pins.len()).unwrap_or(0);
     if layers.pins {
+        // Pins smaller than a few pixels go into one mesh: a zoomed-out big
+        // board has tens of thousands of them.
+        let mut dots = Mesh::default();
         scene.pins_in(visible, &mut ids);
         for &i in &ids {
             let id = PinId(i);
@@ -341,9 +344,8 @@ pub fn draw_board(
                 }
             } else if rp < 1.5 {
                 let h = rp.max(0.75);
-                painter.rect_filled(
+                dots.add_colored_rect(
                     egui::Rect::from_center_size(c, egui::vec2(h * 2.0, h * 2.0)),
-                    0.0,
                     color,
                 );
             } else if layers.pin_fill {
@@ -374,6 +376,9 @@ pub fn draw_board(
             if rp >= settings.pin_label_px {
                 draw_pin_labels(&painter, scene, settings, pal, id, c, rp, alpha);
             }
+        }
+        if !dots.is_empty() {
+            painter.add(Shape::mesh(dots));
         }
     }
 

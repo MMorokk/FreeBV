@@ -71,6 +71,13 @@ cargo run -p freebv-app -- convert path/to/board.cad out.bvr
 Sample-board tests read from `tests/fixtures/`, or from the folder in the
 `FREEBV_FIXTURES` environment variable. They skip when the files are missing.
 
+Screenshots of the whole UI on the sample boards, drawn on the CPU (no GPU
+or display needed):
+
+```sh
+FREEBV_SHOT_DIR=/tmp/shots cargo test -p freebv-app --release app::shots::shots -- --ignored
+```
+
 ### pdfium (for schematics)
 
 The schematic pane renders PDFs with [pdfium](https://pdfium.googlesource.com/pdfium/)
@@ -97,21 +104,30 @@ without pdfium, unless `FREEBV_REQUIRE_PDFIUM` is set (CI sets it).
 | Pan | drag (left or right button) | arrow keys, Shift for bigger steps |
 | Zoom | wheel or pinch | `+` / `-`, Shift for large steps |
 | Fit board | | `F` or `Home` |
-| Rotate 90 degrees | | `<` / `>` |
+| Rotate 90 degrees | | `,` / `.` (or `<` / `>`) |
 | Flip side | middle click (around the pointer) | `Space` |
 | Flip vertical / mirror | | `V` / `M` |
 | Butterfly view (both sides) | | `B` |
 | Select a net | click a pin | |
 | Select parts | click a part, Ctrl+click to add | `Esc` clears |
 | Context menu | right click | |
-| Search parts and nets | | `Ctrl+F` |
+| Find a part, net or pin | | `Ctrl+F` or `/` |
 | Multisearch (nets shared by parts) | | `Ctrl+M` |
 | Cycle hidden parts (hidden, inactive, active) | | `H` |
 | Screenshot to PNG | | `Ctrl+PrintScreen` or `F12` |
 | Settings | | `Ctrl+,` |
+| Every shortcut | the `?` button | `F1` or `?` |
 
-Files open from File > Open, the recent-files list, drag and drop, or the
-command line. A photo named `<board>-top.jpg` or `<board>-bottom.jpg` (or
+Search matches as you type. The default Smart mode puts exact names first,
+then names that start with or contain the text, then names that match with
+separators ignored (`pp3v3s5` finds `PP3V3_S5`), then fuzzy matches (the
+letters in order). Type `U4.37` (or `U4-37`) to jump to a pin. Up and Down
+pick a result, which is outlined on the board, and Enter jumps to it. The
+status bar names whatever is under the pointer straight away; the tooltip
+adds detail.
+
+Files open from the start page's recent boards, File > Open, drag and drop,
+or the command line. A photo named `<board>-top.jpg` or `<board>-bottom.jpg` (or
 `.png`) next to the board file is shown under that side. Settings and recent
 files are saved between runs.
 

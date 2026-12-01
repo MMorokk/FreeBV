@@ -16,6 +16,9 @@ mod scene;
 mod schematic;
 mod search;
 mod settings;
+#[cfg(test)]
+mod softshot;
+mod theme;
 
 use std::path::Path;
 use std::process::ExitCode;
