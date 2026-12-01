@@ -81,6 +81,36 @@ const EXPECTED: &[(&str, Format, usize, usize, usize)] = &[
     ("pads-asc/ClaySight_MK1.asc", Format::Pads, 36, 140, 32),
     ("pads-asc/LCORE_2.asc", Format::Pads, 30, 74, 14),
     ("pads-asc/TMS1mmX19.asc", Format::Pads, 373, 1760, 346),
+    ("hyperlynx/LCRDT-Tester.hyp", Format::HyperLynx, 13, 62, 32),
+    (
+        "hyperlynx/oshw-active-probe-input.hyp",
+        Format::HyperLynx,
+        16,
+        48,
+        10,
+    ),
+    (
+        "ipc2581/hexberry-v-20q100.zip",
+        Format::Ipc2581,
+        193,
+        620,
+        114,
+    ),
+    // Fetched by fetch-external.sh; skipped when not downloaded.
+    (
+        "external/CutiePi_V2_3.brd.alg",
+        Format::Allegro,
+        296,
+        1064,
+        241,
+    ),
+    (
+        "external/BeagleBone-AI.brd.alg",
+        Format::Allegro,
+        716,
+        3135,
+        595,
+    ),
 ];
 
 #[test]
@@ -89,8 +119,9 @@ fn sample_counts() {
         let Some(b) = load(rel, format) else { continue };
         let s = b.summary();
         assert_eq!((s.parts, s.pins, s.nets), (parts, pins, nets), "{rel}");
+        // The Altium HyperLynx export has no board outline.
         assert!(
-            !b.outline_is_generated,
+            !b.outline_is_generated || rel.contains("oshw-active-probe"),
             "{rel}: expected an outline in the file"
         );
     }
@@ -188,6 +219,14 @@ const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
     ("pads-asc/ClaySight_MK1.asc", Format::Pads, 0, 273),
     ("pads-asc/LCORE_2.asc", Format::Pads, 16, 50),
     ("pads-asc/TMS1mmX19.asc", Format::Pads, 0, 1211),
+    ("ipc2581/hexberry-v-20q100.zip", Format::Ipc2581, 230, 1132),
+    ("external/CutiePi_V2_3.brd.alg", Format::Allegro, 1146, 4308),
+    (
+        "external/BeagleBone-AI.brd.alg",
+        Format::Allegro,
+        1711,
+        1198,
+    ),
 ];
 
 /// CAD samples carry pad shapes, vias and silkscreen. Pads must be the
@@ -301,7 +340,12 @@ fn assert_same_pins(a: &Board, b: &Board, tolerance: f64, what: &str) -> usize {
             "{what}: {part}.{number} is {:.1} mil off",
             best.position.distance(want)
         );
-        assert_eq!(net(a, p), net(b, best), "{what}: {part}.{number} net");
+        // Some exporters leave out single-pin nets (KiCad's "unconnected-"
+        // nets in IPC-2581); a pin with no net there may have one alone here.
+        let lone = p.net.is_none() && best.net.is_some_and(|n| b.net(n).pins.len() == 1);
+        if !lone {
+            assert_eq!(net(a, p), net(b, best), "{what}: {part}.{number} net");
+        }
         matched += 1;
     }
     matched
@@ -327,6 +371,19 @@ fn kicad_matches_its_exports() {
         let n = assert_same_pins(&k, &cad, 0.5, "meadow");
         assert!(n >= 700, "{n}");
     }
+}
+
+/// The HEXBERRY IPC-2581 export matches its GenCAD export pin for pin.
+#[test]
+fn ipc2581_matches_gencad() {
+    let (Some(ipc), Some(cad)) = (
+        load("ipc2581/hexberry-v-20q100.zip", Format::Ipc2581),
+        load("gencad/hexberry-v-20q100.cad", Format::GenCad),
+    ) else {
+        return;
+    };
+    let n = assert_same_pins(&ipc, &cad, 0.5, "hexberry");
+    assert!(n >= 600, "{n}");
 }
 
 /// In PADS files each routed connection names its two pins and starts and
@@ -440,4 +497,45 @@ fn eagle_wires_end_on_pins() {
         }
     }
     assert!(checked >= 20, "{checked}");
+}
+
+/// Seen from the top, pin numbers of packages run counter-clockwise. A board
+/// read with Y the wrong way round shows them clockwise.
+#[test]
+fn pin_numbers_run_counter_clockwise() {
+    for &(rel, format, ..) in EXPECTED {
+        let Some(b) = load(rel, format) else { continue };
+        let (mut ccw, mut cw) = (0, 0);
+        for part in &b.parts {
+            let mut pins: Vec<(u32, freebv_core::Point)> = part
+                .pins
+                .iter()
+                .filter_map(|&p| Some((b.pin(p).number.parse().ok()?, b.pin(p).position)))
+                .collect();
+            if pins.len() < 8 || pins.len() != part.pins.len() {
+                continue;
+            }
+            pins.sort_by_key(|p| p.0);
+            let area: f64 = pins
+                .iter()
+                .zip(pins.iter().cycle().skip(1))
+                .map(|((_, a), (_, c))| a.x * c.y - c.x * a.y)
+                .sum();
+            // Bottom-side parts are seen mirrored.
+            let area = if part.side == Side::Bottom {
+                -area
+            } else {
+                area
+            };
+            if area > 0.0 {
+                ccw += 1;
+            } else if area < 0.0 {
+                cw += 1;
+            }
+        }
+        assert!(
+            ccw >= cw,
+            "{rel}: {ccw} parts counter-clockwise, {cw} clockwise"
+        );
+    }
 }
