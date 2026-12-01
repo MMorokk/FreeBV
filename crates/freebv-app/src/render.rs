@@ -209,17 +209,22 @@ pub fn draw_board(
         painter.circle_stroke(o, 5.0, s);
     }
 
+    // Each part's opacity, or None when hidden. Worked out once here, not
+    // for every pin.
     let rules = settings.hide_rules();
-    let part_state = |id: PartId| -> Option<f32> {
-        match scene.parts[id.index()].hide_reason(&rules) {
+    let part_alpha: Vec<Option<f32>> = scene
+        .parts
+        .iter()
+        .map(|info| match info.hide_reason(&rules) {
             None => Some(1.0),
             Some(_) => match settings.hidden_mode {
                 HiddenMode::Hidden => None,
                 HiddenMode::ShownInactive => Some(pal.inactive_alpha),
                 HiddenMode::ShownActive => Some(1.0),
             },
-        }
-    };
+        })
+        .collect();
+    let part_state = |id: PartId| -> Option<f32> { part_alpha[id.index()] };
 
     // Parts.
     let mut ids = Vec::new();
@@ -580,13 +585,11 @@ fn draw_silkscreen(
                 } else if angle < -std::f32::consts::FRAC_PI_2 - 0.01 {
                     angle += std::f32::consts::PI;
                 }
-                let galley =
-                    painter.layout_no_wrap(t.text.clone(), FontId::proportional(size), color);
+                let (mut shape, size) = text_shape(painter, &t.text, size, color);
                 // Centre the rotated galley on the anchor.
-                let half = galley.size() / 2.0;
                 let rot = egui::emath::Rot2::from_angle(angle);
-                let pos = a - rot * half;
-                painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(angle));
+                shape.pos = a - rot * (size / 2.0);
+                painter.add(shape.with_angle(angle));
             }
         }
     }
@@ -637,11 +640,12 @@ fn draw_pin_labels(
     let total = size * 1.1 * lines.len() as f32;
     let mut y = c.y - total / 2.0 + size * 0.55;
     for line in lines {
-        painter.text(
+        board_text(
+            painter,
             Pos2::new(c.x, y),
             Align2::CENTER_CENTER,
             line,
-            FontId::proportional(size),
+            size,
             fade(pal.pin_text, alpha),
         );
         y += size * 1.1;
@@ -681,33 +685,80 @@ fn draw_part_label(
     // A dark halo keeps names readable over pins.
     let halo = fade(pal.background, 0.8 * alpha);
     for d in [egui::vec2(1.0, 1.0), egui::vec2(-1.0, -1.0)] {
-        painter.text(
+        board_text(
+            painter,
             name_pos + d,
             Align2::CENTER_CENTER,
             &part.name,
-            FontId::proportional(size),
+            size,
             halo,
         );
     }
-    painter.text(
+    board_text(
+        painter,
         name_pos,
         Align2::CENTER_CENTER,
         &part.name,
-        FontId::proportional(size),
+        size,
         color,
     );
     if let Some(v) = value {
         let vs = (size * 0.75).min(w / (v.chars().count().max(2) as f32 * 0.6));
         if vs >= 6.0 {
-            painter.text(
+            board_text(
+                painter,
                 c + egui::vec2(0.0, size * 0.6),
                 Align2::CENTER_CENTER,
                 v,
-                FontId::proportional(vs),
+                vs,
                 fade(pal.text, 0.75 * alpha),
             );
         }
     }
+}
+
+/// Largest font size board text is laid out at, in points. Bigger text is
+/// this size scaled up.
+const MAX_TEXT_STEP: f32 = 48.0;
+
+/// The font size board text of `size` points is laid out at: the nearest
+/// step of 2^(1/6) (about 12%), at most [`MAX_TEXT_STEP`].
+///
+/// Board text changes size continuously while zooming. Laying it out at
+/// the exact size made egui rasterise a new font size every frame, which
+/// filled its font atlas and re-uploaded the whole atlas to the GPU each
+/// frame: zooming a labelled board stuttered. With steps, a zoom reuses a
+/// few dozen sizes and their cached layouts.
+pub fn text_step(size: f32) -> f32 {
+    let q = 2f32.powf((size.max(1.0).log2() * 6.0).round() / 6.0);
+    q.min(MAX_TEXT_STEP)
+}
+
+/// A text shape at the origin that is `size` points tall on screen, laid
+/// out at [`text_step`] and scaled. Returns it with its on-screen size.
+fn text_shape(
+    painter: &Painter,
+    text: &str,
+    size: f32,
+    color: Color32,
+) -> (egui::epaint::TextShape, egui::Vec2) {
+    let step = text_step(size);
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(step), color);
+    let scale = size / step;
+    let mut shape = egui::epaint::TextShape::new(Pos2::ZERO, galley, color);
+    if (scale - 1.0).abs() > 1e-3 {
+        shape.transform(egui::emath::TSTransform::from_scaling(scale));
+    }
+    let on_screen = shape.galley.size();
+    (shape, on_screen)
+}
+
+/// Board text (labels that scale with the zoom), placed like
+/// [`Painter::text`].
+fn board_text(painter: &Painter, pos: Pos2, anchor: Align2, text: &str, size: f32, color: Color32) {
+    let (mut shape, on_screen) = text_shape(painter, text, size, color);
+    shape.pos = anchor.anchor_size(pos, on_screen).min;
+    painter.add(shape);
 }
 
 fn draw_grid(painter: &Painter, xf: &Xf, pal: &Palette) {
