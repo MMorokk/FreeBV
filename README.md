@@ -59,7 +59,10 @@ cargo run --release -p freebv-app -- path/to/board.brd
 
 Building the viewer and `freebv-pdf` needs Rust 1.95 or newer; the other
 library crates build with 1.80. On Linux the window uses Wayland or X11 at run time and needs no extra
-packages to build.
+packages to build. It runs natively on Wayland whenever `WAYLAND_DISPLAY` is
+set (drawing its own title bar where the compositor doesn't, as on GNOME) and
+falls back to X11 otherwise. To force X11/XWayland, start it with
+`WAYLAND_DISPLAY= freebv`.
 
 Try the parsers on a file:
 
