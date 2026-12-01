@@ -195,6 +195,9 @@ pub struct Settings {
     pub board_theme: BoardTheme,
     /// The user's own board colours, used by [`BoardTheme::Custom`].
     pub custom_palette: Option<crate::render::Palette>,
+    /// Filled in on new repair jobs.
+    pub technician: String,
+    pub technician_email: String,
 }
 
 /// Board colour schemes.
@@ -482,6 +485,8 @@ impl Default for Settings {
             reading_label_px: 15.0,
             board_theme: BoardTheme::Classic,
             custom_palette: None,
+            technician: String::new(),
+            technician_email: String::new(),
         }
     }
 }

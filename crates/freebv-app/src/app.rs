@@ -38,6 +38,7 @@ const SC_OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key:
 const SC_SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const SC_MULTI: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::M);
 const SC_SCREENSHOT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::PrintScreen);
+const SC_JOBS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
 const SC_LIBRARY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
 const SC_SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 
@@ -106,6 +107,7 @@ pub enum Action {
     /// Record the multimeter's stable reading on the selected net.
     RecordMeter,
     ShowLibrary,
+    ShowJobs,
     RecordReading {
         net: NetId,
         quantity: Quantity,
@@ -239,6 +241,7 @@ pub struct FreeBv {
     pub notes: Notes,
     meter: Meter,
     pub library: crate::library_ui::LibraryUi,
+    pub jobs: crate::jobs_ui::JobsUi,
     /// Text typed into the reading boxes, per quantity.
     reading_input: [String; 3],
 }
@@ -297,6 +300,7 @@ impl Default for FreeBv {
             notes: Notes::default(),
             meter: Meter::default(),
             library: Default::default(),
+            jobs: Default::default(),
             reading_input: Default::default(),
             title: String::new(),
         }
@@ -350,6 +354,7 @@ impl FreeBv {
         app.prune_recent();
         app.notes.store = freebv_store::Store::open_default();
         app.library.index = app.notes.store.as_ref().map(|s| s.library_path());
+        app.jobs.path = app.notes.store.as_ref().map(|s| s.jobs_path());
         app
     }
 
@@ -893,6 +898,7 @@ impl FreeBv {
             }
             Action::ShowShortcuts => self.show_shortcuts = !self.show_shortcuts,
             Action::ShowLibrary => self.library.show(),
+            Action::ShowJobs => self.jobs.show(),
             Action::ShowPartFind => {
                 self.sch.part_find.open = true;
                 if self.sch.part_find.folder.is_empty() {
@@ -1025,6 +1031,15 @@ impl FreeBv {
         self.library
             .window(&ctx, self.headless, board_path.as_deref(), &mut lib_acts);
         self.actions.extend(lib_acts);
+        let mut job_acts = Vec::new();
+        self.jobs.window(
+            &ctx,
+            board_path.as_deref(),
+            &self.settings.technician,
+            &self.settings.technician_email,
+            &mut job_acts,
+        );
+        self.actions.extend(job_acts);
         self.error_window(&ctx);
         self.fz_key_window(&ctx);
 
@@ -1289,7 +1304,7 @@ impl FreeBv {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        let (open, search, multi, shot, settings, library) = ctx.input_mut(|i| {
+        let (open, search, multi, shot, settings, library, jobs) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&SC_OPEN),
                 i.consume_shortcut(&SC_SEARCH),
@@ -1297,8 +1312,12 @@ impl FreeBv {
                 i.consume_shortcut(&SC_SCREENSHOT) || i.key_pressed(Key::F12),
                 i.consume_shortcut(&SC_SETTINGS),
                 i.consume_shortcut(&SC_LIBRARY),
+                i.consume_shortcut(&SC_JOBS),
             )
         });
+        if jobs {
+            self.actions.push(Action::ShowJobs);
+        }
         if library {
             self.actions.push(Action::ShowLibrary);
         }
@@ -1436,6 +1455,15 @@ impl FreeBv {
                         .clicked()
                     {
                         self.actions.push(Action::ShowLibrary);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Repair jobs…")
+                                .shortcut_text(ui.ctx().format_shortcut(&SC_JOBS)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowJobs);
                     }
                     ui.menu_button("Open recent", |ui| {
                         self.prune_recent();
@@ -3267,6 +3295,19 @@ impl FreeBv {
                         });
                         ui.checkbox(&mut t.jumpers, "Jumpers and net ties (JP, XW, SJ)");
                     });
+                egui::CollapsingHeader::new("Repair jobs")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        egui::Grid::new("tech").num_columns(2).show(ui, |ui| {
+                            ui.label("Technician");
+                            ui.text_edit_singleline(&mut s.technician);
+                            ui.end_row();
+                            ui.label("Email");
+                            ui.text_edit_singleline(&mut s.technician_email);
+                            ui.end_row();
+                        });
+                        ui.label(RichText::new("Filled in on new jobs.").small().weak());
+                    });
                 egui::CollapsingHeader::new("Multimeter")
                     .default_open(false)
                     .show(ui, |ui| {
@@ -3505,6 +3546,7 @@ impl FreeBv {
                     ("/".into(), "Find (when the board has focus)"),
                     (cmd(Key::M), "Multisearch: nets shared by parts"),
                     (cmd(Key::L), "Library: find boards and schematics"),
+                    (cmd(Key::J), "Repair jobs"),
                     (cmd(Key::Comma), "Settings"),
                     ("F12".into(), "Screenshot"),
                     ("F1  or  ?".into(), "This list"),
@@ -4941,6 +4983,43 @@ mod tests {
             app.scene.as_ref().map(|s| s.file_name()),
             Some("meadow-f7-micro.cad".to_string())
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn repair_jobs_window() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("freebv-jobs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.jobs.path = Some(tmp.join("jobs.json"));
+        app.settings.technician = "Sam".into();
+        app.open(path.clone());
+        run_until_loaded(&mut app, &ctx);
+        frame(&mut app, vec![key(Key::J, Modifiers::COMMAND)]);
+        frame(&mut app, vec![]);
+        assert!(app.jobs.open);
+        let id = app.jobs.new_job(Some(&path), "Sam", "");
+        frame(&mut app, vec![]);
+        let job = &app.jobs.jobs.jobs[0];
+        assert_eq!(job.id, id);
+        assert_eq!(job.title, "meadow-f7-micro");
+        assert_eq!(job.technician, "Sam");
+        let saved = freebv_store::jobs::Jobs::load(&tmp.join("jobs.json"));
+        assert_eq!(saved.jobs.len(), 1);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

@@ -394,6 +394,28 @@ fn shots() {
         s.idle(&mut app, 4);
         s.shoot(&mut app, name);
     }
+
+    // 14. Repair jobs.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    let board = fixture("bvr/arduino-uno-r3.bvr");
+    app.open(board.clone());
+    s.wait_loaded(&mut app);
+    app.jobs.show();
+    app.jobs.new_job(Some(&board), "Sam", "sam@example.com");
+    if let Some(j) = app.jobs.jobs.jobs.last_mut() {
+        j.title = "Uno clone, no USB".into();
+        j.complaint = "Not detected on USB, power LED on".into();
+        j.notes = "16U2 crystal Y1 not oscillating. Replaced Y1, works.".into();
+        j.status = freebv_store::jobs::JobStatus::Fixed;
+    }
+    app.jobs.new_job(Some(&board), "Sam", "");
+    if let Some(j) = app.jobs.jobs.jobs.last_mut() {
+        j.title = "Uno R3 #2, 5V short".into();
+        j.complaint = "Gets hot on USB power".into();
+    }
+    s.idle(&mut app, 6);
+    s.shoot(&mut app, "14-jobs");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.
