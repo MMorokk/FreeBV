@@ -1,0 +1,15 @@
+[package]
+name = "freebv-core"
+description = "Format-independent board model for FreeBV: parts, pins, nets, outline and sides."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+
+[lints]
+workspace = true
