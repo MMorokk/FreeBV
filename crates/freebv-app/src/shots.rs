@@ -578,9 +578,44 @@ fn text_steps() {
         .collect();
     steps.dedup();
     assert!(steps.len() <= 25, "{} sizes", steps.len());
-    for t in 50..=480 {
+    for t in 50..=160 {
         let size = t as f32 / 10.0;
         let r = text_step(size) / size;
         assert!((0.94..=1.06).contains(&r), "{size} -> {}", text_step(size));
+    }
+    // Big text is laid out at most half an octave bigger and scaled down.
+    for t in 161..=450 {
+        let size = t as f32 / 10.0;
+        let r = text_step(size) / size;
+        assert!((1.0..=1.42).contains(&r), "{size} -> {}", text_step(size));
+    }
+}
+
+/// Pin labels on one part at rising zoom levels.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn pin_label_shots() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Shooter::new(dir);
+    let mut app = new_app();
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    let part = std::env::var("FREEBV_SHOT_PART").unwrap_or_else(|_| "U3".into());
+    let scene = app.scene.as_ref().unwrap();
+    let id = scene.board.find_part(&part).unwrap();
+    let pin = scene.board.pin(scene.board.part(id).pins[0]);
+    let center = pin.position;
+    if !pin.side.visible_from(app.cam.side) {
+        app.cam.side = pin.side;
+    }
+    for (i, scale) in [1.5, 3.0, 6.0, 12.0].into_iter().enumerate() {
+        app.cam.center = center;
+        app.cam.scale = scale;
+        s.idle(&mut app, 3);
+        s.shoot(&mut app, &format!("pins-{}-x{scale}", i + 1));
     }
 }

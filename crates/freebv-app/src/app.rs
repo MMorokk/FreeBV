@@ -3016,6 +3016,16 @@ impl FreeBv {
                             ui.label("Net names from (px radius)");
                             ui.add(egui::Slider::new(&mut s.net_label_px, 5.0..=80.0));
                             ui.end_row();
+                            ui.label("Pin text size");
+                            ui.add(
+                                egui::Slider::new(&mut s.pin_text_scale, 0.5..=1.5)
+                                    .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                                    .custom_parser(|t| {
+                                        t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)
+                                    }),
+                            )
+                            .on_hover_text("100% fits pin labels inside the pad");
+                            ui.end_row();
                             ui.label("Tooltip delay (s)");
                             ui.add(egui::Slider::new(&mut s.tooltip_delay, 0.0..=2.0));
                             ui.end_row();

@@ -159,6 +159,8 @@ pub struct Settings {
     pub pin_label_px: f32,
     /// Net names appear once a pin is this many pixels in radius.
     pub net_label_px: f32,
+    /// Pin label size: 1.0 fills the pad, bigger may spill over it.
+    pub pin_text_scale: f32,
     pub auto_rotate: bool,
     pub auto_flip: bool,
     pub hide_mechanical: bool,
@@ -345,6 +347,7 @@ impl Default for Settings {
             tooltip_delay: 0.4,
             pin_label_px: 9.0,
             net_label_px: 30.0,
+            pin_text_scale: 1.0,
             auto_rotate: true,
             auto_flip: true,
             hide_mechanical: true,
