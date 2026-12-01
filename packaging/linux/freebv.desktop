@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FreeBV
+Comment=Free and open source PCB boardview viewer
+Exec=freebv %f
+Icon=freebv
+Terminal=false
+Categories=Development;Electronics;

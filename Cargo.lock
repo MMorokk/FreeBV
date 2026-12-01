@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "freebv-app"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "freebv-core",
  "freebv-formats",
@@ -12,11 +12,11 @@ dependencies = [
 
 [[package]]
 name = "freebv-core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "freebv-formats"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "freebv-core",
  "thiserror",
@@ -24,15 +24,15 @@ dependencies = [
 
 [[package]]
 name = "freebv-obd"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "freebv-pdf"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "freebv-store"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "proc-macro2"
