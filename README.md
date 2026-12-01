@@ -18,10 +18,14 @@ macOS also supported.
 | Boardview Raw 1 and 3 | `.bvr` | yes | BVR3 can also be written |
 | GenCAD 1.4 | `.cad` | yes | outline, parts, pins, nets, values |
 | ASUS FZ | `.fz` | yes | encrypted files need a key you supply, see below |
+| KiCad board (KiCad 4 and later) | `.kicad_pcb` | yes | pad shapes, vias, silkscreen, outline |
+| Eagle board, XML (Eagle 6 and later) | `.brd` | yes | pad shapes, vias, silkscreen, outline |
+| PADS PowerPCB / Layout ASCII | `.asc` | yes | pad shapes, vias, decal outlines, board outline |
 
 Formats are detected from file contents, not the extension, because several
-formats share `.brd` and `.cad`. Planned next: Teboview TVW, PADS
-ASCII, KiCad, Eagle, XZZ and more (see the feature spec).
+formats share `.brd` and `.cad`. Planned next: binary Eagle (5 and
+earlier), Allegro extracts, HyperLynx, IPC-2581, EasyEDA Pro, Teboview TVW,
+XZZ and more (see the feature spec).
 
 ### ASUS FZ keys
 
