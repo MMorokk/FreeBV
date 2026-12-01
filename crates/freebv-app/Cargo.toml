@@ -26,6 +26,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 png = "0.18"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
+ureq = "3"
 
 [lints]
 workspace = true

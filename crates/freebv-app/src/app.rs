@@ -12,6 +12,7 @@ use egui::{
 use freebv_core::{NetId, PartId, PinId, Point, Rect, Side};
 
 use crate::camera::{Camera, Xf};
+use crate::fz_key::{FzPrompt, PromptOutcome};
 use crate::render::{self, Highlight, Item, Palette};
 use crate::scene::Scene;
 use crate::search::{self, Hit, MatchMode};
@@ -115,7 +116,17 @@ struct MultiUi {
     focus: bool,
 }
 
-type LoadResult = Result<(Scene, [Option<ColorImage>; 2]), String>;
+/// Why a board could not be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    Message(String),
+    /// An encrypted FZ file needs a key; `rejected` if the given one failed.
+    FzKey {
+        rejected: bool,
+    },
+}
+
+type LoadResult = Result<(Scene, [Option<ColorImage>; 2]), LoadError>;
 
 /// The whole viewer.
 pub struct FreeBv {
@@ -132,6 +143,7 @@ pub struct FreeBv {
     hover_panel_net: Option<NetId>,
     loading: Option<(PathBuf, Receiver<LoadResult>)>,
     error: Option<String>,
+    fz_prompt: Option<FzPrompt>,
     search: SearchUi,
     multi: MultiUi,
     show_settings: bool,
@@ -170,6 +182,7 @@ impl Default for FreeBv {
             hover_panel_net: None,
             loading: None,
             error: None,
+            fz_prompt: None,
             search: SearchUi::default(),
             multi: MultiUi::default(),
             show_settings: false,
@@ -195,8 +208,13 @@ impl Default for FreeBv {
 }
 
 /// Reads, parses and prepares a board. Runs on a worker thread.
-pub fn load_scene(path: &Path) -> LoadResult {
-    let loaded = freebv_formats::load_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
+pub fn load_scene(path: &Path, options: &freebv_formats::LoadOptions) -> LoadResult {
+    use freebv_formats::Error;
+    let loaded = freebv_formats::load_path_with(path, options).map_err(|e| match e {
+        Error::FzKeyRequired => LoadError::FzKey { rejected: false },
+        Error::FzKeyRejected => LoadError::FzKey { rejected: true },
+        e => LoadError::Message(format!("{}: {e}", path.display())),
+    })?;
     let scene = Scene::new(loaded.board, path.to_path_buf(), loaded.format);
     Ok((scene, load_photos(path)))
 }
@@ -250,16 +268,33 @@ impl FreeBv {
     pub fn open(&mut self, path: PathBuf) {
         let (tx, rx) = channel();
         let p = path.clone();
+        let options = self.load_options();
         std::thread::spawn(move || {
-            let _ = tx.send(load_scene(&p));
+            let _ = tx.send(load_scene(&p, &options));
         });
         self.loading = Some((path, rx));
+    }
+
+    fn load_options(&self) -> freebv_formats::LoadOptions {
+        freebv_formats::LoadOptions {
+            fz_key: self
+                .settings
+                .fz_key
+                .as_deref()
+                .and_then(|t| freebv_formats::FzKey::parse(t).ok()),
+        }
     }
 
     /// Loads `path` on this thread. Used by tests.
     #[cfg(test)]
     pub fn open_now(&mut self, path: &Path) -> Result<(), String> {
-        let r = load_scene(path)?;
+        let r = load_scene(path, &self.load_options()).map_err(|e| match e {
+            LoadError::Message(m) => m,
+            LoadError::FzKey { rejected } => {
+                self.fz_prompt = Some(FzPrompt::new(path.to_path_buf(), rejected));
+                "FZ key needed".to_string()
+            }
+        })?;
         self.install(r.0, r.1);
         Ok(())
     }
@@ -609,6 +644,7 @@ impl FreeBv {
         self.settings_window(&ctx);
         self.about_window(&ctx);
         self.error_window(&ctx);
+        self.fz_key_window(&ctx);
 
         let actions = std::mem::take(&mut self.actions);
         for a in actions {
@@ -637,7 +673,12 @@ impl FreeBv {
                     self.loading = None;
                     self.install(scene, photos);
                 }
-                Ok(Err(e)) => {
+                Ok(Err(LoadError::FzKey { rejected })) => {
+                    let p = path.clone();
+                    self.loading = None;
+                    self.fz_prompt = Some(FzPrompt::new(p, rejected));
+                }
+                Ok(Err(LoadError::Message(e))) => {
                     let p = path.clone();
                     self.loading = None;
                     self.error = Some(e);
@@ -2009,9 +2050,23 @@ impl FreeBv {
                                 }
                             });
                     });
+                egui::CollapsingHeader::new("ASUS FZ key")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        if s.fz_key.is_some() {
+                            ui.label("A key is saved. Encrypted FZ files open with it.");
+                            if ui.button("Forget key").clicked() {
+                                s.fz_key = None;
+                            }
+                        } else {
+                            ui.label("No key saved. FreeBV asks for one when you open an encrypted FZ file.");
+                        }
+                    });
                 ui.separator();
                 if ui.button("Restore defaults").clicked() {
-                    *s = Settings::default();
+                    // Keep the user's FZ key; it is not a preference.
+                    let key = s.fz_key.take();
+                    *s = Settings { fz_key: key, ..Settings::default() };
                 }
             });
         self.show_settings = open;
@@ -2030,6 +2085,25 @@ impl FreeBv {
                 ui.hyperlink("https://github.com/MMorokk/FreeBV");
             });
         self.show_about = open;
+    }
+
+    fn fz_key_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = self.fz_prompt.as_mut() else {
+            return;
+        };
+        match prompt.show(ctx, self.headless) {
+            PromptOutcome::Open => {}
+            PromptOutcome::Cancel => self.fz_prompt = None,
+            PromptOutcome::UseKey(key) => self.use_fz_key(key),
+        }
+    }
+
+    /// Saves `key` and reopens the file the key prompt was for.
+    fn use_fz_key(&mut self, key: freebv_formats::FzKey) {
+        self.settings.fz_key = Some(key.to_text());
+        if let Some(prompt) = self.fz_prompt.take() {
+            self.open(prompt.path);
+        }
     }
 
     fn error_window(&mut self, ctx: &egui::Context) {
@@ -2292,6 +2366,96 @@ mod tests {
                 modifiers: Modifiers::NONE,
             },
         ]
+    }
+
+    /// A made-up FZ key. It is not the real one.
+    fn test_key() -> freebv_formats::FzKey {
+        freebv_formats::FzKey(std::array::from_fn(|i| {
+            (i as u32 + 7).wrapping_mul(0x0101_0101) ^ 0xa5a5_1234
+        }))
+    }
+
+    fn encrypted_fz(name: &str) -> PathBuf {
+        let content = "A!REFDES!CIC!SNAME!MIRROR!ROTATE!\nS!U1!IC!QFN!NO!0!\nS!C1!C!0402!YES!0!\n\
+                       A!NET_NAME!REFDES!PIN_NUMBER!PIN_NAME!PIN_X!PIN_Y!TEST_POINT!RADIUS!\n\
+                       S!VCC!U1!1!VDD!100!100!!5!\nS!GND!U1!2!GND!200!100!!5!\n\
+                       S!VCC!C1!1!1!100!300!!5!\nS!GND!C1!2!2!150!300!!5!\n";
+        let mut bytes = freebv_formats::fz::pack(content, "");
+        freebv_formats::fz::encrypt(&mut bytes, &test_key());
+        let dir = std::env::temp_dir().join(format!("freebv-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// Runs frames until the background load finishes.
+    fn run_until_loaded(app: &mut FreeBv, ctx: &egui::Context) {
+        for _ in 0..500 {
+            let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+            if app.loading.is_none() {
+                // One more frame so the windows draw.
+                let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+                out.textures_delta.clear();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("load did not finish");
+    }
+
+    #[test]
+    fn encrypted_fz_asks_for_key_then_opens() {
+        let path = encrypted_fz("needs-key.fz");
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+
+        app.open(path.clone());
+        run_until_loaded(&mut app, &ctx);
+        assert!(app.scene.is_none());
+        assert!(app.error.is_none(), "expected the key prompt, not an error");
+        let prompt = app.fz_prompt.as_mut().expect("key prompt");
+        assert!(!prompt.rejected);
+
+        prompt.set_text(&test_key().to_text());
+        let key = prompt.parsed().unwrap();
+        app.use_fz_key(key);
+        run_until_loaded(&mut app, &ctx);
+        assert!(app.fz_prompt.is_none());
+        let scene = app.scene.as_ref().expect("board opened");
+        assert_eq!(scene.board.parts.len(), 2);
+        assert!(app.settings.fz_key.is_some());
+
+        // The saved key opens the file directly next time.
+        let mut again = FreeBv {
+            headless: true,
+            settings: app.settings.clone(),
+            ..FreeBv::default()
+        };
+        again.open(path);
+        run_until_loaded(&mut again, &ctx);
+        assert!(again.scene.is_some() && again.fz_prompt.is_none());
+    }
+
+    #[test]
+    fn wrong_saved_fz_key_is_reported() {
+        let path = encrypted_fz("wrong-key.fz");
+        let ctx = egui::Context::default();
+        let mut wrong = test_key();
+        wrong.0[0] ^= 0x10;
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.settings.fz_key = Some(wrong.to_text());
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+        assert!(app.fz_prompt.as_ref().expect("key prompt").rejected);
+        assert!(app.scene.is_none());
     }
 
     /// Drives the whole UI headless over every sample board: selection,
