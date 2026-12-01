@@ -1,0 +1,20 @@
+[package]
+name = "freebv-app"
+description = "FreeBV boardview viewer application."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+freebv-core.workspace = true
+freebv-formats.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "freebv"
+path = "src/main.rs"

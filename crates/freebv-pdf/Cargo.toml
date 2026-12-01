@@ -1,0 +1,15 @@
+[package]
+name = "freebv-pdf"
+description = "PDF schematic rendering and search for FreeBV (not implemented yet)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+
+[lints]
+workspace = true
