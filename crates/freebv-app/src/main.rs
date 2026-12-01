@@ -12,6 +12,7 @@ mod export;
 mod icons;
 mod render;
 mod scene;
+mod schematic;
 mod search;
 mod settings;
 

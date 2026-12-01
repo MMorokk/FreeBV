@@ -12,6 +12,7 @@ authors.workspace = true
 [dependencies]
 freebv-core.workspace = true
 freebv-formats.workspace = true
+freebv-pdf = { workspace = true, features = ["serde"] }
 eframe = { version = "0.37", default-features = false, features = [
     "accesskit",
     "clipboard",

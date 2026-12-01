@@ -14,8 +14,9 @@ use freebv_core::{NetId, PartId, PinId, Point, Rect, Side};
 use crate::camera::{Camera, Xf};
 use crate::render::{self, Highlight, Item, Palette};
 use crate::scene::Scene;
+use crate::schematic::{SchAction, SchematicPane};
 use crate::search::{self, Hit, MatchMode};
-use crate::settings::{FlipAnchor, HiddenMode, MinimapPlace, Settings};
+use crate::settings::{Dock, FlipAnchor, HiddenMode, MinimapPlace, Settings};
 
 const MAX_RECENT: usize = 12;
 const MAX_HISTORY: usize = 50;
@@ -64,6 +65,16 @@ pub enum Action {
     ShowSearch,
     ShowMultisearch,
     ShowSettings,
+    /// Search the schematic for a board name. `source` says what it is
+    /// ("part R12").
+    FindInSchematic { text: String, source: String },
+    /// A name picked in the schematic: select it on the board.
+    PickFromSchematic(String),
+    OpenSchematicDialog,
+    OpenSchematic(PathBuf),
+    CloseSchematic,
+    ToggleSchematic,
+    ShowPartFind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +161,9 @@ pub struct FreeBv {
     toast: Option<(String, f64)>,
     actions: Vec<Action>,
     hover_since: Option<(Item, f64)>,
+    pub sch: SchematicPane,
+    /// A schematic to open on the next frame (needs the egui context).
+    pending_schematic: Option<PathBuf>,
     /// Set by tests and headless runs: never open native dialogs.
     pub headless: bool,
 }
@@ -189,6 +203,8 @@ impl Default for FreeBv {
             toast: None,
             actions: Vec::new(),
             hover_since: None,
+            sch: SchematicPane::default(),
+            pending_schematic: None,
             headless: false,
         }
     }
@@ -266,6 +282,7 @@ impl FreeBv {
 
     fn install(&mut self, scene: Scene, photos: [Option<ColorImage>; 2]) {
         let path = scene.path.clone();
+        let path_for_schematic = path.clone();
         self.recent.retain(|p| p != &path);
         self.recent.insert(0, path);
         self.recent.truncate(MAX_RECENT);
@@ -292,6 +309,36 @@ impl FreeBv {
         self.pending_photos = photos;
         self.pending_fit = true;
         self.error = None;
+        self.auto_schematic(&path_for_schematic);
+    }
+
+    /// Opens the schematic remembered for this board, or a PDF named like it.
+    fn auto_schematic(&mut self, board: &Path) {
+        let s = &self.settings.schematic;
+        let remembered = s
+            .per_board
+            .get(&board.to_string_lossy().into_owned())
+            .filter(|p| p.is_file())
+            .cloned();
+        let pick = remembered.or_else(|| {
+            if s.auto_load {
+                freebv_pdf::auto_schematic(board)
+            } else {
+                None
+            }
+        });
+        match pick {
+            Some(p) if self.sch.path.as_ref() != Some(&p) => {
+                self.pending_schematic = Some(p);
+            }
+            Some(_) => {}
+            None => {
+                // A schematic for another board makes no sense here.
+                if self.sch.is_open() {
+                    self.sch.close();
+                }
+            }
+        }
     }
 
     fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
