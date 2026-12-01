@@ -23,6 +23,7 @@
 //! | Eagle board (XML, version 6 and later) | `.brd` | [`eagle`] |
 //! | PADS PowerPCB ASCII | `.asc` | [`pads`] |
 //! | HyperLynx BoardSim | `.hyp` | [`hyperlynx`] |
+//! | IPC-2581 (plain or zipped) | `.xml`, `.zip`, `.cvg` | [`ipc2581`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
@@ -36,10 +37,12 @@ pub mod fz;
 pub mod gencad;
 mod geom;
 pub mod hyperlynx;
+pub mod ipc2581;
 pub mod kicad;
 pub mod pads;
 mod sexpr;
 mod text;
+mod zip;
 
 use std::fmt;
 use std::path::Path;
@@ -62,10 +65,11 @@ pub enum Format {
     Eagle,
     Pads,
     HyperLynx,
+    Ipc2581,
 }
 
 impl Format {
-    pub const ALL: [Format; 11] = [
+    pub const ALL: [Format; 12] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -77,6 +81,7 @@ impl Format {
         Format::Eagle,
         Format::Pads,
         Format::HyperLynx,
+        Format::Ipc2581,
     ];
 
     pub fn name(self) -> &'static str {
@@ -92,6 +97,7 @@ impl Format {
             Format::Eagle => "Eagle",
             Format::Pads => "PADS ASCII",
             Format::HyperLynx => "HyperLynx",
+            Format::Ipc2581 => "IPC-2581",
         }
     }
 
@@ -107,6 +113,7 @@ impl Format {
             Format::Eagle => &["brd"],
             Format::Pads => &["asc"],
             Format::HyperLynx => &["hyp"],
+            Format::Ipc2581 => &["xml", "cvg", "zip"],
         }
     }
 
@@ -130,6 +137,7 @@ impl Format {
             Format::Eagle => eagle::parse(bytes),
             Format::Pads => pads::parse(bytes),
             Format::HyperLynx => hyperlynx::parse(bytes),
+            Format::Ipc2581 => ipc2581::parse(bytes),
         }
     }
 }
@@ -188,6 +196,8 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         Some(Format::Eagle)
     } else if pads::is_pads(bytes) {
         Some(Format::Pads)
+    } else if ipc2581::is_ipc2581(bytes) {
+        Some(Format::Ipc2581)
     } else if hyperlynx::is_hyperlynx(bytes) {
         Some(Format::HyperLynx)
     } else if gencad::is_gencad(bytes) {
@@ -265,7 +275,8 @@ mod tests {
     /// Truncated or corrupted input must give an error, never a panic.
     #[test]
     fn no_panics_on_damaged_input() {
-        let samples: [&[u8]; 8] = [
+        let samples: [&[u8]; 9] = [
+            ipc2581::tests::SAMPLE.as_bytes(),
             hyperlynx::tests::SAMPLE.as_bytes(),
             brd::tests::SAMPLE.as_bytes(),
             kicad::tests::SAMPLE.as_bytes(),

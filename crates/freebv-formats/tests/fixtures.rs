@@ -89,6 +89,13 @@ const EXPECTED: &[(&str, Format, usize, usize, usize)] = &[
         48,
         10,
     ),
+    (
+        "ipc2581/hexberry-v-20q100.zip",
+        Format::Ipc2581,
+        193,
+        620,
+        114,
+    ),
 ];
 
 #[test]
@@ -197,6 +204,7 @@ const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
     ("pads-asc/ClaySight_MK1.asc", Format::Pads, 0, 273),
     ("pads-asc/LCORE_2.asc", Format::Pads, 16, 50),
     ("pads-asc/TMS1mmX19.asc", Format::Pads, 0, 1211),
+    ("ipc2581/hexberry-v-20q100.zip", Format::Ipc2581, 230, 1132),
 ];
 
 /// CAD samples carry pad shapes, vias and silkscreen. Pads must be the
@@ -310,7 +318,12 @@ fn assert_same_pins(a: &Board, b: &Board, tolerance: f64, what: &str) -> usize {
             "{what}: {part}.{number} is {:.1} mil off",
             best.position.distance(want)
         );
-        assert_eq!(net(a, p), net(b, best), "{what}: {part}.{number} net");
+        // Some exporters leave out single-pin nets (KiCad's "unconnected-"
+        // nets in IPC-2581); a pin with no net there may have one alone here.
+        let lone = p.net.is_none() && best.net.is_some_and(|n| b.net(n).pins.len() == 1);
+        if !lone {
+            assert_eq!(net(a, p), net(b, best), "{what}: {part}.{number} net");
+        }
         matched += 1;
     }
     matched
@@ -336,6 +349,19 @@ fn kicad_matches_its_exports() {
         let n = assert_same_pins(&k, &cad, 0.5, "meadow");
         assert!(n >= 700, "{n}");
     }
+}
+
+/// The HEXBERRY IPC-2581 export matches its GenCAD export pin for pin.
+#[test]
+fn ipc2581_matches_gencad() {
+    let (Some(ipc), Some(cad)) = (
+        load("ipc2581/hexberry-v-20q100.zip", Format::Ipc2581),
+        load("gencad/hexberry-v-20q100.cad", Format::GenCad),
+    ) else {
+        return;
+    };
+    let n = assert_same_pins(&ipc, &cad, 0.5, "hexberry");
+    assert!(n >= 600, "{n}");
 }
 
 /// In PADS files each routed connection names its two pins and starts and
