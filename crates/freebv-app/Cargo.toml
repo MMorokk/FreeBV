@@ -3,7 +3,8 @@ name = "freebv-app"
 description = "FreeBV boardview viewer application."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# eframe/egui need a newer compiler than the library crates.
+rust-version = "1.95"
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
@@ -11,6 +12,20 @@ authors.workspace = true
 [dependencies]
 freebv-core.workspace = true
 freebv-formats.workspace = true
+eframe = { version = "0.37", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "persistence",
+    "wayland",
+    "wgpu",
+    "x11",
+] }
+egui = "0.37"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+png = "0.18"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
 
 [lints]
 workspace = true
