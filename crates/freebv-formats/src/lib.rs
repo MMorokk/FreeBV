@@ -25,6 +25,7 @@
 //! | HyperLynx BoardSim | `.hyp` | [`hyperlynx`] |
 //! | IPC-2581 (plain or zipped) | `.xml`, `.zip`, `.cvg` | [`ipc2581`] |
 //! | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | [`allegro`] |
+//! | EasyEDA Pro project | `.epro` | [`easyeda`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
@@ -34,12 +35,14 @@ pub mod brd;
 pub mod brd2;
 pub mod bvr;
 pub mod eagle;
+pub mod easyeda;
 pub mod export;
 pub mod fz;
 pub mod gencad;
 mod geom;
 pub mod hyperlynx;
 pub mod ipc2581;
+mod json;
 pub mod kicad;
 pub mod pads;
 mod sexpr;
@@ -69,10 +72,11 @@ pub enum Format {
     HyperLynx,
     Ipc2581,
     Allegro,
+    EasyEdaPro,
 }
 
 impl Format {
-    pub const ALL: [Format; 13] = [
+    pub const ALL: [Format; 14] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -86,6 +90,7 @@ impl Format {
         Format::HyperLynx,
         Format::Ipc2581,
         Format::Allegro,
+        Format::EasyEdaPro,
     ];
 
     pub fn name(self) -> &'static str {
@@ -103,6 +108,7 @@ impl Format {
             Format::HyperLynx => "HyperLynx",
             Format::Ipc2581 => "IPC-2581",
             Format::Allegro => "Allegro extract",
+            Format::EasyEdaPro => "EasyEDA Pro",
         }
     }
 
@@ -120,6 +126,7 @@ impl Format {
             Format::HyperLynx => &["hyp"],
             Format::Ipc2581 => &["xml", "cvg", "zip"],
             Format::Allegro => &["alg", "txt"],
+            Format::EasyEdaPro => &["epro"],
         }
     }
 
@@ -145,6 +152,7 @@ impl Format {
             Format::HyperLynx => hyperlynx::parse(bytes),
             Format::Ipc2581 => ipc2581::parse(bytes),
             Format::Allegro => allegro::parse(bytes),
+            Format::EasyEdaPro => easyeda::parse(bytes),
         }
     }
 }
@@ -205,6 +213,8 @@ pub fn detect(bytes: &[u8]) -> Option<Format> {
         Some(Format::Pads)
     } else if allegro::is_allegro(bytes) {
         Some(Format::Allegro)
+    } else if easyeda::is_easyeda_pro(bytes) {
+        Some(Format::EasyEdaPro)
     } else if ipc2581::is_ipc2581(bytes) {
         Some(Format::Ipc2581)
     } else if hyperlynx::is_hyperlynx(bytes) {

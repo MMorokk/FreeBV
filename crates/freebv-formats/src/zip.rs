@@ -109,44 +109,56 @@ pub(crate) mod tests {
 
     /// Builds a one-entry zip, deflated.
     pub fn make(name: &str, data: &[u8]) -> Vec<u8> {
+        make_many(&[(name, data)])
+    }
+
+    /// Builds a zip of deflated entries.
+    pub fn make_many(files: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write;
-        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        enc.write_all(data).unwrap();
-        let comp = enc.finish().unwrap();
-        let mut z = Vec::new();
         let push16 = |z: &mut Vec<u8>, v: u16| z.extend_from_slice(&v.to_le_bytes());
         let push32 = |z: &mut Vec<u8>, v: u32| z.extend_from_slice(&v.to_le_bytes());
-        z.extend_from_slice(b"PK\x03\x04");
-        for v in [20u16, 0, 8, 0, 0] {
-            push16(&mut z, v);
+        let mut z = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in files {
+            let mut enc =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            enc.write_all(data).unwrap();
+            let comp = enc.finish().unwrap();
+            let local = z.len() as u32;
+            z.extend_from_slice(b"PK\x03\x04");
+            for v in [20u16, 0, 8, 0, 0] {
+                push16(&mut z, v);
+            }
+            for v in [0u32, comp.len() as u32, data.len() as u32] {
+                push32(&mut z, v);
+            }
+            push16(&mut z, name.len() as u16);
+            push16(&mut z, 0);
+            z.extend_from_slice(name.as_bytes());
+            z.extend_from_slice(&comp);
+            let c = &mut central;
+            c.extend_from_slice(b"PK\x01\x02");
+            for v in [20u16, 20, 0, 8, 0, 0] {
+                push16(c, v);
+            }
+            for v in [0u32, comp.len() as u32, data.len() as u32] {
+                push32(c, v);
+            }
+            for v in [name.len() as u16, 0, 0, 0, 0] {
+                push16(c, v);
+            }
+            push32(c, 0);
+            push32(c, local);
+            c.extend_from_slice(name.as_bytes());
         }
-        for v in [0u32, comp.len() as u32, data.len() as u32] {
-            push32(&mut z, v);
-        }
-        push16(&mut z, name.len() as u16);
-        push16(&mut z, 0);
-        z.extend_from_slice(name.as_bytes());
-        z.extend_from_slice(&comp);
         let cd = z.len();
-        z.extend_from_slice(b"PK\x01\x02");
-        for v in [20u16, 20, 0, 8, 0, 0] {
-            push16(&mut z, v);
-        }
-        for v in [0u32, comp.len() as u32, data.len() as u32] {
-            push32(&mut z, v);
-        }
-        for v in [name.len() as u16, 0, 0, 0, 0] {
-            push16(&mut z, v);
-        }
-        push32(&mut z, 0);
-        push32(&mut z, 0);
-        z.extend_from_slice(name.as_bytes());
-        let cdlen = z.len() - cd;
+        z.extend_from_slice(&central);
         z.extend_from_slice(b"PK\x05\x06");
-        for v in [0u16, 0, 1, 1] {
+        let n = files.len() as u16;
+        for v in [0u16, 0, n, n] {
             push16(&mut z, v);
         }
-        push32(&mut z, cdlen as u32);
+        push32(&mut z, central.len() as u32);
         push32(&mut z, cd as u32);
         push16(&mut z, 0);
         z
