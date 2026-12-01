@@ -1,0 +1,628 @@
+//! Drawing the board with egui's painter.
+
+use egui::epaint::{Mesh, Vertex, WHITE_UV};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke, StrokeKind, TextureHandle};
+use freebv_core::{NetId, PartId, PinId, Point, Side};
+
+use crate::camera::Xf;
+use crate::scene::{Scene, NAIL_RADIUS};
+use crate::settings::{HiddenMode, Settings};
+
+/// Something on the board the mouse can point at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    Pin(PinId),
+    Part(PartId),
+    Nail(usize),
+}
+
+/// Colours for one theme.
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub background: Color32,
+    pub board_fill: Color32,
+    pub board_outline: Color32,
+    pub part_fill: Color32,
+    pub part_outline: Color32,
+    pub part_selected: Color32,
+    pub part_highlight: Color32,
+    pub part_hull: Color32,
+    pub pin: Color32,
+    pub pin_ground: Color32,
+    pub pin_nc: Color32,
+    pub pin_selected: Color32,
+    pub pin_hover: Color32,
+    pub pin1: Color32,
+    pub text: Color32,
+    pub pin_text: Color32,
+    pub net_web: Color32,
+    pub nail: Color32,
+    pub grid_minor: Color32,
+    pub grid_major: Color32,
+    pub axis: Color32,
+    pub inactive_alpha: f32,
+}
+
+impl Palette {
+    pub fn dark() -> Palette {
+        Palette {
+            background: Color32::from_rgb(18, 20, 24),
+            board_fill: Color32::from_rgb(22, 44, 32),
+            board_outline: Color32::from_rgb(200, 200, 120),
+            part_fill: Color32::from_rgba_unmultiplied(70, 80, 95, 110),
+            part_outline: Color32::from_rgb(150, 160, 175),
+            part_selected: Color32::from_rgb(255, 170, 40),
+            part_highlight: Color32::from_rgb(90, 180, 255),
+            part_hull: Color32::from_rgb(110, 110, 160),
+            pin: Color32::from_rgb(205, 80, 80),
+            pin_ground: Color32::from_rgb(60, 110, 70),
+            pin_nc: Color32::from_rgb(105, 105, 110),
+            pin_selected: Color32::from_rgb(255, 235, 60),
+            pin_hover: Color32::WHITE,
+            pin1: Color32::from_rgb(240, 240, 240),
+            text: Color32::from_rgb(230, 230, 230),
+            pin_text: Color32::from_rgb(15, 15, 15),
+            net_web: Color32::from_rgba_unmultiplied(255, 235, 60, 170),
+            nail: Color32::from_rgb(80, 200, 220),
+            grid_minor: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+            grid_major: Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+            axis: Color32::from_rgba_unmultiplied(120, 200, 255, 120),
+            inactive_alpha: 0.25,
+        }
+    }
+
+    pub fn light() -> Palette {
+        Palette {
+            background: Color32::from_rgb(236, 236, 232),
+            board_fill: Color32::from_rgb(196, 222, 196),
+            board_outline: Color32::from_rgb(70, 90, 40),
+            part_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 150),
+            part_outline: Color32::from_rgb(60, 60, 70),
+            part_selected: Color32::from_rgb(220, 110, 0),
+            part_highlight: Color32::from_rgb(20, 110, 220),
+            part_hull: Color32::from_rgb(90, 90, 150),
+            pin: Color32::from_rgb(190, 40, 40),
+            pin_ground: Color32::from_rgb(40, 120, 60),
+            pin_nc: Color32::from_rgb(150, 150, 150),
+            pin_selected: Color32::from_rgb(235, 180, 0),
+            pin_hover: Color32::BLACK,
+            pin1: Color32::from_rgb(20, 20, 20),
+            text: Color32::from_rgb(20, 20, 20),
+            pin_text: Color32::WHITE,
+            net_web: Color32::from_rgba_unmultiplied(200, 120, 0, 190),
+            nail: Color32::from_rgb(0, 130, 160),
+            grid_minor: Color32::from_rgba_unmultiplied(0, 0, 0, 16),
+            grid_major: Color32::from_rgba_unmultiplied(0, 0, 0, 40),
+            axis: Color32::from_rgba_unmultiplied(0, 90, 200, 120),
+            inactive_alpha: 0.3,
+        }
+    }
+
+    pub fn for_settings(s: &Settings) -> Palette {
+        if s.dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        }
+    }
+}
+
+/// What to emphasise.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Highlight<'a> {
+    pub net: Option<NetId>,
+    pub pin: Option<PinId>,
+    pub parts: &'a [PartId],
+    /// Parts emphasised in a second colour: multisearch picks, prefix group.
+    pub extra_parts: &'a [PartId],
+    /// Hovered on the board or in the info panel.
+    pub hover: Option<Item>,
+    /// Nets hovered in the info panel.
+    pub hover_net: Option<NetId>,
+}
+
+fn fade(c: Color32, a: f32) -> Color32 {
+    c.gamma_multiply(a)
+}
+
+/// Draws one side of the board into `xf.viewport`.
+pub fn draw_board(
+    painter: &Painter,
+    xf: &Xf,
+    scene: &Scene,
+    settings: &Settings,
+    hl: &Highlight<'_>,
+    pal: &Palette,
+    photo: Option<&TextureHandle>,
+) {
+    let layers = &settings.layers;
+    let painter = painter.with_clip_rect(xf.viewport);
+    painter.rect_filled(xf.viewport, 0.0, pal.background);
+    let board = &scene.board;
+    let visible = xf.visible_board_rect().expanded(scene.max_pin_radius * 2.0);
+
+    // Board fill and photo.
+    if layers.board_fill && !scene.fill_triangles.is_empty() {
+        let mut mesh = Mesh::default();
+        for tri in &scene.fill_triangles {
+            let base = mesh.vertices.len() as u32;
+            for p in tri {
+                mesh.vertices.push(Vertex {
+                    pos: xf.to_screen(*p),
+                    uv: WHITE_UV,
+                    color: pal.board_fill,
+                });
+            }
+            mesh.indices.extend([base, base + 1, base + 2]);
+        }
+        painter.add(Shape::mesh(mesh));
+    }
+    if let (true, Some(tex)) = (layers.photo, photo) {
+        draw_photo(&painter, xf, scene, tex, settings.photo_opacity);
+    }
+    if layers.grid {
+        draw_grid(&painter, xf, pal);
+    }
+    if layers.board_outline {
+        let stroke = Stroke::new(1.5, pal.board_outline);
+        for path in &board.outline {
+            let pts: Vec<Pos2> = path.iter().map(|p| xf.to_screen(*p)).collect();
+            if pts.len() >= 2 {
+                painter.add(Shape::line(pts, stroke));
+            }
+        }
+    }
+    if layers.centrelines {
+        let c = scene.bounds.center();
+        let s = Stroke::new(1.0, pal.axis);
+        let b = scene.bounds.expanded(200.0);
+        painter.line_segment(
+            [
+                xf.to_screen(Point::new(b.min.x, c.y)),
+                xf.to_screen(Point::new(b.max.x, c.y)),
+            ],
+            s,
+        );
+        painter.line_segment(
+            [
+                xf.to_screen(Point::new(c.x, b.min.y)),
+                xf.to_screen(Point::new(c.x, b.max.y)),
+            ],
+            s,
+        );
+    }
+    if layers.origin {
+        let o = xf.to_screen(Point::default());
+        let s = Stroke::new(1.5, pal.axis);
+        painter.line_segment([o - egui::vec2(12.0, 0.0), o + egui::vec2(12.0, 0.0)], s);
+        painter.line_segment([o - egui::vec2(0.0, 12.0), o + egui::vec2(0.0, 12.0)], s);
+        painter.circle_stroke(o, 5.0, s);
+    }
+
+    let rules = settings.hide_rules();
+    let part_state = |id: PartId| -> Option<f32> {
+        match scene.parts[id.index()].hide_reason(&rules) {
+            None => Some(1.0),
+            Some(_) => match settings.hidden_mode {
+                HiddenMode::Hidden => None,
+                HiddenMode::ShownInactive => Some(pal.inactive_alpha),
+                HiddenMode::ShownActive => Some(1.0),
+            },
+        }
+    };
+
+    // Parts.
+    let mut ids = Vec::new();
+    scene.parts_in(visible, &mut ids);
+    let mut label_parts = Vec::new();
+    for &i in &ids {
+        let id = PartId(i);
+        let part = board.part(id);
+        if !part.side.visible_from(xf.side) {
+            continue;
+        }
+        let Some(alpha) = part_state(id) else {
+            continue;
+        };
+        let info = &scene.parts[id.index()];
+        let selected = hl.parts.contains(&id);
+        let extra = hl.extra_parts.contains(&id);
+        let hovered = hl.hover == Some(Item::Part(id));
+        let outline_color = if selected {
+            pal.part_selected
+        } else if extra {
+            pal.part_highlight
+        } else if hovered {
+            pal.pin_hover
+        } else {
+            pal.part_outline
+        };
+        let width = if selected || extra || hovered {
+            2.0
+        } else {
+            1.0
+        };
+        if layers.part_fill && info.hull.len() >= 3 {
+            let pts: Vec<Pos2> = info.hull.iter().map(|p| xf.to_screen(*p)).collect();
+            let fill = if selected {
+                fade(pal.part_selected, 0.25)
+            } else {
+                pal.part_fill
+            };
+            painter.add(Shape::convex_polygon(pts, fade(fill, alpha), Stroke::NONE));
+        }
+        if layers.part_outline || selected || extra || hovered {
+            let pts: Vec<Pos2> = info.outline.iter().map(|p| xf.to_screen(*p)).collect();
+            if pts.len() >= 2 {
+                painter.add(Shape::closed_line(
+                    pts,
+                    Stroke::new(width, fade(outline_color, alpha)),
+                ));
+            }
+        }
+        if layers.part_hull && info.outline_from_file && info.hull.len() >= 3 {
+            let pts: Vec<Pos2> = info.hull.iter().map(|p| xf.to_screen(*p)).collect();
+            painter.add(Shape::closed_line(
+                pts,
+                Stroke::new(1.0, fade(pal.part_hull, alpha)),
+            ));
+        }
+        if layers.part_names {
+            label_parts.push((id, alpha));
+        }
+    }
+
+    // Pins.
+    let net_pin_count = hl.net.map(|n| board.net(n).pins.len()).unwrap_or(0);
+    if layers.pins {
+        scene.pins_in(visible, &mut ids);
+        for &i in &ids {
+            let id = PinId(i);
+            let pin = board.pin(id);
+            if !pin.side.visible_from(xf.side) {
+                continue;
+            }
+            let Some(alpha) = part_state(pin.part) else {
+                continue;
+            };
+            let r = scene.pin_radius[id.index()];
+            let rp = xf.px(r);
+            let c = xf.to_screen(pin.position);
+            let on_net = hl.net.is_some() && pin.net == hl.net;
+            let on_hover_net = hl.hover_net.is_some() && pin.net == hl.hover_net;
+            let mut color = if on_net {
+                pal.pin_selected
+            } else if pin.net.is_none() {
+                pal.pin_nc
+            } else if scene.is_ground(pin.net) {
+                pal.pin_ground
+            } else {
+                pal.pin
+            };
+            if on_hover_net && !on_net {
+                color = pal.part_highlight;
+            }
+            let color = fade(color, alpha);
+            if rp < 1.5 {
+                let h = rp.max(0.75);
+                painter.rect_filled(
+                    egui::Rect::from_center_size(c, egui::vec2(h * 2.0, h * 2.0)),
+                    0.0,
+                    color,
+                );
+            } else if layers.pin_fill {
+                painter.circle_filled(c, rp, color);
+            } else {
+                painter.circle_stroke(c, rp, Stroke::new(1.0, color));
+            }
+            let hovered = hl.hover == Some(Item::Pin(id));
+            if hovered || hl.pin == Some(id) {
+                painter.circle_stroke(c, rp + 2.0, Stroke::new(2.0, pal.pin_hover));
+            }
+            if layers.pin1_marker
+                && rp >= 3.0
+                && (pin.number == "1" || pin.number.eq_ignore_ascii_case("A1"))
+            {
+                // A dot on the pad's upper-left edge, clear of the label.
+                let d = rp * 0.62;
+                let dot = c + egui::vec2(-d, -d);
+                let dr = (rp * 0.28).clamp(1.5, 6.0);
+                painter.circle_filled(dot, dr + 1.0, fade(pal.background, alpha));
+                painter.circle_filled(dot, dr, fade(pal.pin1, alpha));
+            }
+            if rp >= settings.pin_label_px {
+                draw_pin_labels(&painter, scene, settings, pal, id, c, rp, alpha);
+            }
+        }
+    }
+
+    // Test points.
+    if layers.test_points {
+        scene.nails_in(visible, &mut ids);
+        for &i in &ids {
+            let nail = &board.nails[i as usize];
+            if !nail.side.visible_from(xf.side) {
+                continue;
+            }
+            let c = xf.to_screen(nail.position);
+            let r = xf.px(NAIL_RADIUS).max(2.0);
+            let color = if hl.net.is_some() && nail.net == hl.net {
+                pal.pin_selected
+            } else {
+                pal.nail
+            };
+            let pts = vec![
+                c + egui::vec2(0.0, -r),
+                c + egui::vec2(r, 0.0),
+                c + egui::vec2(0.0, r),
+                c + egui::vec2(-r, 0.0),
+            ];
+            let stroke = if hl.hover == Some(Item::Nail(i as usize)) {
+                Stroke::new(2.0, pal.pin_hover)
+            } else {
+                Stroke::NONE
+            };
+            painter.add(Shape::convex_polygon(pts, color, stroke));
+        }
+    }
+
+    // Net web: from the clicked pin (or the first pin) to every other pin on
+    // the net. Ground nets have hundreds of pins and are skipped.
+    if let (true, Some(net)) = (layers.net_web, hl.net) {
+        if !scene.ground[net.index()] && net_pin_count > 1 {
+            let pins = &board.net(net).pins;
+            let from = hl
+                .pin
+                .filter(|p| board.pin(*p).net == Some(net))
+                .or_else(|| {
+                    pins.iter()
+                        .copied()
+                        .find(|p| board.pin(*p).side.visible_from(xf.side))
+                })
+                .unwrap_or(pins[0]);
+            let a = xf.to_screen(board.pin(from).position);
+            for &p in pins {
+                if p == from {
+                    continue;
+                }
+                let pin = board.pin(p);
+                let b = xf.to_screen(pin.position);
+                if pin.side.visible_from(xf.side) {
+                    painter.line_segment([a, b], Stroke::new(1.2, pal.net_web));
+                } else {
+                    painter.extend(Shape::dashed_line(
+                        &[a, b],
+                        Stroke::new(1.0, fade(pal.net_web, 0.6)),
+                        6.0,
+                        5.0,
+                    ));
+                }
+            }
+        }
+    }
+
+    // Part labels last so they sit on top of the pins.
+    for (id, alpha) in label_parts {
+        draw_part_label(&painter, xf, scene, settings, pal, id, alpha);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pin_labels(
+    painter: &Painter,
+    scene: &Scene,
+    settings: &Settings,
+    pal: &Palette,
+    id: PinId,
+    c: Pos2,
+    rp: f32,
+    alpha: f32,
+) {
+    let layers = &settings.layers;
+    let pin = scene.board.pin(id);
+    let mut lines: Vec<&str> = Vec::new();
+    if layers.pin_numbers {
+        lines.push(&pin.number);
+    }
+    if layers.pin_names {
+        if let Some(n) = pin.name.as_deref().filter(|n| *n != pin.number) {
+            lines.push(n);
+        }
+    }
+    if layers.net_names && rp >= settings.net_label_px {
+        if let Some(n) = scene.board.pin_net_name(id) {
+            lines.push(n);
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let longest = lines
+        .iter()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let size = (rp * 1.7 / longest)
+        .min(rp * 1.4 / lines.len() as f32)
+        .clamp(5.0, 16.0);
+    if size < 6.0 {
+        return;
+    }
+    let total = size * 1.1 * lines.len() as f32;
+    let mut y = c.y - total / 2.0 + size * 0.55;
+    for line in lines {
+        painter.text(
+            Pos2::new(c.x, y),
+            Align2::CENTER_CENTER,
+            line,
+            FontId::proportional(size),
+            fade(pal.pin_text, alpha),
+        );
+        y += size * 1.1;
+    }
+}
+
+fn draw_part_label(
+    painter: &Painter,
+    xf: &Xf,
+    scene: &Scene,
+    settings: &Settings,
+    pal: &Palette,
+    id: PartId,
+    alpha: f32,
+) {
+    let part = scene.board.part(id);
+    let info = &scene.parts[id.index()];
+    let a = xf.to_screen(info.bounds.min);
+    let b = xf.to_screen(info.bounds.max);
+    let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+    let chars = part.name.chars().count().max(2) as f32;
+    let size = (w / (chars * 0.62)).min(h * 0.45).min(18.0);
+    if size < 7.0 {
+        return;
+    }
+    let c = xf.to_screen(info.bounds.center());
+    let value = part
+        .value
+        .as_deref()
+        .filter(|v| settings.layers.part_values && !v.is_empty() && size >= 8.0);
+    let name_pos = if value.is_some() {
+        c - egui::vec2(0.0, size * 0.55)
+    } else {
+        c
+    };
+    let color = fade(pal.text, alpha);
+    // A dark halo keeps names readable over pins.
+    let halo = fade(pal.background, 0.8 * alpha);
+    for d in [egui::vec2(1.0, 1.0), egui::vec2(-1.0, -1.0)] {
+        painter.text(
+            name_pos + d,
+            Align2::CENTER_CENTER,
+            &part.name,
+            FontId::proportional(size),
+            halo,
+        );
+    }
+    painter.text(
+        name_pos,
+        Align2::CENTER_CENTER,
+        &part.name,
+        FontId::proportional(size),
+        color,
+    );
+    if let Some(v) = value {
+        let vs = (size * 0.75).min(w / (v.chars().count().max(2) as f32 * 0.6));
+        if vs >= 6.0 {
+            painter.text(
+                c + egui::vec2(0.0, size * 0.6),
+                Align2::CENTER_CENTER,
+                v,
+                FontId::proportional(vs),
+                fade(pal.text, 0.75 * alpha),
+            );
+        }
+    }
+}
+
+fn draw_grid(painter: &Painter, xf: &Xf, pal: &Palette) {
+    let r = xf.visible_board_rect();
+    for (step, color) in [(100.0, pal.grid_minor), (1000.0, pal.grid_major)] {
+        if xf.px(step) < 8.0 {
+            continue;
+        }
+        let stroke = Stroke::new(1.0, color);
+        let mut x = (r.min.x / step).floor() * step;
+        while x <= r.max.x {
+            painter.line_segment(
+                [
+                    xf.to_screen(Point::new(x, r.min.y)),
+                    xf.to_screen(Point::new(x, r.max.y)),
+                ],
+                stroke,
+            );
+            x += step;
+        }
+        let mut y = (r.min.y / step).floor() * step;
+        while y <= r.max.y {
+            painter.line_segment(
+                [
+                    xf.to_screen(Point::new(r.min.x, y)),
+                    xf.to_screen(Point::new(r.max.x, y)),
+                ],
+                stroke,
+            );
+            y += step;
+        }
+    }
+}
+
+/// Stretches the side's photo over the board's bounding box. The bottom
+/// photo is taken looking at the bottom, so its left edge is the board's
+/// right edge.
+fn draw_photo(painter: &Painter, xf: &Xf, scene: &Scene, tex: &TextureHandle, opacity: f32) {
+    let b = scene.bounds;
+    let (left, right) = if xf.side == Side::Bottom {
+        (b.max.x, b.min.x)
+    } else {
+        (b.min.x, b.max.x)
+    };
+    let corners = [
+        (Point::new(left, b.max.y), Pos2::new(0.0, 0.0)),
+        (Point::new(right, b.max.y), Pos2::new(1.0, 0.0)),
+        (Point::new(right, b.min.y), Pos2::new(1.0, 1.0)),
+        (Point::new(left, b.min.y), Pos2::new(0.0, 1.0)),
+    ];
+    let mut mesh = Mesh::with_texture(tex.id());
+    let color = Color32::WHITE.gamma_multiply(opacity);
+    for (p, uv) in corners {
+        mesh.vertices.push(Vertex {
+            pos: xf.to_screen(p),
+            uv,
+            color,
+        });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// The ring drawn on the other half of the butterfly view at the spot under
+/// the pointer.
+pub fn ghost_cursor(painter: &Painter, at: Pos2, pal: &Palette) {
+    painter.circle_stroke(
+        at,
+        10.0,
+        Stroke::new(1.5, pal.pin_hover.gamma_multiply(0.8)),
+    );
+    painter.circle_filled(at, 2.0, pal.pin_hover.gamma_multiply(0.8));
+}
+
+/// A ring that shrinks onto a search result. `t` runs from 0 to 1.
+pub fn zoom_ring(painter: &Painter, center: Pos2, target_radius: f32, t: f32, pal: &Palette) {
+    let start = target_radius + 220.0;
+    let r = start + (target_radius - start) * t;
+    let alpha = 1.0 - t * 0.6;
+    painter.circle_stroke(
+        center,
+        r,
+        Stroke::new(3.0, pal.part_selected.gamma_multiply(alpha)),
+    );
+}
+
+pub fn side_label(painter: &Painter, xf: &Xf, pal: &Palette) {
+    let text = match xf.side {
+        Side::Bottom => "BOTTOM",
+        _ => "TOP",
+    };
+    let pos = xf.viewport.left_top() + egui::vec2(10.0, 8.0);
+    let galley = painter.layout_no_wrap(text.into(), FontId::proportional(15.0), pal.text);
+    let rect = egui::Rect::from_min_size(pos, galley.size()).expand(4.0);
+    painter.rect_filled(rect, 3.0, pal.background.gamma_multiply(0.8));
+    painter.rect_stroke(
+        rect,
+        3.0,
+        Stroke::new(1.0, pal.part_outline),
+        StrokeKind::Inside,
+    );
+    painter.galley(pos, galley, pal.text);
+}

@@ -1,0 +1,206 @@
+//! User preferences, saved between runs by eframe's storage.
+
+use serde::{Deserialize, Serialize};
+
+use crate::scene::HideRules;
+
+/// What to do with parts the hide heuristics match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum HiddenMode {
+    /// Not drawn at all.
+    #[default]
+    Hidden,
+    /// Drawn faded and ignored by the mouse.
+    ShownInactive,
+    /// Drawn and clickable like any other part.
+    ShownActive,
+}
+
+impl HiddenMode {
+    pub fn next(self) -> HiddenMode {
+        match self {
+            HiddenMode::Hidden => HiddenMode::ShownInactive,
+            HiddenMode::ShownInactive => HiddenMode::ShownActive,
+            HiddenMode::ShownActive => HiddenMode::Hidden,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HiddenMode::Hidden => "Hidden parts: hidden",
+            HiddenMode::ShownInactive => "Hidden parts: shown inactive",
+            HiddenMode::ShownActive => "Hidden parts: shown active",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FlipAnchor {
+    Pointer,
+    ViewCentre,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MinimapPlace {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Floating,
+}
+
+impl MinimapPlace {
+    pub const ALL: [MinimapPlace; 5] = [
+        MinimapPlace::TopLeft,
+        MinimapPlace::TopRight,
+        MinimapPlace::BottomLeft,
+        MinimapPlace::BottomRight,
+        MinimapPlace::Floating,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MinimapPlace::TopLeft => "Top left",
+            MinimapPlace::TopRight => "Top right",
+            MinimapPlace::BottomLeft => "Bottom left",
+            MinimapPlace::BottomRight => "Bottom right",
+            MinimapPlace::Floating => "Floating window",
+        }
+    }
+}
+
+/// Every drawable layer, each with its own toggle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layers {
+    pub board_fill: bool,
+    pub board_outline: bool,
+    pub part_fill: bool,
+    pub part_outline: bool,
+    /// Outline generated around the pads, drawn even when the file has its
+    /// own part outline.
+    pub part_hull: bool,
+    pub pins: bool,
+    pub pin_fill: bool,
+    pub part_names: bool,
+    pub pin_numbers: bool,
+    pub pin_names: bool,
+    pub net_names: bool,
+    pub part_values: bool,
+    pub pin1_marker: bool,
+    pub test_points: bool,
+    pub grid: bool,
+    pub centrelines: bool,
+    pub origin: bool,
+    pub side_label: bool,
+    pub ghost_cursor: bool,
+    pub net_web: bool,
+    pub photo: bool,
+}
+
+impl Default for Layers {
+    fn default() -> Self {
+        Layers {
+            board_fill: true,
+            board_outline: true,
+            part_fill: true,
+            part_outline: true,
+            part_hull: false,
+            pins: true,
+            pin_fill: true,
+            part_names: true,
+            pin_numbers: true,
+            pin_names: false,
+            net_names: true,
+            part_values: false,
+            pin1_marker: true,
+            test_points: true,
+            grid: false,
+            centrelines: false,
+            origin: false,
+            side_label: true,
+            ghost_cursor: true,
+            net_web: true,
+            photo: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub dark: bool,
+    pub layers: Layers,
+    /// Zoom factor for one wheel notch and for the small zoom keys.
+    pub zoom_step: f64,
+    /// Zoom factor for the large zoom keys (Shift).
+    pub zoom_step_large: f64,
+    /// Keyboard pan step as a fraction of the viewport.
+    pub pan_step: f32,
+    /// Multiplier on the pan step while Shift is held.
+    pub pan_shift_multiplier: f32,
+    pub flip_anchor: FlipAnchor,
+    pub tooltip_delay: f32,
+    /// Pin labels appear once a pin is this many pixels in radius.
+    pub pin_label_px: f32,
+    /// Net names appear once a pin is this many pixels in radius.
+    pub net_label_px: f32,
+    pub auto_rotate: bool,
+    pub auto_flip: bool,
+    pub hide_mechanical: bool,
+    pub hide_unconnected: bool,
+    pub hide_ground: bool,
+    pub hide_large: bool,
+    /// Size limit, as a percentage of the board's bounding box.
+    pub hide_large_percent: f64,
+    pub hidden_mode: HiddenMode,
+    pub show_minimap: bool,
+    pub minimap_place: MinimapPlace,
+    pub minimap_collapsed: bool,
+    pub photo_opacity: f32,
+    pub search_zoom: bool,
+    pub show_info_panel: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            dark: true,
+            layers: Layers::default(),
+            zoom_step: 1.2,
+            zoom_step_large: 2.0,
+            pan_step: 0.1,
+            pan_shift_multiplier: 4.0,
+            flip_anchor: FlipAnchor::Pointer,
+            tooltip_delay: 0.4,
+            pin_label_px: 9.0,
+            net_label_px: 30.0,
+            auto_rotate: true,
+            auto_flip: true,
+            hide_mechanical: true,
+            hide_unconnected: false,
+            hide_ground: false,
+            hide_large: true,
+            hide_large_percent: 25.0,
+            hidden_mode: HiddenMode::ShownInactive,
+            show_minimap: true,
+            minimap_place: MinimapPlace::BottomRight,
+            minimap_collapsed: false,
+            photo_opacity: 0.6,
+            search_zoom: true,
+            show_info_panel: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn hide_rules(&self) -> HideRules {
+        HideRules {
+            mechanical: self.hide_mechanical,
+            all_unconnected: self.hide_unconnected,
+            all_ground: self.hide_ground,
+            too_large: self.hide_large,
+            max_area_fraction: self.hide_large_percent / 100.0,
+        }
+    }
+}

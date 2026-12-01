@@ -1,0 +1,746 @@
+//! A loaded board plus everything the viewer derives from it once: pin
+//! radii, part outlines (hulls for pin-only formats), hide heuristics,
+//! board fill triangles and a spatial index for hit tests.
+
+use std::path::PathBuf;
+
+use freebv_core::{Board, NetId, PartId, PinId, Point, Rect, Side};
+use freebv_formats::Format;
+
+/// Pin radius used when a part has a single pin and the file gives none.
+const LONE_PIN_RADIUS: f64 = 12.0;
+
+/// Why a part is a candidate for hiding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HideReason {
+    Mechanical,
+    AllUnconnected,
+    AllGround,
+    TooLarge,
+}
+
+impl HideReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            HideReason::Mechanical => "mechanical part",
+            HideReason::AllUnconnected => "no pin is connected",
+            HideReason::AllGround => "every pin is ground",
+            HideReason::TooLarge => "larger than the size limit",
+        }
+    }
+}
+
+/// Which hide heuristics are switched on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HideRules {
+    pub mechanical: bool,
+    pub all_unconnected: bool,
+    pub all_ground: bool,
+    pub too_large: bool,
+    /// Size limit as a fraction of the board's bounding box area.
+    pub max_area_fraction: f64,
+}
+
+/// Viewer-side data for one part.
+#[derive(Debug, Clone)]
+pub struct PartInfo {
+    /// Outline to draw: from the file, or a convex hull around the pads.
+    pub outline: Vec<Point>,
+    /// True when `outline` came from the file.
+    pub outline_from_file: bool,
+    /// Convex hull of `outline`, used for fill and hit tests.
+    pub hull: Vec<Point>,
+    pub bounds: Rect,
+    /// Letter prefix of the reference designator (`C` for `C42`).
+    pub prefix: String,
+    pub mechanical: bool,
+    pub all_unconnected: bool,
+    pub all_ground: bool,
+    pub area_fraction: f64,
+    /// Number of pins, a common reason to show it in the UI.
+    pub pin_count: usize,
+}
+
+impl PartInfo {
+    pub fn hide_reason(&self, rules: &HideRules) -> Option<HideReason> {
+        if rules.mechanical && self.mechanical {
+            Some(HideReason::Mechanical)
+        } else if rules.all_unconnected && self.all_unconnected {
+            Some(HideReason::AllUnconnected)
+        } else if rules.all_ground && self.all_ground {
+            Some(HideReason::AllGround)
+        } else if rules.too_large && self.area_fraction > rules.max_area_fraction {
+            Some(HideReason::TooLarge)
+        } else {
+            None
+        }
+    }
+}
+
+/// A uniform grid over the board for quick "what is near this point"
+/// queries.
+#[derive(Debug, Clone)]
+pub struct Grid {
+    origin: Point,
+    cell: f64,
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<u32>>,
+}
+
+impl Grid {
+    fn new(bounds: Rect, items: usize) -> Grid {
+        let w = bounds.width().max(1.0);
+        let h = bounds.height().max(1.0);
+        // Aim for a handful of items per cell, capped so the grid stays small.
+        let target_cells = (items as f64 / 4.0).clamp(1.0, 65_536.0);
+        let cell = ((w * h) / target_cells).sqrt().max(1.0);
+        let cols = ((w / cell).ceil() as usize).max(1);
+        let rows = ((h / cell).ceil() as usize).max(1);
+        Grid {
+            origin: bounds.min,
+            cell,
+            cols,
+            rows,
+            cells: vec![Vec::new(); cols * rows],
+        }
+    }
+
+    fn cell_range(&self, r: Rect) -> (usize, usize, usize, usize) {
+        let c = |v: f64, n: usize| -> usize {
+            if v <= 0.0 {
+                0
+            } else {
+                ((v / self.cell) as usize).min(n - 1)
+            }
+        };
+        (
+            c(r.min.x - self.origin.x, self.cols),
+            c(r.min.y - self.origin.y, self.rows),
+            c(r.max.x - self.origin.x, self.cols),
+            c(r.max.y - self.origin.y, self.rows),
+        )
+    }
+
+    fn insert(&mut self, r: Rect, id: u32) {
+        let (x0, y0, x1, y1) = self.cell_range(r);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.cells[y * self.cols + x].push(id);
+            }
+        }
+    }
+
+    /// Ids whose cells touch `r`. May contain duplicates for items that span
+    /// several cells.
+    pub fn query(&self, r: Rect, out: &mut Vec<u32>) {
+        out.clear();
+        let (x0, y0, x1, y1) = self.cell_range(r);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                out.extend_from_slice(&self.cells[y * self.cols + x]);
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
+/// A board ready to display.
+pub struct Scene {
+    pub board: Board,
+    pub path: PathBuf,
+    pub format: Format,
+    pub bounds: Rect,
+    /// Drawing radius of each pin, in mils.
+    pub pin_radius: Vec<f64>,
+    pub max_pin_radius: f64,
+    pub parts: Vec<PartInfo>,
+    /// Board fill as triangles (board coordinates), from the closed
+    /// outline paths.
+    pub fill_triangles: Vec<[Point; 3]>,
+    pub ground: Vec<bool>,
+    pub pins_top: usize,
+    pub pins_bottom: usize,
+    pin_grid: Grid,
+    part_grid: Grid,
+    nail_grid: Grid,
+}
+
+impl Scene {
+    pub fn new(board: Board, path: PathBuf, format: Format) -> Scene {
+        let bounds = board
+            .bounds()
+            .unwrap_or(Rect {
+                min: Point::new(0.0, 0.0),
+                max: Point::new(1000.0, 1000.0),
+            })
+            .expanded(1.0);
+        let pin_radius = pin_radii(&board);
+        let max_pin_radius = pin_radius.iter().copied().fold(1.0, f64::max);
+        let board_area = (bounds.width() * bounds.height()).max(1.0);
+
+        let ground: Vec<bool> = board.nets.iter().map(|n| n.is_ground()).collect();
+        let parts: Vec<PartInfo> = board
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let pid = PartId(i as u32);
+                let pads = pad_hull(&board, pid, &pin_radius);
+                let (outline, from_file) = if part.outline.len() >= 2
+                    && plausible_outline(&part.outline, &pads, board_area)
+                {
+                    (part.outline.clone(), true)
+                } else if pads.is_empty() {
+                    (part.outline.clone(), !part.outline.is_empty())
+                } else {
+                    (pads, false)
+                };
+                let hull = if from_file {
+                    convex_hull(outline.clone())
+                } else {
+                    outline.clone()
+                };
+                let bounds = Rect::from_points(outline.iter().copied())
+                    .or_else(|| part.origin.map(|o| Rect { min: o, max: o }))
+                    .unwrap_or(Rect {
+                        min: Point::default(),
+                        max: Point::default(),
+                    });
+                let nets: Vec<Option<NetId>> =
+                    part.pins.iter().map(|&p| board.pin(p).net).collect();
+                let all_unconnected = !nets.is_empty() && nets.iter().all(Option::is_none);
+                let all_ground =
+                    !nets.is_empty() && nets.iter().all(|n| n.is_some_and(|n| ground[n.index()]));
+                PartInfo {
+                    outline,
+                    outline_from_file: from_file,
+                    hull,
+                    bounds,
+                    prefix: part_prefix(&part.name).to_string(),
+                    mechanical: is_mechanical(&part.name, part.pins.len()),
+                    all_unconnected,
+                    all_ground,
+                    area_fraction: bounds.width() * bounds.height() / board_area,
+                    pin_count: part.pins.len(),
+                }
+            })
+            .collect();
+
+        let mut pin_grid = Grid::new(bounds, board.pins.len());
+        for (i, pin) in board.pins.iter().enumerate() {
+            let r = pin_radius[i];
+            pin_grid.insert(
+                Rect {
+                    min: Point::new(pin.position.x - r, pin.position.y - r),
+                    max: Point::new(pin.position.x + r, pin.position.y + r),
+                },
+                i as u32,
+            );
+        }
+        let mut part_grid = Grid::new(bounds, board.parts.len());
+        for (i, info) in parts.iter().enumerate() {
+            part_grid.insert(info.bounds, i as u32);
+        }
+        let mut nail_grid = Grid::new(bounds, board.nails.len());
+        for (i, nail) in board.nails.iter().enumerate() {
+            let p = nail.position;
+            nail_grid.insert(Rect { min: p, max: p }.expanded(NAIL_RADIUS), i as u32);
+        }
+
+        let fill_triangles = board_fill(&board);
+        let pins_top = board.pins.iter().filter(|p| p.side == Side::Top).count();
+        let pins_bottom = board.pins.iter().filter(|p| p.side == Side::Bottom).count();
+
+        Scene {
+            board,
+            path,
+            format,
+            bounds,
+            pin_radius,
+            max_pin_radius,
+            parts,
+            fill_triangles,
+            ground,
+            pins_top,
+            pins_bottom,
+            pin_grid,
+            part_grid,
+            nail_grid,
+        }
+    }
+
+    pub fn is_ground(&self, net: Option<NetId>) -> bool {
+        net.is_some_and(|n| self.ground[n.index()])
+    }
+
+    pub fn file_name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
+    }
+
+    /// Pins whose pads touch `r`.
+    pub fn pins_in(&self, r: Rect, out: &mut Vec<u32>) {
+        self.pin_grid.query(r, out);
+    }
+
+    /// Parts whose bounds touch `r`.
+    pub fn parts_in(&self, r: Rect, out: &mut Vec<u32>) {
+        self.part_grid.query(r, out);
+    }
+
+    pub fn nails_in(&self, r: Rect, out: &mut Vec<u32>) {
+        self.nail_grid.query(r, out);
+    }
+
+    /// The pin under `p` on a side visible from `view`, nearest first.
+    pub fn pin_at(
+        &self,
+        p: Point,
+        view: Side,
+        slack: f64,
+        accept: impl Fn(PinId) -> bool,
+    ) -> Option<PinId> {
+        let mut ids = Vec::new();
+        self.pins_in(Rect { min: p, max: p }.expanded(slack), &mut ids);
+        ids.into_iter()
+            .map(PinId)
+            .filter(|&id| self.board.pin(id).side.visible_from(view) && accept(id))
+            .filter_map(|id| {
+                let d = self.board.pin(id).position.distance(p);
+                (d <= self.pin_radius[id.index()] + slack).then_some((id, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id)
+    }
+
+    /// The smallest part whose hull contains `p`, on a side visible from
+    /// `view`.
+    pub fn part_at(&self, p: Point, view: Side, accept: impl Fn(PartId) -> bool) -> Option<PartId> {
+        let mut ids = Vec::new();
+        self.parts_in(Rect { min: p, max: p }, &mut ids);
+        ids.into_iter()
+            .map(PartId)
+            .filter(|&id| self.board.part(id).side.visible_from(view) && accept(id))
+            .filter(|&id| {
+                let info = &self.parts[id.index()];
+                info.bounds.contains(p) && point_in_convex(&info.hull, p)
+            })
+            .min_by(|&a, &b| {
+                let area = |id: PartId| {
+                    let b = self.parts[id.index()].bounds;
+                    b.width() * b.height()
+                };
+                area(a).total_cmp(&area(b))
+            })
+    }
+
+    pub fn nail_at(&self, p: Point, view: Side, slack: f64) -> Option<usize> {
+        let mut ids = Vec::new();
+        self.nails_in(Rect { min: p, max: p }.expanded(slack), &mut ids);
+        ids.into_iter()
+            .map(|i| i as usize)
+            .filter(|&i| {
+                let n = &self.board.nails[i];
+                n.side.visible_from(view) && n.position.distance(p) <= NAIL_RADIUS + slack
+            })
+            .min_by(|&a, &b| {
+                let d = |i: usize| self.board.nails[i].position.distance(p);
+                d(a).total_cmp(&d(b))
+            })
+    }
+
+    /// Side with more pins, for auto-flip on load.
+    pub fn busier_side(&self) -> Side {
+        if self.pins_bottom > self.pins_top {
+            Side::Bottom
+        } else {
+            Side::Top
+        }
+    }
+
+    /// Two-pin parts on `net` and the net on their other pin. These are the
+    /// "links" (series resistors, inductors, fuses) shown in the info panel.
+    pub fn links_on_net(&self, net: NetId) -> Vec<(PartId, Option<NetId>)> {
+        let mut out = Vec::new();
+        for &pin in &self.board.net(net).pins {
+            let part_id = self.board.pin(pin).part;
+            let part = self.board.part(part_id);
+            if part.pins.len() != 2 {
+                continue;
+            }
+            let other = part.pins.iter().copied().find(|&p| p != pin);
+            let other_net = other.and_then(|p| self.board.pin(p).net);
+            if other_net == Some(net) {
+                continue;
+            }
+            if !out.iter().any(|(p, _)| *p == part_id) {
+                out.push((part_id, other_net));
+            }
+        }
+        out
+    }
+
+    /// Nets one two-pin part away from `net`, ground excluded.
+    pub fn associated_nets(&self, net: NetId) -> Vec<NetId> {
+        let mut out: Vec<NetId> = self
+            .links_on_net(net)
+            .into_iter()
+            .filter_map(|(_, n)| n)
+            .filter(|&n| !self.ground[n.index()])
+            .collect();
+        out.sort_by(|a, b| self.board.net(*a).name.cmp(&self.board.net(*b).name));
+        out.dedup();
+        out
+    }
+}
+
+/// Radius used when drawing a test point, in mils.
+pub const NAIL_RADIUS: f64 = 10.0;
+
+/// The letters before the first digit of a reference designator.
+pub fn part_prefix(name: &str) -> &str {
+    let end = name
+        .char_indices()
+        .find(|(_, c)| c.is_ascii_digit())
+        .map(|(i, _)| i)
+        .unwrap_or(name.len());
+    &name[..end]
+}
+
+/// Heuristic for heatsinks, brackets, screw holes, shields and fiducials.
+pub fn is_mechanical(name: &str, pins: usize) -> bool {
+    let n = name.to_ascii_uppercase();
+    let prefix = part_prefix(&n);
+    const PREFIXES: [&str; 14] = [
+        "MH", "HS", "SH", "SHIELD", "BRKT", "BRACKET", "STANDOFF", "SCREW", "FID", "MTG", "HOLE",
+        "SPRING", "EMI", "MK",
+    ];
+    const WORDS: [&str; 7] = [
+        "HEATSINK", "BRACKET", "SHIELD", "SCREW", "STANDOFF", "FIDUCIAL", "MOUNT",
+    ];
+    PREFIXES.contains(&prefix) || WORDS.iter().any(|w| n.contains(w)) || pins == 0
+}
+
+/// Radius of each pin: from the file when given, otherwise from the spacing
+/// to the nearest pin of the same part.
+fn pin_radii(board: &Board) -> Vec<f64> {
+    let mut radii = vec![LONE_PIN_RADIUS; board.pins.len()];
+    for part in &board.parts {
+        let mut pts: Vec<(Point, usize)> = part
+            .pins
+            .iter()
+            .map(|&id| (board.pin(id).position, id.index()))
+            .collect();
+        let spacing = min_spacing(&mut pts);
+        let fallback = match spacing {
+            Some(d) => (d * 0.4).clamp(2.0, 40.0),
+            None => LONE_PIN_RADIUS,
+        };
+        for (_, idx) in pts {
+            radii[idx] = match board.pins[idx].radius {
+                Some(r) if r.is_finite() && r > 0.1 => r,
+                _ => fallback,
+            };
+        }
+    }
+    radii
+}
+
+/// Smallest non-zero distance between any two of `pts` (sorts them by x).
+fn min_spacing(pts: &mut [(Point, usize)]) -> Option<f64> {
+    pts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let mut best = f64::INFINITY;
+    for i in 0..pts.len() {
+        for j in i + 1..pts.len() {
+            let dx = pts[j].0.x - pts[i].0.x;
+            if dx >= best {
+                break;
+            }
+            let d = pts[i].0.distance(pts[j].0);
+            if d > 0.01 && d < best {
+                best = d;
+            }
+        }
+    }
+    best.is_finite().then_some(best)
+}
+
+/// Some exporters write part rectangles that have nothing to do with the
+/// pads (wrong units or sign). A file outline is used only when it holds the
+/// pads and is not wildly bigger than them.
+fn plausible_outline(outline: &[Point], pads: &[Point], board_area: f64) -> bool {
+    let Some(o) = Rect::from_points(outline.iter().copied()) else {
+        return false;
+    };
+    let Some(p) = Rect::from_points(pads.iter().copied()) else {
+        return true;
+    };
+    let slack = p.width().max(p.height()) * 0.5 + 10.0;
+    let holds_pads = o.expanded(slack).contains(p.min) && o.expanded(slack).contains(p.max);
+    let o_area = o.width() * o.height();
+    let p_area = p.width() * p.height();
+    holds_pads && o_area <= p_area * 16.0 + 40_000.0 && o_area <= board_area * 0.5
+}
+
+/// Convex hull around the pads of a part (each pad as a square).
+fn pad_hull(board: &Board, part: PartId, radii: &[f64]) -> Vec<Point> {
+    let mut pts = Vec::new();
+    for &pin in &board.part(part).pins {
+        let c = board.pin(pin).position;
+        let r = radii[pin.index()] * 1.25;
+        pts.push(Point::new(c.x - r, c.y - r));
+        pts.push(Point::new(c.x + r, c.y - r));
+        pts.push(Point::new(c.x + r, c.y + r));
+        pts.push(Point::new(c.x - r, c.y + r));
+    }
+    convex_hull(pts)
+}
+
+/// Andrew's monotone chain. Returns the hull counter-clockwise, without
+/// repeating the first point.
+pub fn convex_hull(mut pts: Vec<Point>) -> Vec<Point> {
+    pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    pts.dedup();
+    if pts.len() < 3 {
+        return pts;
+    }
+    fn cross(o: Point, a: Point, b: Point) -> f64 {
+        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+    }
+    let mut lower: Vec<Point> = Vec::new();
+    for &p in &pts {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper: Vec<Point> = Vec::new();
+    for &p in pts.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+/// True if `p` is inside (or on) the counter-clockwise convex polygon.
+pub fn point_in_convex(poly: &[Point], p: Point) -> bool {
+    match poly.len() {
+        0 => false,
+        1 => poly[0].distance(p) < 1.0,
+        2 => {
+            // Degenerate hull: treat as a thin segment.
+            let (a, b) = (poly[0], poly[1]);
+            let ab = b - a;
+            let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / (ab.x * ab.x + ab.y * ab.y))
+                .clamp(0.0, 1.0);
+            Point::new(a.x + ab.x * t, a.y + ab.y * t).distance(p) < 5.0
+        }
+        n => (0..n).all(|i| {
+            let a = poly[i];
+            let b = poly[(i + 1) % n];
+            (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) >= -1e-9
+        }),
+    }
+}
+
+/// Triangulates every closed outline path. Paths inside another path are
+/// treated as cut-outs and left out of the fill.
+fn board_fill(board: &Board) -> Vec<[Point; 3]> {
+    let closed: Vec<Vec<Point>> = board
+        .outline
+        .iter()
+        .filter_map(|path| {
+            let mut p = path.clone();
+            if p.len() >= 2 && p[0].distance(p[p.len() - 1]) < 0.5 {
+                p.pop();
+            }
+            p.dedup();
+            (p.len() >= 3).then_some(p)
+        })
+        .collect();
+    let mut tris = Vec::new();
+    for (i, path) in closed.iter().enumerate() {
+        let inside_other = closed.iter().enumerate().any(|(j, other)| {
+            j != i && point_in_polygon(other, path[0]) && area(other).abs() > area(path).abs()
+        });
+        if inside_other {
+            continue;
+        }
+        tris.extend(ear_clip(path));
+    }
+    tris
+}
+
+fn area(poly: &[Point]) -> f64 {
+    let n = poly.len();
+    (0..n)
+        .map(|i| {
+            let a = poly[i];
+            let b = poly[(i + 1) % n];
+            a.x * b.y - b.x * a.y
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Even-odd point in polygon test.
+pub fn point_in_polygon(poly: &[Point], p: Point) -> bool {
+    let n = poly.len();
+    let mut inside = false;
+    let mut j = n.wrapping_sub(1);
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[j]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Ear clipping triangulation of a simple polygon. Gives up (returning what
+/// it has) on self-intersecting input instead of looping forever.
+fn ear_clip(poly: &[Point]) -> Vec<[Point; 3]> {
+    let mut idx: Vec<usize> = (0..poly.len()).collect();
+    if area(poly) < 0.0 {
+        idx.reverse();
+    }
+    let mut out = Vec::with_capacity(poly.len().saturating_sub(2));
+    let cross =
+        |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    let mut guard = 0;
+    while idx.len() > 3 && guard < poly.len() * poly.len() + 16 {
+        guard += 1;
+        let n = idx.len();
+        let mut clipped = false;
+        for i in 0..n {
+            let (ia, ib, ic) = (idx[(i + n - 1) % n], idx[i], idx[(i + 1) % n]);
+            let (a, b, c) = (poly[ia], poly[ib], poly[ic]);
+            if cross(a, b, c) <= 1e-12 {
+                continue;
+            }
+            let contains_other = idx.iter().any(|&k| {
+                if k == ia || k == ib || k == ic {
+                    return false;
+                }
+                let p = poly[k];
+                cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
+            });
+            if contains_other {
+                continue;
+            }
+            out.push([a, b, c]);
+            idx.remove(i);
+            clipped = true;
+            break;
+        }
+        if !clipped {
+            // Collinear leftovers or a self-intersecting outline.
+            break;
+        }
+    }
+    if idx.len() == 3 {
+        out.push([poly[idx[0]], poly[idx[1]], poly[idx[2]]]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefixes() {
+        assert_eq!(part_prefix("C42"), "C");
+        assert_eq!(part_prefix("U7000"), "U");
+        assert_eq!(part_prefix("TP"), "TP");
+        assert_eq!(part_prefix("12"), "");
+    }
+
+    #[test]
+    fn mechanical_heuristic() {
+        assert!(is_mechanical("MH1", 1));
+        assert!(is_mechanical("HS2", 4));
+        assert!(is_mechanical("CPU_HEATSINK", 3));
+        assert!(!is_mechanical("C1", 2));
+        assert!(!is_mechanical("U12", 64));
+    }
+
+    #[test]
+    fn hull_and_inside() {
+        let hull = convex_hull(vec![
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            Point::new(5.0, 5.0),
+            Point::new(10.0, 10.0),
+            Point::new(0.0, 10.0),
+        ]);
+        assert_eq!(hull.len(), 4);
+        assert!(point_in_convex(&hull, Point::new(5.0, 5.0)));
+        assert!(!point_in_convex(&hull, Point::new(11.0, 5.0)));
+    }
+
+    #[test]
+    fn ear_clip_concave() {
+        // An L shape: area 3 units.
+        let l = [
+            Point::new(0.0, 0.0),
+            Point::new(2.0, 0.0),
+            Point::new(2.0, 1.0),
+            Point::new(1.0, 1.0),
+            Point::new(1.0, 2.0),
+            Point::new(0.0, 2.0),
+        ];
+        let tris = ear_clip(&l);
+        assert_eq!(tris.len(), 4);
+        let total: f64 = tris.iter().map(|t| area(t).abs()).sum();
+        assert!((total - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn outline_sanity() {
+        let pads = vec![
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 0.0),
+            Point::new(100.0, 50.0),
+            Point::new(0.0, 50.0),
+        ];
+        let body = Rect {
+            min: Point::new(-20.0, -40.0),
+            max: Point::new(120.0, 90.0),
+        }
+        .to_path();
+        assert!(plausible_outline(&body, &pads, 1e7));
+        let wild = Rect {
+            min: Point::new(-5000.0, -5000.0),
+            max: Point::new(5000.0, 5000.0),
+        }
+        .to_path();
+        assert!(!plausible_outline(&wild, &pads, 1e9));
+        let elsewhere = Rect {
+            min: Point::new(900.0, 900.0),
+            max: Point::new(1000.0, 950.0),
+        }
+        .to_path();
+        assert!(!plausible_outline(&elsewhere, &pads, 1e7));
+    }
+
+    #[test]
+    fn spacing() {
+        let mut pts = vec![
+            (Point::new(0.0, 0.0), 0),
+            (Point::new(50.0, 0.0), 1),
+            (Point::new(100.0, 0.0), 2),
+        ];
+        assert_eq!(min_spacing(&mut pts), Some(50.0));
+    }
+}
