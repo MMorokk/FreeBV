@@ -14,7 +14,8 @@
 //! counter-clockwise; a mirrored element is rotated first and then mirrored
 //! in X around its origin, so `MR90` turns clockwise as seen from the top.
 //!
-//! The older binary format (Eagle 5 and earlier) is not supported yet.
+//! The older binary format (Eagle 3 to 5) is rebuilt as XML by
+//! [`crate::eagle_bin`] and then read here.
 
 use std::collections::HashMap;
 
@@ -41,6 +42,9 @@ const B_NAMES: u32 = 26;
 
 /// True if `bytes` look like an Eagle XML board.
 pub fn is_eagle(bytes: &[u8]) -> bool {
+    if crate::eagle_bin::is_eagle_binary(bytes) {
+        return true;
+    }
     let head = &bytes[..bytes.len().min(2048)];
     crate::text::contains(head, b"<eagle") && crate::text::contains(bytes, b"<board")
 }
@@ -294,12 +298,20 @@ fn th_pad_shape(pad: Node, place: Place, drill: f64) -> PadShape {
 
 /// Parses an Eagle XML board.
 pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
-    let text = decode_text(bytes);
+    if crate::eagle_bin::is_eagle_binary(bytes) {
+        let xml = crate::eagle_bin::to_eagle_xml(bytes)
+            .ok_or_else(|| Error::invalid(F, "damaged binary Eagle board"))?;
+        return parse_text(&xml);
+    }
+    parse_text(&decode_text(bytes))
+}
+
+fn parse_text(text: &str) -> Result<Board, Error> {
     let opts = ParsingOptions {
         allow_dtd: true,
         ..Default::default()
     };
-    let doc = Document::parse_with_options(&text, opts).map_err(|e| Error::Parse {
+    let doc = Document::parse_with_options(text, opts).map_err(|e| Error::Parse {
         format: F,
         line: e.pos().row as usize,
         message: e.to_string(),

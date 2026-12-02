@@ -19,7 +19,8 @@ pub enum Item {
 }
 
 /// Colours for one theme.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Palette {
     pub background: Color32,
     pub board_fill: Color32,
@@ -42,6 +43,7 @@ pub struct Palette {
     pub pin_text: Color32,
     pub net_web: Color32,
     pub note: Color32,
+    pub reading: Color32,
     pub nail: Color32,
     pub via: Color32,
     pub drill: Color32,
@@ -50,6 +52,12 @@ pub struct Palette {
     pub grid_major: Color32,
     pub axis: Color32,
     pub inactive_alpha: f32,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Palette::dark()
+    }
 }
 
 impl Palette {
@@ -74,6 +82,7 @@ impl Palette {
             pin_text: Color32::from_rgb(15, 15, 15),
             net_web: Color32::from_rgba_unmultiplied(255, 235, 60, 170),
             note: Color32::from_rgb(255, 196, 64),
+            reading: Color32::from_rgb(80, 220, 200),
             nail: Color32::from_rgb(80, 200, 220),
             via: Color32::from_rgb(170, 140, 70),
             drill: Color32::from_rgb(10, 10, 12),
@@ -106,6 +115,7 @@ impl Palette {
             pin_text: Color32::WHITE,
             net_web: Color32::from_rgba_unmultiplied(200, 120, 0, 190),
             note: Color32::from_rgb(230, 150, 0),
+            reading: Color32::from_rgb(0, 140, 130),
             nail: Color32::from_rgb(0, 130, 160),
             via: Color32::from_rgb(150, 115, 30),
             drill: Color32::from_rgb(250, 250, 250),
@@ -117,11 +127,63 @@ impl Palette {
         }
     }
 
+    /// Olive drab board on a warm dark background, like an old military
+    /// PCB.
+    pub fn olive() -> Palette {
+        Palette {
+            background: Color32::from_rgb(24, 24, 18),
+            board_fill: Color32::from_rgb(58, 64, 34),
+            board_outline: Color32::from_rgb(214, 200, 140),
+            part_fill: Color32::from_rgba_unmultiplied(40, 42, 28, 150),
+            part_outline: Color32::from_rgb(190, 184, 150),
+            part_hull: Color32::from_rgb(150, 140, 100),
+            pin: Color32::from_rgb(214, 160, 70),
+            pin_ground: Color32::from_rgb(120, 122, 100),
+            pin_nc: Color32::from_rgb(90, 92, 80),
+            silk: Color32::from_rgba_unmultiplied(240, 232, 200, 200),
+            via: Color32::from_rgb(160, 130, 70),
+            ..Palette::dark()
+        }
+    }
+
+    /// Black screen, bright outlines and pads: the look of the early
+    /// boardview viewers.
+    pub fn retro() -> Palette {
+        Palette {
+            background: Color32::BLACK,
+            board_fill: Color32::BLACK,
+            board_outline: Color32::from_rgb(0, 220, 0),
+            part_fill: Color32::TRANSPARENT,
+            part_outline: Color32::from_rgb(200, 200, 200),
+            part_hull: Color32::from_rgb(120, 120, 120),
+            pin: Color32::from_rgb(0, 160, 255),
+            pin_ground: Color32::from_rgb(90, 90, 90),
+            pin_nc: Color32::from_rgb(70, 70, 70),
+            pin_selected: Color32::from_rgb(255, 255, 0),
+            text: Color32::WHITE,
+            pin_text: Color32::BLACK,
+            silk: Color32::from_rgba_unmultiplied(200, 200, 200, 160),
+            via: Color32::from_rgb(120, 120, 0),
+            grid_minor: Color32::from_rgba_unmultiplied(0, 255, 0, 18),
+            grid_major: Color32::from_rgba_unmultiplied(0, 255, 0, 40),
+            ..Palette::dark()
+        }
+    }
+
     pub fn for_settings(s: &Settings) -> Palette {
-        if s.dark {
-            Palette::dark()
-        } else {
-            Palette::light()
+        use crate::settings::BoardTheme;
+        match s.board_theme {
+            BoardTheme::Classic if s.dark => Palette::dark(),
+            BoardTheme::Classic => Palette::light(),
+            BoardTheme::Olive => Palette::olive(),
+            BoardTheme::Retro => Palette::retro(),
+            BoardTheme::Custom => s.custom_palette.unwrap_or_else(|| {
+                if s.dark {
+                    Palette::dark()
+                } else {
+                    Palette::light()
+                }
+            }),
         }
     }
 }
@@ -143,6 +205,8 @@ pub struct Highlight<'a> {
     pub trace: Option<&'a TraceView>,
     /// Parts and pins that have notes.
     pub notes: Option<&'a std::collections::HashSet<Item>>,
+    /// Reading labels of measured nets.
+    pub readings: Option<&'a std::collections::HashMap<NetId, String>>,
 }
 
 fn fade(c: Color32, a: f32) -> Color32 {
@@ -321,6 +385,7 @@ pub fn draw_board(
         // Pins smaller than a few pixels go into one mesh: a zoomed-out big
         // board has tens of thousands of them.
         let mut dots = Mesh::default();
+        let mut reading_labels: Vec<(Pos2, &str)> = Vec::new();
         scene.pins_in(visible, &mut ids);
         for &i in &ids {
             let id = PinId(i);
@@ -399,11 +464,30 @@ pub fn draw_board(
                 painter.circle_filled(dot, dr, fade(pal.pin1, alpha));
             }
             if rp >= settings.pin_label_px {
-                draw_pin_labels(&painter, scene, settings, pal, id, c, rp, alpha);
+                draw_pin_labels(&painter, xf, scene, settings, pal, id, geom, c, rp, alpha);
+            }
+            if let (true, Some(label)) = (
+                layers.readings,
+                hl.readings.and_then(|r| pin.net.and_then(|n| r.get(&n))),
+            ) {
+                let size = rp.max(xf.px(scene.pin_extent[id.index()]));
+                let ring = size.max(1.5) + 1.5;
+                painter.circle_stroke(c, ring, Stroke::new(1.5, fade(pal.reading, alpha)));
+                if size >= settings.reading_label_px {
+                    reading_labels.push((c + egui::vec2(0.0, ring + 2.0), label.as_str()));
+                }
             }
         }
         if !dots.is_empty() {
             painter.add(Shape::mesh(dots));
+        }
+        // Readings go on top of every pad, under the pin, on a dark plate.
+        for (at, label) in reading_labels {
+            let (mut shape, on_screen) = text_shape(&painter, label, 11.0, pal.reading);
+            let r = Align2::CENTER_TOP.anchor_size(at, on_screen);
+            painter.rect_filled(r.expand(2.0), 3.0, fade(pal.background, 0.85));
+            shape.pos = r.min;
+            painter.add(shape);
         }
     }
 
@@ -763,60 +847,163 @@ fn draw_silkscreen(
     }
 }
 
+/// Smallest pin label drawn, in points. A line that would be smaller is
+/// left out.
+const MIN_PIN_TEXT: f32 = 6.0;
+
+/// Line height of stacked pin labels, as a multiple of the font size.
+const PIN_LINE_HEIGHT: f32 = 1.1;
+
+/// Most of the label box height one line may take when lines are
+/// stacked, so a short pin number leaves room for the net name.
+const MAX_LINE_SHARE: f32 = 0.5;
+
+/// The on-screen box pin labels are fitted into: the pad's screen bounds
+/// when it is a roughly axis-aligned shape, else a box inside its circle.
+fn pin_label_box(xf: &Xf, geom: Option<&PadGeom>, c: Pos2, rp: f32) -> egui::Vec2 {
+    let circle = egui::vec2(rp * 1.6, rp * 1.5);
+    let Some(g) = geom else {
+        return circle;
+    };
+    let pts: Vec<Pos2> = g.outline.iter().map(|p| xf.to_screen(*p)).collect();
+    let r = egui::Rect::from_points(&pts);
+    // Shoelace area against the bounding box: a rotated pad's bounds are
+    // much bigger than the pad, so fall back to the circle for those.
+    let mut area = 0.0;
+    for (i, a) in pts.iter().enumerate() {
+        let b = pts[(i + 1) % pts.len()];
+        area += a.x * b.y - b.x * a.y;
+    }
+    let area = (area / 2.0).abs();
+    if r.area() <= 0.0 || area < 0.75 * r.area() || !r.contains(c) {
+        return circle;
+    }
+    let fill = r.size() * egui::vec2(0.9, 0.8);
+    if fill.x * fill.y > circle.x * circle.y {
+        fill
+    } else {
+        circle
+    }
+}
+
+/// Font sizes for pin label lines stacked in a `bx` box, given each
+/// line's width at 1 point. Each line is as big as its width allows; the
+/// box height is shared so that short lines (pin numbers) take the room
+/// long ones (net names) can't use, up to [`MAX_LINE_SHARE`] of it.
+/// `scale` is the user's label size setting.
+///
+/// Every size is proportional to the box, so labels grow steadily while
+/// zooming in. Callers pass every line the pin *could* show and hide
+/// some afterwards, never refit: a net name appearing must not shrink
+/// the pin number above it.
+pub fn fit_pin_lines(widths: &[f32], bx: egui::Vec2, scale: f32) -> Vec<f32> {
+    let fits: Vec<f32> = widths.iter().map(|w| bx.x / w.max(0.01)).collect();
+    let total = |cap: f32| -> f32 { fits.iter().map(|f| f.min(cap) * PIN_LINE_HEIGHT).sum() };
+    let share = if fits.len() > 1 { MAX_LINE_SHARE } else { 1.0 };
+    let (mut lo, mut hi) = (0.0f32, bx.y * share / PIN_LINE_HEIGHT);
+    if total(hi) <= bx.y {
+        lo = hi;
+    } else {
+        for _ in 0..24 {
+            let mid = (lo + hi) / 2.0;
+            if total(mid) <= bx.y {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+    }
+    fits.iter().map(|f| f.min(lo) * scale).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_pin_labels(
     painter: &Painter,
+    xf: &Xf,
     scene: &Scene,
     settings: &Settings,
     pal: &Palette,
     id: PinId,
+    geom: Option<&PadGeom>,
     c: Pos2,
     rp: f32,
     alpha: f32,
 ) {
     let layers = &settings.layers;
     let pin = scene.board.pin(id);
-    let mut lines: Vec<&str> = Vec::new();
+    // Every line the pin can show, sized together whether or not the
+    // net name is shown yet (see fit_pin_lines). The flag says if it is.
+    let mut lines: Vec<(&str, bool)> = Vec::new();
     if layers.pin_numbers {
-        lines.push(&pin.number);
+        lines.push((&pin.number, true));
     }
     if layers.pin_names {
         if let Some(n) = pin.name.as_deref().filter(|n| *n != pin.number) {
-            lines.push(n);
+            lines.push((n, true));
         }
     }
-    if layers.net_names && rp >= settings.net_label_px {
+    if layers.net_names {
         if let Some(n) = scene.board.pin_net_name(id) {
-            lines.push(n);
+            lines.push((n, rp >= settings.net_label_px));
         }
     }
     if lines.is_empty() {
         return;
     }
-    let longest = lines
+    // Widths at 1 pt, measured at a fixed size so the layouts stay cached.
+    const MEASURE: f32 = 16.0;
+    let widths: Vec<f32> = lines
         .iter()
-        .map(|l| l.chars().count())
-        .max()
-        .unwrap_or(1)
-        .max(1) as f32;
-    let size = (rp * 1.7 / longest)
-        .min(rp * 1.4 / lines.len() as f32)
-        .clamp(5.0, 16.0);
-    if size < 6.0 {
+        .map(|(l, _)| {
+            let g = painter.layout_no_wrap(
+                (*l).to_owned(),
+                FontId::proportional(MEASURE),
+                Color32::WHITE,
+            );
+            g.size().x / MEASURE
+        })
+        .collect();
+    let bx = pin_label_box(xf, geom, c, rp);
+    let scale = settings.pin_text_scale;
+    let mut sizes = fit_pin_lines(&widths, bx, scale);
+    if lines.iter().any(|(_, show)| !show) {
+        // The net name isn't shown yet: the other lines may use its room,
+        // but no bigger than they will be when it appears, so they grow,
+        // hold, then grow again as you zoom in; they never shrink.
+        let at_threshold = fit_pin_lines(&widths, bx * (settings.net_label_px / rp), scale);
+        let (ws, ix): (Vec<f32>, Vec<usize>) = lines
+            .iter()
+            .zip(&widths)
+            .enumerate()
+            .filter(|(_, ((_, show), _))| *show)
+            .map(|(i, (_, w))| (*w, i))
+            .unzip();
+        for (s, i) in fit_pin_lines(&ws, bx, scale).into_iter().zip(ix) {
+            sizes[i] = s.min(at_threshold[i]).max(sizes[i]);
+        }
+    }
+    let shown: Vec<(&str, f32)> = lines
+        .iter()
+        .zip(&sizes)
+        .filter(|((_, show), s)| *show && **s >= MIN_PIN_TEXT)
+        .map(|((l, _), s)| (*l, *s))
+        .collect();
+    if shown.is_empty() {
         return;
     }
-    let total = size * 1.1 * lines.len() as f32;
-    let mut y = c.y - total / 2.0 + size * 0.55;
-    for line in lines {
+    let total: f32 = shown.iter().map(|(_, s)| s * PIN_LINE_HEIGHT).sum();
+    let mut y = c.y - total / 2.0;
+    for (line, size) in shown {
+        let h = size * PIN_LINE_HEIGHT;
         board_text(
             painter,
-            Pos2::new(c.x, y),
+            Pos2::new(c.x, y + h / 2.0),
             Align2::CENTER_CENTER,
             line,
             size,
             fade(pal.pin_text, alpha),
         );
-        y += size * 1.1;
+        y += h;
     }
 }
 
@@ -887,19 +1074,29 @@ fn draw_part_label(
 
 /// Largest font size board text is laid out at, in points. Bigger text is
 /// this size scaled up.
-const MAX_TEXT_STEP: f32 = 48.0;
+const MAX_TEXT_STEP: f32 = 45.25;
+
+/// Above this size, board text steps are half an octave apart.
+const FINE_TEXT_STEPS_TO: f32 = 16.0;
 
 /// The font size board text of `size` points is laid out at: the nearest
-/// step of 2^(1/6) (about 12%), at most [`MAX_TEXT_STEP`].
+/// step of 2^(1/6) (about 12%) up to [`FINE_TEXT_STEPS_TO`], then the next
+/// step of 2^(1/2) above it (scaled down, so it stays sharp), at most
+/// [`MAX_TEXT_STEP`].
 ///
 /// Board text changes size continuously while zooming. Laying it out at
 /// the exact size made egui rasterise a new font size every frame, which
 /// filled its font atlas and re-uploaded the whole atlas to the GPU each
 /// frame: zooming a labelled board stuttered. With steps, a zoom reuses a
-/// few dozen sizes and their cached layouts.
+/// few dozen sizes and their cached layouts. Big glyphs fill the atlas
+/// fast, so big sizes get few steps.
 pub fn text_step(size: f32) -> f32 {
-    let q = 2f32.powf((size.max(1.0).log2() * 6.0).round() / 6.0);
-    q.min(MAX_TEXT_STEP)
+    let size = size.max(1.0);
+    if size <= FINE_TEXT_STEPS_TO {
+        return 2f32.powf((size.log2() * 6.0).round() / 6.0);
+    }
+    let k = ((size / FINE_TEXT_STEPS_TO).log2() * 2.0 - 1e-4).ceil();
+    (FINE_TEXT_STEPS_TO * 2f32.powf(k / 2.0)).min(MAX_TEXT_STEP)
 }
 
 /// A text shape at the origin that is `size` points tall on screen, laid
@@ -1029,4 +1226,49 @@ pub fn side_label(painter: &Painter, xf: &Xf, pal: &Palette) {
         StrokeKind::Inside,
     );
     painter.galley(pos, galley, pal.text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pin_text_grows_with_the_pad_and_has_no_fixed_cap() {
+        let small = fit_pin_lines(&[0.6], egui::vec2(20.0, 18.0), 1.0)[0];
+        let big = fit_pin_lines(&[0.6], egui::vec2(200.0, 180.0), 1.0)[0];
+        assert!((big / small - 10.0).abs() < 1e-2, "{small} -> {big}");
+        assert!(big > 100.0);
+    }
+
+    #[test]
+    fn sizes_are_proportional_to_the_pad() {
+        // So zooming in never makes a line smaller.
+        let w = [0.6, 2.5, 6.0];
+        let a = fit_pin_lines(&w, egui::vec2(30.0, 27.0), 1.0);
+        let b = fit_pin_lines(&w, egui::vec2(90.0, 81.0), 1.0);
+        for (a, b) in a.iter().zip(&b) {
+            assert!((b / a - 3.0).abs() < 1e-2, "{a} -> {b}");
+        }
+    }
+
+    #[test]
+    fn a_long_net_name_does_not_shrink_the_pin_number() {
+        let bx = egui::vec2(60.0, 54.0);
+        // Before, every line shrank to fit the longest one (60 / 6 = 10).
+        let s = fit_pin_lines(&[0.6, 6.0], bx, 1.0);
+        let (num, net) = (s[0], s[1]);
+        assert!((net - 10.0).abs() < 1e-3);
+        assert!(num > 2.0 * net);
+        assert!(num * PIN_LINE_HEIGHT <= bx.y * MAX_LINE_SHARE + 0.01);
+        assert!((num + net) * PIN_LINE_HEIGHT <= bx.y + 0.01);
+    }
+
+    #[test]
+    fn scale_setting_multiplies_the_fit() {
+        let bx = egui::vec2(60.0, 54.0);
+        let a = fit_pin_lines(&[0.6, 3.0], bx, 1.0);
+        let b = fit_pin_lines(&[0.6, 3.0], bx, 1.5);
+        assert!((b[0] / a[0] - 1.5).abs() < 1e-3);
+        assert!((b[1] / a[1] - 1.5).abs() < 1e-3);
+    }
 }

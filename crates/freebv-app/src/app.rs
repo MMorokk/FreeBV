@@ -13,16 +13,18 @@ use freebv_core::{NetId, PartId, PinId, Point, Rect, Side};
 
 use crate::camera::{Camera, Xf};
 use crate::fz_key::{FzPrompt, PromptOutcome};
+use crate::meter::Meter;
 use crate::notes::{Notes, Resolved};
 use crate::render::{self, Highlight, Item, Palette};
 use crate::scene::Scene;
 use crate::schematic::{SchAction, SchematicPane};
 use crate::search::{self, Hit, MatchMode};
 use crate::settings::{
-    Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, Settings, TraceSettings,
+    BoardTheme, Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, Settings, ThemeChoice,
+    TraceSettings,
 };
 use crate::tracing::TraceView;
-use freebv_store::{Target, ViewState};
+use freebv_store::{Quantity, Target, ViewState};
 
 const MAX_RECENT: usize = 12;
 const MAX_HISTORY: usize = 50;
@@ -36,6 +38,8 @@ const SC_OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key:
 const SC_SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 const SC_MULTI: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::M);
 const SC_SCREENSHOT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::PrintScreen);
+const SC_JOBS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
+const SC_LIBRARY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
 const SC_SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 
 /// Everything that changes app state goes through here, so UI code can
@@ -100,6 +104,19 @@ pub enum Action {
     EditNote(usize),
     /// Select and show the item a note is on.
     GoToTarget(Target),
+    /// Record the multimeter's stable reading on the selected net.
+    RecordMeter,
+    ShowLibrary,
+    ShowJobs,
+    RecordReading {
+        net: NetId,
+        quantity: Quantity,
+        value: f64,
+    },
+    ClearReading {
+        net: NetId,
+        quantity: Quantity,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +240,11 @@ pub struct FreeBv {
     trace: Option<TraceView>,
     /// Notes and saved per-board state.
     pub notes: Notes,
+    meter: Meter,
+    pub library: crate::library_ui::LibraryUi,
+    pub jobs: crate::jobs_ui::JobsUi,
+    /// Text typed into the reading boxes, per quantity.
+    reading_input: [String; 3],
 }
 
 /// The info panel's lists for one selected net.
@@ -278,6 +300,10 @@ impl Default for FreeBv {
             net_lists: None,
             trace: None,
             notes: Notes::default(),
+            meter: Meter::default(),
+            library: Default::default(),
+            jobs: Default::default(),
+            reading_input: Default::default(),
             title: String::new(),
         }
     }
@@ -329,6 +355,8 @@ impl FreeBv {
         }
         app.prune_recent();
         app.notes.store = freebv_store::Store::open_default();
+        app.library.index = app.notes.store.as_ref().map(|s| s.library_path());
+        app.jobs.path = app.notes.store.as_ref().map(|s| s.jobs_path());
         app.updates.startup(&cc.egui_ctx, &app.settings.updates);
         app
     }
@@ -740,6 +768,50 @@ impl FreeBv {
             }
             Action::AddNote(target) => self.notes.start_new(target),
             Action::EditNote(i) => self.notes.start_edit(i),
+            Action::RecordMeter => {
+                let now = ctx.input(|i| i.time);
+                let live = self.meter.live(now, self.settings.meter.window);
+                let (Some(scene), Some(net)) = (&self.scene, self.sel.net) else {
+                    self.toast(ctx, "Select a net first, then record the reading");
+                    return;
+                };
+                match live {
+                    Some(l) if l.stable && !l.stale => {
+                        let q = match l.unit {
+                            Some(Quantity::Resistance) => Quantity::Resistance,
+                            _ if self.settings.meter.quantity == Quantity::Resistance => {
+                                Quantity::Voltage
+                            }
+                            _ => self.settings.meter.quantity,
+                        };
+                        self.notes.record(scene, net, q, l.value, "meter");
+                        self.meter.flash_at = Some(now);
+                        let msg = format!(
+                            "{} {} recorded on {}",
+                            q.label(),
+                            q.format(l.value),
+                            scene.board.net(net).name
+                        );
+                        self.toast(ctx, msg);
+                    }
+                    Some(_) => self.toast(ctx, "The meter reading is not stable yet"),
+                    None => self.toast(ctx, "No meter reading (Settings > Multimeter)"),
+                }
+            }
+            Action::RecordReading {
+                net,
+                quantity,
+                value,
+            } => {
+                if let Some(scene) = &self.scene {
+                    self.notes.record(scene, net, quantity, value, "manual");
+                }
+            }
+            Action::ClearReading { net, quantity } => {
+                if let Some(scene) = &self.scene {
+                    self.notes.clear_reading(scene, net, quantity);
+                }
+            }
             Action::GoToTarget(target) => {
                 let found = self
                     .scene
@@ -828,6 +900,8 @@ impl FreeBv {
                 self.settings.schematic.show = !self.settings.schematic.show;
             }
             Action::ShowShortcuts => self.show_shortcuts = !self.show_shortcuts,
+            Action::ShowLibrary => self.library.show(),
+            Action::ShowJobs => self.jobs.show(),
             Action::ShowPartFind => {
                 self.sch.part_find.open = true;
                 if self.sch.part_find.folder.is_empty() {
@@ -931,6 +1005,7 @@ impl FreeBv {
         self.sch.handle_keys(&ctx, &self.settings.schematic);
 
         self.refresh_trace();
+        self.poll_meter(&ctx);
         self.menu_bar(ui);
         self.status_bar(ui);
         if self.settings.show_info_panel && self.scene.is_some() {
@@ -956,6 +1031,20 @@ impl FreeBv {
         self.updates.show(&ctx, &mut self.settings.updates);
         self.shortcuts_window(&ctx);
         self.note_window(&ctx);
+        let mut lib_acts = Vec::new();
+        let board_path = self.scene.as_ref().map(|s| s.path.clone());
+        self.library
+            .window(&ctx, self.headless, board_path.as_deref(), &mut lib_acts);
+        self.actions.extend(lib_acts);
+        let mut job_acts = Vec::new();
+        self.jobs.window(
+            &ctx,
+            board_path.as_deref(),
+            &self.settings.technician,
+            &self.settings.technician_email,
+            &mut job_acts,
+        );
+        self.actions.extend(job_acts);
         self.error_window(&ctx);
         self.fz_key_window(&ctx);
 
@@ -966,6 +1055,16 @@ impl FreeBv {
         if self.zoom_ring.is_some() || self.loading.is_some() {
             ctx.request_repaint();
         }
+    }
+
+    fn poll_meter(&mut self, ctx: &egui::Context) {
+        let m = &self.settings.meter;
+        let Some(file) = m.file.as_ref().filter(|_| m.enabled) else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        self.meter.poll(file, now, m.window);
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
     }
 
     /// Rebuilds the selected net's trace when the selection or the
@@ -1210,15 +1309,23 @@ impl FreeBv {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        let (open, search, multi, shot, settings) = ctx.input_mut(|i| {
+        let (open, search, multi, shot, settings, library, jobs) = ctx.input_mut(|i| {
             (
                 i.consume_shortcut(&SC_OPEN),
                 i.consume_shortcut(&SC_SEARCH),
                 i.consume_shortcut(&SC_MULTI),
                 i.consume_shortcut(&SC_SCREENSHOT) || i.key_pressed(Key::F12),
                 i.consume_shortcut(&SC_SETTINGS),
+                i.consume_shortcut(&SC_LIBRARY),
+                i.consume_shortcut(&SC_JOBS),
             )
         });
+        if jobs {
+            self.actions.push(Action::ShowJobs);
+        }
+        if library {
+            self.actions.push(Action::ShowLibrary);
+        }
         if open {
             self.actions.push(Action::OpenDialog);
         }
@@ -1320,6 +1427,9 @@ impl FreeBv {
             if i.key_pressed(Key::C) {
                 acts.push(Action::ToggleConstellation);
             }
+            if i.key_pressed(Key::R) {
+                acts.push(Action::RecordMeter);
+            }
             if i.key_pressed(Key::Escape) {
                 acts.push(Action::ClearSelection);
             }
@@ -1341,6 +1451,24 @@ impl FreeBv {
                         .clicked()
                     {
                         self.actions.push(Action::OpenDialog);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Library…")
+                                .shortcut_text(ui.ctx().format_shortcut(&SC_LIBRARY)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowLibrary);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Repair jobs…")
+                                .shortcut_text(ui.ctx().format_shortcut(&SC_JOBS)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowJobs);
                     }
                     ui.menu_button("Open recent", |ui| {
                         self.prune_recent();
@@ -1477,7 +1605,14 @@ impl FreeBv {
                     });
                     ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
-                    ui.checkbox(&mut self.settings.dark, "Dark theme");
+                    ui.menu_button("Theme", |ui| {
+                        let cur = self.settings.theme();
+                        for t in ThemeChoice::ALL {
+                            if ui.radio(cur == t, t.label()).clicked() {
+                                self.settings.set_theme(t);
+                            }
+                        }
+                    });
                 });
                 ui.menu_button("Layers", |ui| {
                     let l = &mut self.settings.layers;
@@ -1505,6 +1640,7 @@ impl FreeBv {
                     ui.checkbox(&mut l.net_names, "Pin net names");
                     ui.separator();
                     ui.checkbox(&mut l.net_web, "Net lines");
+                    ui.checkbox(&mut l.readings, "Measured values");
                     ui.checkbox(&mut l.grid, "Grid");
                     ui.checkbox(&mut l.centrelines, "Centrelines");
                     ui.checkbox(&mut l.origin, "Origin");
@@ -1818,6 +1954,51 @@ impl FreeBv {
                         ui.separator();
                         ui.monospace(format!("{:.0} px/in", self.cam.scale * 1000.0));
                     }
+                    if self.settings.meter.enabled {
+                        let now = ui.input(|i| i.time);
+                        let theme = crate::theme::Theme::of(ui);
+                        let live = self.meter.live(now, self.settings.meter.window);
+                        let flash = self.meter.flash_at.is_some_and(|t| now - t < 0.6);
+                        let (text, color, tip) = match (live, &self.meter.error) {
+                            (_, Some(e)) => (
+                                "Meter: error".to_string(),
+                                ui.visuals().error_fg_color,
+                                e.clone(),
+                            ),
+                            (None, None) => (
+                                "Meter: waiting".to_string(),
+                                ui.visuals().weak_text_color(),
+                                "No reading in the meter file yet".to_string(),
+                            ),
+                            (Some(l), None) => {
+                                let q = l.unit.unwrap_or(Quantity::Voltage);
+                                let (c, state) = if l.stale {
+                                    (
+                                        ui.visuals().weak_text_color(),
+                                        "stale: the file stopped changing",
+                                    )
+                                } else if l.stable {
+                                    (
+                                        Color32::from_rgb(80, 200, 120),
+                                        "stable: R records it on the selected net",
+                                    )
+                                } else {
+                                    (theme.accent, "settling")
+                                };
+                                (
+                                    format!("Meter: {}", q.format(l.value)),
+                                    c,
+                                    state.to_string(),
+                                )
+                            }
+                        };
+                        let mut rt = RichText::new(text).monospace().color(color);
+                        if flash {
+                            rt = rt.background_color(color.gamma_multiply(0.35));
+                        }
+                        ui.label(rt).on_hover_text(tip);
+                        ui.separator();
+                    }
                     if let Some((msg, t)) = &self.toast {
                         if ui.input(|i| i.time) - t < 4.0 {
                             ui.label(RichText::new(msg).italics());
@@ -2033,6 +2214,7 @@ impl FreeBv {
             hover_net: self.hover_panel_net.or(search_net),
             trace: self.trace.as_ref(),
             notes: Some(&self.notes.marks),
+            readings: Some(&self.notes.readings),
         };
         let now = ui.input(|i| i.time);
         for &(vp, side) in &vps {
@@ -2173,6 +2355,13 @@ impl FreeBv {
                 .fill(ui.visuals().selection.bg_fill);
             if ui.add(open).clicked() {
                 self.actions.push(Action::OpenDialog);
+            }
+            if ui
+                .add(egui::Button::new("Library…").min_size(Vec2::new(0.0, 32.0)))
+                .on_hover_text("Find a board in your folders by name or board code")
+                .clicked()
+            {
+                self.actions.push(Action::ShowLibrary);
             }
             ui.label(
                 RichText::new(format!(
@@ -2450,6 +2639,7 @@ impl FreeBv {
                     }
                 });
                 notes_block(ui, &self.notes, Target::net(&n.name), &mut acts);
+                readings_block(ui, &self.notes, &mut self.reading_input, net, &n.name, &mut acts);
                 if let Some(pin) = self.sel.pin.filter(|p| board.pin(*p).net == Some(net)) {
                     let pn = board.pin(pin);
                     let t = Target::pin(&board.part(pn.part).name, &pn.number);
@@ -2979,6 +3169,7 @@ impl FreeBv {
             return;
         }
         let mut open = true;
+        let headless = self.headless;
         let s = &mut self.settings;
         egui::Window::new("Settings")
             .open(&mut open)
@@ -3042,6 +3233,16 @@ impl FreeBv {
                             ui.end_row();
                             ui.label("Net names from (px radius)");
                             ui.add(egui::Slider::new(&mut s.net_label_px, 5.0..=80.0));
+                            ui.end_row();
+                            ui.label("Pin text size");
+                            ui.add(
+                                egui::Slider::new(&mut s.pin_text_scale, 0.5..=1.5)
+                                    .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+                                    .custom_parser(|t| {
+                                        t.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)
+                                    }),
+                            )
+                            .on_hover_text("100% fits pin labels inside the pad");
                             ui.end_row();
                             ui.label("Tooltip delay (s)");
                             ui.add(egui::Slider::new(&mut s.tooltip_delay, 0.0..=2.0));
@@ -3112,10 +3313,67 @@ impl FreeBv {
                         });
                         ui.checkbox(&mut t.jumpers, "Jumpers and net ties (JP, XW, SJ)");
                     });
+                egui::CollapsingHeader::new("Repair jobs")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        egui::Grid::new("tech").num_columns(2).show(ui, |ui| {
+                            ui.label("Technician");
+                            ui.text_edit_singleline(&mut s.technician);
+                            ui.end_row();
+                            ui.label("Email");
+                            ui.text_edit_singleline(&mut s.technician_email);
+                            ui.end_row();
+                        });
+                        ui.label(RichText::new("Filled in on new jobs.").small().weak());
+                    });
+                egui::CollapsingHeader::new("Multimeter")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let m = &mut s.meter;
+                        ui.label("FreeBV reads the last line of a text file that a meter-logging program keeps writing, for example mmdata.txt.");
+                        ui.checkbox(&mut m.enabled, "Read the meter file");
+                        ui.horizontal(|ui| {
+                            let mut text = m.file.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                            if ui.add(egui::TextEdit::singleline(&mut text).hint_text("path to mmdata.txt").desired_width(220.0)).changed() {
+                                m.file = (!text.trim().is_empty()).then(|| PathBuf::from(text.trim()));
+                            }
+                            if !headless && ui.button("Browse…").clicked() {
+                                if let Some(p) = rfd::FileDialog::new().set_title("Meter file").pick_file() {
+                                    m.file = Some(p);
+                                    m.enabled = true;
+                                }
+                            }
+                        });
+                        egui::Grid::new("meter").num_columns(2).show(ui, |ui| {
+                            ui.label("Readings that must agree");
+                            ui.add(egui::Slider::new(&mut m.window, 1..=20));
+                            ui.end_row();
+                            ui.label("Record volts as");
+                            ui.horizontal(|ui| {
+                                ui.radio_value(&mut m.quantity, Quantity::Diode, "Diode");
+                                ui.radio_value(&mut m.quantity, Quantity::Voltage, "Voltage");
+                            });
+                            ui.end_row();
+                            ui.label("Value labels from (px radius)");
+                            ui.add(egui::Slider::new(&mut s.reading_label_px, 3.0..=60.0));
+                            ui.end_row();
+                        });
+                    });
                 egui::CollapsingHeader::new("Look")
                     .default_open(true)
                     .show(ui, |ui| {
-                        ui.checkbox(&mut s.dark, "Dark theme");
+                        ui.horizontal(|ui| {
+                            ui.label("Theme");
+                            let cur = s.theme();
+                            for t in ThemeChoice::ALL {
+                                if ui.selectable_label(cur == t, t.label()).clicked() {
+                                    s.set_theme(t);
+                                }
+                            }
+                        });
+                        if s.board_theme == BoardTheme::Custom {
+                            custom_theme_editor(ui, s);
+                        }
                         ui.horizontal(|ui| {
                             ui.label("Board photo opacity");
                             ui.add(egui::Slider::new(&mut s.photo_opacity, 0.0..=1.0));
@@ -3164,7 +3422,8 @@ impl FreeBv {
                     // chosen for each board are not preferences.
                     let key = s.fz_key.take();
                     let per_board = std::mem::take(&mut s.schematic.per_board);
-                    *s = Settings { fz_key: key, ..Settings::default() };
+                    let custom = s.custom_palette.take();
+                    *s = Settings { fz_key: key, custom_palette: custom, ..Settings::default() };
                     s.schematic.per_board = per_board;
                 }
             });
@@ -3321,6 +3580,8 @@ impl FreeBv {
                     (cmd(Key::F), "Find part, net or pin"),
                     ("/".into(), "Find (when the board has focus)"),
                     (cmd(Key::M), "Multisearch: nets shared by parts"),
+                    (cmd(Key::L), "Library: find boards and schematics"),
+                    (cmd(Key::J), "Repair jobs"),
                     (cmd(Key::Comma), "Settings"),
                     ("F12".into(), "Screenshot"),
                     ("F1  or  ?".into(), "This list"),
@@ -3342,6 +3603,7 @@ impl FreeBv {
                     ("H".into(), "Hidden parts: hide / dim / show"),
                     ("T".into(), "Net tracing: 0 to 3 links deep"),
                     ("C".into(), "Net lines: web / constellation"),
+                    ("R".into(), "Record the meter reading on the net"),
                 ],
             ),
             (
@@ -3418,6 +3680,129 @@ fn notes_block(ui: &mut egui::Ui, notes: &Notes, target: Target, acts: &mut Vec<
     {
         acts.push(Action::AddNote(target));
     }
+}
+
+/// The net's latest readings, with boxes to type new ones.
+fn readings_block(
+    ui: &mut egui::Ui,
+    notes: &Notes,
+    input: &mut [String; 3],
+    net: NetId,
+    name: &str,
+    acts: &mut Vec<Action>,
+) {
+    let target = Target::net(name);
+    let latest = notes.state.latest(&target);
+    egui::CollapsingHeader::new(if latest.is_empty() {
+        "Readings".to_string()
+    } else {
+        format!("Readings ({})", latest.len())
+    })
+    .id_salt("readings")
+    .default_open(!latest.is_empty())
+    .show(ui, |ui| {
+        egui::Grid::new("readings-grid")
+            .num_columns(4)
+            .show(ui, |ui| {
+                for (qi, q) in Quantity::ALL.into_iter().enumerate() {
+                    ui.label(q.label());
+                    match latest.iter().find(|m| m.quantity == q) {
+                        Some(m) => {
+                            ui.label(RichText::new(q.format(m.value)).monospace().strong())
+                                .on_hover_text(format!("From {}", m.source));
+                        }
+                        None => {
+                            ui.label(RichText::new("—").weak());
+                        }
+                    }
+                    let r = ui.add_sized(
+                        [64.0, 20.0],
+                        egui::TextEdit::singleline(&mut input[qi]).hint_text(match q {
+                            Quantity::Diode => "0.45",
+                            Quantity::Voltage => "3.3",
+                            Quantity::Resistance => "1k, OL",
+                        }),
+                    );
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    let parsed = freebv_store::parse_reading(&input[qi]).filter(|(_, u)| match q {
+                        Quantity::Resistance => *u != Some(Quantity::Voltage),
+                        _ => *u != Some(Quantity::Resistance),
+                    });
+                    ui.horizontal(|ui| {
+                        let save = ui
+                            .add_enabled(parsed.is_some(), egui::Button::new("Save").small())
+                            .on_disabled_hover_text("Type a value such as 0.45, 452mV, 1.2k or OL")
+                            .clicked();
+                        if (save || enter) && parsed.is_some() {
+                            let (value, _) = parsed.unwrap_or_default();
+                            acts.push(Action::RecordReading {
+                                net,
+                                quantity: q,
+                                value,
+                            });
+                            input[qi].clear();
+                        }
+                        if latest.iter().any(|m| m.quantity == q)
+                            && ui
+                                .small_button("Clear")
+                                .on_hover_text("Forget this reading")
+                                .clicked()
+                        {
+                            acts.push(Action::ClearReading { net, quantity: q });
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+    });
+}
+
+/// Colour pickers for the custom board theme.
+fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
+    let pal = s.custom_palette.get_or_insert_with(Palette::dark);
+    egui::Grid::new("custom-theme")
+        .num_columns(4)
+        .show(ui, |ui| {
+            let rows: [(&str, &mut Color32); 16] = [
+                ("Background", &mut pal.background),
+                ("Board", &mut pal.board_fill),
+                ("Board outline", &mut pal.board_outline),
+                ("Part fill", &mut pal.part_fill),
+                ("Part outline", &mut pal.part_outline),
+                ("Selected part", &mut pal.part_selected),
+                ("Pins", &mut pal.pin),
+                ("Ground pins", &mut pal.pin_ground),
+                ("Selected net", &mut pal.pin_selected),
+                ("Net lines", &mut pal.net_web),
+                ("Text", &mut pal.text),
+                ("Pin text", &mut pal.pin_text),
+                ("Silkscreen", &mut pal.silk),
+                ("Vias", &mut pal.via),
+                ("Test points", &mut pal.nail),
+                ("Readings", &mut pal.reading),
+            ];
+            for (i, (label, c)) in rows.into_iter().enumerate() {
+                ui.color_edit_button_srgba(c);
+                ui.label(label);
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut s.dark, "Dark window");
+        ui.label("Start from:");
+        for (label, p) in [
+            ("Dark", Palette::dark()),
+            ("Light", Palette::light()),
+            ("Olive", Palette::olive()),
+            ("Retro", Palette::retro()),
+        ] {
+            if ui.small_button(label).clicked() {
+                s.custom_palette = Some(p);
+            }
+        }
+    });
 }
 
 /// A small square of a net's colour.
@@ -4506,6 +4891,174 @@ mod tests {
     }
 
     #[test]
+    fn readings_from_the_panel_and_the_meter() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("freebv-readings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mm = tmp.join("mmdata.txt");
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let mut frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            t += 0.25;
+            let mut inp = input(ev, Modifiers::NONE);
+            inp.time = Some(t);
+            let mut out = ctx.run_ui(inp, |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = FreeBv {
+            headless: true,
+            notes: Notes {
+                store: Some(freebv_store::Store::at(tmp.join("data"))),
+                ..Notes::default()
+            },
+            ..FreeBv::default()
+        };
+        app.settings.meter.enabled = true;
+        app.settings.meter.file = Some(mm.clone());
+        app.settings.meter.window = 3;
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+        let net = app
+            .scene
+            .as_ref()
+            .unwrap()
+            .board
+            .find_net("/EN_3V3")
+            .unwrap();
+        app.actions.push(Action::SelectNet(net));
+        frame(&mut app, vec![]);
+
+        // Typed in the panel.
+        app.actions.push(Action::RecordReading {
+            net,
+            quantity: Quantity::Resistance,
+            value: f64::INFINITY,
+        });
+        frame(&mut app, vec![]);
+        assert_eq!(
+            app.notes.readings.get(&net).map(String::as_str),
+            Some("R OL")
+        );
+
+        // From the meter: unstable readings are refused, stable ones kept.
+        for line in ["0.300", "0.451 V", "0.452 V"] {
+            std::fs::write(&mm, line).unwrap();
+            frame(&mut app, vec![]);
+        }
+        frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
+        assert_eq!(app.notes.state.measurements.len(), 1);
+        std::fs::write(&mm, "0.452 V\n").unwrap();
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
+        assert_eq!(app.notes.state.measurements.len(), 2);
+        let label = app.notes.readings.get(&net).unwrap();
+        assert_eq!(label, "D 452 mV  R OL");
+
+        app.actions.push(Action::ClearReading {
+            net,
+            quantity: Quantity::Resistance,
+        });
+        frame(&mut app, vec![]);
+        assert_eq!(app.notes.readings.get(&net).unwrap(), "D 452 mV");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn library_finds_and_opens_a_board() {
+        let fx = fixtures();
+        let Some(dir) = fx
+            .iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+            .and_then(|p| p.parent()?.parent().map(Path::to_path_buf))
+        else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("freebv-lib-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.library.index = Some(tmp.join("library.json"));
+        frame(&mut app, vec![key(Key::L, Modifiers::COMMAND)]);
+        frame(&mut app, vec![]);
+        assert!(app.library.open);
+        app.library.add_root(dir);
+        for _ in 0..500 {
+            frame(&mut app, vec![]);
+            if !app.library.is_scanning() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            app.library
+                .lib
+                .count(freebv_store::library::EntryKind::Board)
+                >= 5
+        );
+        assert!(tmp.join("library.json").is_file());
+
+        frame(&mut app, vec![Event::Text("meadow micro".into())]);
+        frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        run_until_loaded(&mut app, &ctx);
+        assert_eq!(
+            app.scene.as_ref().map(|s| s.file_name()),
+            Some("meadow-f7-micro.cad".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn repair_jobs_window() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("freebv-jobs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.jobs.path = Some(tmp.join("jobs.json"));
+        app.settings.technician = "Sam".into();
+        app.open(path.clone());
+        run_until_loaded(&mut app, &ctx);
+        frame(&mut app, vec![key(Key::J, Modifiers::COMMAND)]);
+        frame(&mut app, vec![]);
+        assert!(app.jobs.open);
+        let id = app.jobs.new_job(Some(&path), "Sam", "");
+        frame(&mut app, vec![]);
+        let job = &app.jobs.jobs.jobs[0];
+        assert_eq!(job.id, id);
+        assert_eq!(job.title, "meadow-f7-micro");
+        assert_eq!(job.technician, "Sam");
+        let saved = freebv_store::jobs::Jobs::load(&tmp.join("jobs.json"));
+        assert_eq!(saved.jobs.len(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn auto_rotate_and_flip() {
         use freebv_core::{BoardBuilder, PartSpec, PinSpec};
         let mut b = BoardBuilder::new();
@@ -4650,6 +5203,112 @@ mod tests {
         frame(&mut app, click(at, PointerButton::Primary));
         frame(&mut app, vec![]);
         assert_eq!(app.sel.net, Some(gnd_net));
+    }
+
+    /// Panning or zooming the schematic stays put: the view must not jump
+    /// back to the whole page on later frames.
+    #[test]
+    fn schematic_view_keeps_pan_and_zoom() {
+        let root = std::env::var_os("FREEBV_FIXTURES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
+            });
+        let board = root.join("brd/mlab-ALTIMET02.brd");
+        if !board.is_file() {
+            eprintln!("skipping: no {}", board.display());
+            return;
+        }
+        if let Err(e) = freebv_pdf::engine::engine() {
+            if std::env::var_os("FREEBV_REQUIRE_PDFIUM").is_some() {
+                panic!("{e}");
+            }
+            eprintln!("skipping: {e}");
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        app.open_now(&board).unwrap();
+        for _ in 0..3000 {
+            frame(&mut app, vec![]);
+            if app.sch.text().is_some() && app.sch.page_count() > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for _ in 0..5 {
+            frame(&mut app, vec![]);
+        }
+        let home = app.sch.view();
+        let vp = app.sch.viewport();
+        let c = vp.center();
+
+        // Wheel zoom (Ctrl+wheel) in the middle of the page.
+        frame(&mut app, vec![Event::PointerMoved(c)]);
+        frame(
+            &mut app,
+            vec![
+                Event::PointerMoved(c),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, 40.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::COMMAND,
+                },
+            ],
+        );
+        let zoomed = app.sch.view();
+        eprintln!("home {home:?} zoomed {zoomed:?}");
+        assert!(zoomed.1 > home.1 * 1.1, "wheel did not zoom");
+
+        // Drag the page.
+        let mut ev = vec![Event::PointerButton {
+            pos: c,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }];
+        frame(&mut app, std::mem::take(&mut ev));
+        for i in 1..=10 {
+            frame(
+                &mut app,
+                vec![Event::PointerMoved(
+                    c + Vec2::new(10.0 * i as f32, 6.0 * i as f32),
+                )],
+            );
+        }
+        frame(
+            &mut app,
+            vec![Event::PointerButton {
+                pos: c + Vec2::new(100.0, 60.0),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let panned = app.sch.view();
+        eprintln!("panned {panned:?}");
+        assert!(panned.0 != zoomed.0, "drag did not pan");
+
+        // Idle frames, long enough for detail renders to land.
+        for _ in 0..200 {
+            frame(
+                &mut app,
+                vec![Event::PointerMoved(c + Vec2::new(100.0, 60.0))],
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let after = app.sch.view();
+        eprintln!("after {after:?}");
+        assert_eq!(after, panned, "the view moved by itself");
     }
 
     #[test]

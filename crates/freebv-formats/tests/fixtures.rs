@@ -111,6 +111,7 @@ const EXPECTED: &[(&str, Format, usize, usize, usize)] = &[
         3135,
         595,
     ),
+    ("eagle/blink1_b1a-binary-v5.brd", Format::Eagle, 13, 41, 14),
     (
         "easyeda-pro/yuzuki-chameleon.epro",
         Format::EasyEdaPro,
@@ -223,6 +224,7 @@ const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
         333,
     ),
     ("eagle/adafruit-aht20.brd", Format::Eagle, 11, 46),
+    ("eagle/blink1_b1a-binary-v5.brd", Format::Eagle, 11, 37),
     ("pads-asc/ClaySight_MK1.asc", Format::Pads, 0, 273),
     ("pads-asc/LCORE_2.asc", Format::Pads, 16, 50),
     ("pads-asc/TMS1mmX19.asc", Format::Pads, 0, 1211),

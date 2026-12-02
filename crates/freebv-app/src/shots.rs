@@ -293,7 +293,7 @@ fn shots() {
         }
     }
     app.actions
-        .push(Action::AddNote(freebv_store::Target::net("EN3V3")));
+        .push(Action::AddNote(freebv_store::Target::net("/EN_3V3")));
     s.idle(&mut app, 3);
     type_text(
         &mut s,
@@ -303,7 +303,57 @@ fn shots() {
     s.idle(&mut app, 10);
     s.shoot(&mut app, "09-notes");
 
-    // 10. Not connected pins in blue (U3 pad 4 is "unconnected-(U3-NC-Pad4)").
+    // 10. Readings on the board, the panel and a live meter reading.
+    let mm = std::env::temp_dir().join("freebv-shot-mmdata.txt");
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.settings.meter.enabled = true;
+    app.settings.meter.file = Some(mm.clone());
+    app.settings.meter.window = 3;
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    let scene = app.scene.as_ref().unwrap();
+    let board = &scene.board;
+    let picks = [
+        ("+3V3", freebv_store::Quantity::Diode, 0.312),
+        ("+3V3", freebv_store::Quantity::Voltage, 3.301),
+        ("/EN_3V3", freebv_store::Quantity::Diode, 0.548),
+        ("/EN_3V3", freebv_store::Quantity::Resistance, f64::INFINITY),
+    ];
+    for (net, q, v) in picks {
+        if let Some(n) = board.find_net(net) {
+            app.notes.state.measure(
+                freebv_store::Target::net(&board.net(n).name),
+                q,
+                v,
+                "manual",
+            );
+        }
+    }
+    let target = board.find_net("+3V3");
+    let zoom_pin = target.and_then(|n| {
+        board
+            .net(n)
+            .pins
+            .iter()
+            .copied()
+            .find(|&p| board.part(board.pin(p).part).name.starts_with('U'))
+    });
+    let scene = app.scene.as_ref().unwrap();
+    app.notes.rebuild_marks(scene);
+    if let (Some(n), Some(p)) = (target, zoom_pin) {
+        app.actions.push(Action::SelectNet(n));
+        app.actions.push(Action::ZoomPin(p));
+    }
+    for line in ["0.547 V", "0.548 V", "0.548 V"] {
+        std::fs::write(&mm, format!("{line}\n")).unwrap();
+        s.idle(&mut app, 8);
+    }
+    s.idle(&mut app, 30);
+    s.shoot(&mut app, "10-readings");
+    let _ = std::fs::remove_file(&mm);
+
+    // 10b. Not connected pins in blue (U3 pad 4 is "unconnected-(U3-NC-Pad4)").
     let tf = fixture("brd/thunderfly-TFRPM01.brd");
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
@@ -314,6 +364,58 @@ fn shots() {
         s.idle(&mut app, 20);
         s.shoot(&mut app, "10-nc-pins");
     }
+
+    // 11. Library search over the sample folders.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.library.show();
+    app.library.add_root(fixture(""));
+    for _ in 0..500 {
+        s.frame(&mut app, vec![]);
+        if !app.library.is_scanning() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    type_text(&mut s, &mut app, "whitequark");
+    s.idle(&mut app, 10);
+    s.shoot(&mut app, "11-library");
+
+    // 12. Olive and retro themes.
+    for (name, t) in [
+        ("12-theme-olive", crate::settings::ThemeChoice::Olive),
+        ("13-theme-retro", crate::settings::ThemeChoice::Retro),
+    ] {
+        let mut s = Shooter::new(dir.clone());
+        let mut app = new_app();
+        app.settings.set_theme(t);
+        app.open(fixture("bvr/arduino-uno-r3.bvr"));
+        s.wait_loaded(&mut app);
+        s.idle(&mut app, 4);
+        s.shoot(&mut app, name);
+    }
+
+    // 14. Repair jobs.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    let board = fixture("bvr/arduino-uno-r3.bvr");
+    app.open(board.clone());
+    s.wait_loaded(&mut app);
+    app.jobs.show();
+    app.jobs.new_job(Some(&board), "Sam", "sam@example.com");
+    if let Some(j) = app.jobs.jobs.jobs.last_mut() {
+        j.title = "Uno clone, no USB".into();
+        j.complaint = "Not detected on USB, power LED on".into();
+        j.notes = "16U2 crystal Y1 not oscillating. Replaced Y1, works.".into();
+        j.status = freebv_store::jobs::JobStatus::Fixed;
+    }
+    app.jobs.new_job(Some(&board), "Sam", "");
+    if let Some(j) = app.jobs.jobs.jobs.last_mut() {
+        j.title = "Uno R3 #2, 5V short".into();
+        j.complaint = "Gets hot on USB power".into();
+    }
+    s.idle(&mut app, 6);
+    s.shoot(&mut app, "14-jobs");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.
@@ -590,9 +692,44 @@ fn text_steps() {
         .collect();
     steps.dedup();
     assert!(steps.len() <= 25, "{} sizes", steps.len());
-    for t in 50..=480 {
+    for t in 50..=160 {
         let size = t as f32 / 10.0;
         let r = text_step(size) / size;
         assert!((0.94..=1.06).contains(&r), "{size} -> {}", text_step(size));
+    }
+    // Big text is laid out at most half an octave bigger and scaled down.
+    for t in 161..=450 {
+        let size = t as f32 / 10.0;
+        let r = text_step(size) / size;
+        assert!((1.0..=1.42).contains(&r), "{size} -> {}", text_step(size));
+    }
+}
+
+/// Pin labels on one part at rising zoom levels.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn pin_label_shots() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Shooter::new(dir);
+    let mut app = new_app();
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    let part = std::env::var("FREEBV_SHOT_PART").unwrap_or_else(|_| "U3".into());
+    let scene = app.scene.as_ref().unwrap();
+    let id = scene.board.find_part(&part).unwrap();
+    let pin = scene.board.pin(scene.board.part(id).pins[0]);
+    let center = pin.position;
+    if !pin.side.visible_from(app.cam.side) {
+        app.cam.side = pin.side;
+    }
+    for (i, scale) in [1.5, 3.0, 6.0, 12.0].into_iter().enumerate() {
+        app.cam.center = center;
+        app.cam.scale = scale;
+        s.idle(&mut app, 3);
+        s.shoot(&mut app, &format!("pins-{}-x{scale}", i + 1));
     }
 }

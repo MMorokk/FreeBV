@@ -375,6 +375,17 @@ impl SchematicPane {
 
     // ----------------------------------------------------------------- view
 
+    /// Page point at the view's middle, and the zoom.
+    #[cfg(test)]
+    pub fn view(&self) -> ((f32, f32), f32) {
+        (self.center, self.zoom)
+    }
+
+    #[cfg(test)]
+    pub fn viewport(&self) -> ScreenRect {
+        self.viewport
+    }
+
     fn page_size(&self) -> Option<PageSize> {
         self.doc.as_ref()?.pages.get(self.page).copied()
     }
