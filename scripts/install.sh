@@ -251,8 +251,8 @@ has_fuse2() {
 }
 
 set_defaults() {
-  local types
-  types=$(grep -o 'type="[^"]*"' "$MIME_XML" 2>/dev/null | sed 's/type="\(.*\)"/\1/' | sort -u)
+  local types=""
+  [ -f "$MIME_XML" ] && types=$(grep -o 'type="[^"]*"' "$MIME_XML" | sed 's/type="\(.*\)"/\1/' | sort -u)
   [ -n "$types" ] || { warn "this FreeBV version lists no file types; skipping --default"; return; }
   step "Making FreeBV the default app for boardview files"
   if have xdg-mime; then

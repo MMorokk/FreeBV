@@ -91,6 +91,10 @@ jobs:
           cp packaging/linux/freebv.desktop "$app/usr/share/applications/"
           cp packaging/freebv.svg "$app/"
           cp packaging/freebv.svg "$app/usr/share/icons/hicolor/scalable/apps/"
+          # appimagetool builds .DirIcon from a top-level PNG.
+          cp packaging/freebv.png "$app/"
+          mkdir -p "$app/usr/share/icons/hicolor/256x256/apps"
+          cp packaging/freebv.png "$app/usr/share/icons/hicolor/256x256/apps/"
           # File types for scripts/install.sh to register.
           if [ -f packaging/linux/freebv-mime.xml ]; then
             mkdir -p "$app/usr/share/mime/packages"
