@@ -31,6 +31,7 @@ mod settings;
 mod softshot;
 mod theme;
 mod tracing;
+mod update;
 mod winsys;
 
 use std::path::{Path, PathBuf};
