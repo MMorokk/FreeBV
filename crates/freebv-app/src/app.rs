@@ -5,14 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
-use egui::{
-    Color32, ColorImage, Key, KeyboardShortcut, Modifiers, Pos2, Rect as ScreenRect, RichText,
-    Sense, Vec2,
-};
+use egui::{Color32, ColorImage, Key, Modifiers, Pos2, Rect as ScreenRect, RichText, Sense, Vec2};
 use freebv_core::{NetId, PartId, PinId, Point, Rect, Side};
 
 use crate::camera::{Camera, Xf};
 use crate::fz_key::{FzPrompt, PromptOutcome};
+use crate::keys::Command;
 use crate::meter::Meter;
 use crate::notes::{Notes, Resolved};
 use crate::render::{self, Highlight, Item, Palette};
@@ -33,14 +31,6 @@ const ZOOM_RING_SECONDS: f64 = 0.7;
 /// Storage keys.
 const KEY_SETTINGS: &str = "freebv.settings";
 const KEY_RECENT: &str = "freebv.recent";
-
-const SC_OPEN: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
-const SC_SEARCH: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
-const SC_MULTI: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::M);
-const SC_SCREENSHOT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::PrintScreen);
-const SC_JOBS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::J);
-const SC_LIBRARY: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
-const SC_SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 
 /// Everything that changes app state goes through here, so UI code can
 /// borrow the scene immutably and queue changes.
@@ -231,6 +221,12 @@ pub struct FreeBv {
     /// Set by tests and headless runs: never open native dialogs.
     pub headless: bool,
     show_shortcuts: bool,
+    /// The settings window waits for a key for this command.
+    key_capture: Option<Command>,
+    /// What the last rebinding took away from other commands.
+    key_note: Option<String>,
+    /// A crash report from the last run, shown once at start.
+    pub crash_report: Option<PathBuf>,
     /// FreeBV's widget style is installed on the first frame.
     themed: bool,
     /// Last window title sent, so it is only sent when it changes.
@@ -320,6 +316,9 @@ impl Default for FreeBv {
             pending_schematic: None,
             headless: false,
             show_shortcuts: false,
+            key_capture: None,
+            key_note: None,
+            crash_report: None,
             themed: false,
             net_lists: None,
             trace: None,
@@ -1149,6 +1148,7 @@ impl FreeBv {
         );
         self.actions.extend(job_acts);
         self.error_window(&ctx);
+        self.crash_window(&ctx);
         self.fz_key_window(&ctx);
 
         let actions = std::mem::take(&mut self.actions);
@@ -1156,7 +1156,7 @@ impl FreeBv {
             self.apply(&ctx, a);
         }
         if self.zoom_ring.is_some() || self.loading.is_some() {
-            ctx.request_repaint();
+            animate(&ctx, self.settings.max_fps);
         }
         self.drop_hint(&ctx);
     }
@@ -1491,131 +1491,97 @@ impl FreeBv {
     }
 
     fn handle_input(&mut self, ctx: &egui::Context) {
-        let (open, search, multi, shot, settings, library, jobs) = ctx.input_mut(|i| {
-            (
-                i.consume_shortcut(&SC_OPEN),
-                i.consume_shortcut(&SC_SEARCH),
-                i.consume_shortcut(&SC_MULTI),
-                i.consume_shortcut(&SC_SCREENSHOT) || i.key_pressed(Key::F12),
-                i.consume_shortcut(&SC_SETTINGS),
-                i.consume_shortcut(&SC_LIBRARY),
-                i.consume_shortcut(&SC_JOBS),
-            )
-        });
-        if jobs {
-            self.actions.push(Action::ShowJobs);
-        }
-        if library {
-            self.actions.push(Action::ShowLibrary);
-        }
-        if open {
-            self.actions.push(Action::OpenDialog);
-        }
-        if search {
-            self.actions.push(Action::ShowSearch);
-        }
-        if multi {
-            self.actions.push(Action::ShowMultisearch);
-        }
-        if shot {
-            self.actions.push(Action::Screenshot);
-        }
-        if settings {
-            self.actions.push(Action::ShowSettings);
-        }
-        if ctx.egui_wants_keyboard_input() {
+        if let Some(cmd) = self.key_capture {
+            // The settings window is waiting for a key: nothing else gets it.
+            match ctx.input_mut(crate::keys::capture) {
+                Some(Ok(b)) => {
+                    let taken = self.settings.keys.add(cmd, b);
+                    self.key_note = (!taken.is_empty()).then(|| {
+                        let names: Vec<&str> = taken.iter().map(|c| c.label()).collect();
+                        format!("{} no longer does: {}", b.text(ctx), names.join(", "))
+                    });
+                    self.key_capture = None;
+                }
+                Some(Err(())) => self.key_capture = None,
+                None => {}
+            }
             return;
         }
-        let (help, slash) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::F1)
-                    || i.events
-                        .iter()
-                        .any(|e| matches!(e, egui::Event::Text(t) if t == "?")),
-                i.key_pressed(Key::Slash) && !i.modifiers.shift,
-            )
-        });
-        if help {
-            self.actions.push(Action::ShowShortcuts);
+        let keys = &self.settings.keys;
+        let mut pressed = ctx.input_mut(|i| keys.pressed(i, true));
+        let typing = ctx.egui_wants_keyboard_input();
+        if !typing {
+            pressed.extend(ctx.input_mut(|i| keys.pressed(i, false)));
+            let question = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Text(t) if t == "?"))
+            });
+            if question {
+                pressed.push((Command::Help, false));
+            }
         }
-        if self.scene.is_none() {
-            return;
-        }
-        if slash {
-            self.actions.push(Action::ShowSearch);
-        }
+        let loaded = self.scene.is_some();
         let s = &self.settings;
         let vp = self.active_vp.unwrap_or(self.main_vp).0;
+        let hover = ctx.input(|i| i.pointer.hover_pos());
         let mut acts = Vec::new();
-        ctx.input(|i| {
-            let shift = i.modifiers.shift;
-            let plain = !i.modifiers.command && !i.modifiers.alt;
-            let mult = if shift { s.pan_shift_multiplier } else { 1.0 };
-            let step_x = vp.width() * s.pan_step * mult;
-            let step_y = vp.height() * s.pan_step * mult;
-            if i.key_pressed(Key::ArrowLeft) {
-                acts.push(Action::Pan(Vec2::new(step_x, 0.0)));
-            }
-            if i.key_pressed(Key::ArrowRight) {
-                acts.push(Action::Pan(Vec2::new(-step_x, 0.0)));
-            }
-            if i.key_pressed(Key::ArrowUp) {
-                acts.push(Action::Pan(Vec2::new(0.0, step_y)));
-            }
-            if i.key_pressed(Key::ArrowDown) {
-                acts.push(Action::Pan(Vec2::new(0.0, -step_y)));
+        // Arrow keys pan; they are not remappable.
+        if loaded && !typing {
+            ctx.input(|i| {
+                let mult = if i.modifiers.shift {
+                    s.pan_shift_multiplier
+                } else {
+                    1.0
+                };
+                let step_x = vp.width() * s.pan_step * mult;
+                let step_y = vp.height() * s.pan_step * mult;
+                for (k, d) in [
+                    (Key::ArrowLeft, Vec2::new(step_x, 0.0)),
+                    (Key::ArrowRight, Vec2::new(-step_x, 0.0)),
+                    (Key::ArrowUp, Vec2::new(0.0, step_y)),
+                    (Key::ArrowDown, Vec2::new(0.0, -step_y)),
+                ] {
+                    if i.key_pressed(k) {
+                        acts.push(Action::Pan(d));
+                    }
+                }
+            });
+        }
+        for (cmd, shift) in pressed {
+            if !loaded && !cmd.without_board() {
+                continue;
             }
             let zs = if shift {
                 s.zoom_step_large
             } else {
                 s.zoom_step
             };
-            if i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals) {
-                acts.push(Action::Zoom(zs));
-            }
-            if i.key_pressed(Key::Minus) {
-                acts.push(Action::Zoom(1.0 / zs));
-            }
-            if !plain {
-                return;
-            }
-            if i.key_pressed(Key::Home) || i.key_pressed(Key::F) {
-                acts.push(Action::Fit);
-            }
-            if i.key_pressed(Key::Comma) {
-                acts.push(Action::Rotate(1));
-            }
-            if i.key_pressed(Key::Period) {
-                acts.push(Action::Rotate(-1));
-            }
-            if i.key_pressed(Key::Space) {
-                acts.push(Action::FlipSide(i.pointer.hover_pos()));
-            }
-            if i.key_pressed(Key::V) {
-                acts.push(Action::FlipVertical);
-            }
-            if i.key_pressed(Key::M) {
-                acts.push(Action::Mirror);
-            }
-            if i.key_pressed(Key::B) {
-                acts.push(Action::ToggleButterfly);
-            }
-            if i.key_pressed(Key::H) {
-                acts.push(Action::CycleHidden);
-            }
-            if i.key_pressed(Key::T) {
-                acts.push(Action::CycleTraceDepth);
-            }
-            if i.key_pressed(Key::C) {
-                acts.push(Action::ToggleConstellation);
-            }
-            if i.key_pressed(Key::R) {
-                acts.push(Action::RecordMeter);
-            }
-            if i.key_pressed(Key::Escape) {
-                acts.push(Action::ClearSelection);
-            }
-        });
+            acts.push(match cmd {
+                Command::Open => Action::OpenDialog,
+                Command::Search => Action::ShowSearch,
+                Command::Multisearch => Action::ShowMultisearch,
+                Command::Library => Action::ShowLibrary,
+                Command::Jobs => Action::ShowJobs,
+                Command::Settings => Action::ShowSettings,
+                Command::Screenshot => Action::Screenshot,
+                Command::Help => Action::ShowShortcuts,
+                Command::Fit => Action::Fit,
+                Command::ZoomIn => Action::Zoom(zs),
+                Command::ZoomOut => Action::Zoom(1.0 / zs),
+                Command::RotateLeft => Action::Rotate(1),
+                Command::RotateRight => Action::Rotate(-1),
+                Command::Flip => Action::FlipSide(hover),
+                Command::FlipVertical => Action::FlipVertical,
+                Command::Mirror => Action::Mirror,
+                Command::Butterfly => Action::ToggleButterfly,
+                Command::Hidden => Action::CycleHidden,
+                Command::TraceDepth => Action::CycleTraceDepth,
+                Command::Constellation => Action::ToggleConstellation,
+                Command::RecordMeter => Action::RecordMeter,
+                Command::ClearSelection => Action::ClearSelection,
+            });
+        }
         self.actions.extend(acts);
     }
 
@@ -1628,7 +1594,7 @@ impl FreeBv {
                     if ui
                         .add(
                             egui::Button::new("Open…")
-                                .shortcut_text(ui.ctx().format_shortcut(&SC_OPEN)),
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Open)),
                         )
                         .clicked()
                     {
@@ -1637,7 +1603,7 @@ impl FreeBv {
                     if ui
                         .add(
                             egui::Button::new("Library…")
-                                .shortcut_text(ui.ctx().format_shortcut(&SC_LIBRARY)),
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Library)),
                         )
                         .clicked()
                     {
@@ -1646,7 +1612,7 @@ impl FreeBv {
                     if ui
                         .add(
                             egui::Button::new("Repair jobs…")
-                                .shortcut_text(ui.ctx().format_shortcut(&SC_JOBS)),
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Jobs)),
                         )
                         .clicked()
                     {
@@ -1694,7 +1660,7 @@ impl FreeBv {
                     if ui
                         .add(
                             egui::Button::new("Screenshot…")
-                                .shortcut_text(ui.ctx().format_shortcut(&SC_SCREENSHOT)),
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Screenshot)),
                         )
                         .clicked()
                     {
@@ -1711,7 +1677,7 @@ impl FreeBv {
                     if ui
                         .add(
                             egui::Button::new("Settings…")
-                                .shortcut_text(ui.ctx().format_shortcut(&SC_SETTINGS)),
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Settings)),
                         )
                         .clicked()
                     {
@@ -1840,7 +1806,7 @@ impl FreeBv {
                     if ui
                         .add(
                             egui::Button::new("Find part or net…")
-                                .shortcut_text(ui.ctx().format_shortcut(&SC_SEARCH)),
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Search)),
                         )
                         .clicked()
                     {
@@ -1849,7 +1815,7 @@ impl FreeBv {
                     if ui
                         .add(
                             egui::Button::new("Multisearch…")
-                                .shortcut_text(ui.ctx().format_shortcut(&SC_MULTI)),
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Multisearch)),
                         )
                         .clicked()
                     {
@@ -2431,6 +2397,25 @@ impl FreeBv {
                 self.zoom_ring = None;
             }
         }
+        if let (true, true, Some(net), [(tv, _), (bv, _)]) = (
+            self.butterfly,
+            self.settings.trace.butterfly_links,
+            self.sel.net,
+            vps.as_slice(),
+        ) {
+            if !scene.ground[net.index()] && !scene.nc[net.index()] {
+                let xt = Xf::new(self.cam, Side::Top, *tv);
+                let xb = Xf::new(self.cam, Side::Bottom, *bv);
+                let stroke = egui::Stroke::new(
+                    (self.settings.trace.line_width * 0.8).clamp(0.5, 4.0),
+                    pal.net_web.gamma_multiply(0.55),
+                );
+                let p = painter.with_clip_rect(rect);
+                for (a, b) in crate::tracing::butterfly_pairs(&scene.board, net) {
+                    p.line_segment([xt.to_screen(a), xb.to_screen(b)], stroke);
+                }
+            }
+        }
         if self.butterfly {
             let mid = rect.center().x;
             painter.line_segment(
@@ -2555,7 +2540,7 @@ impl FreeBv {
             ui.label(
                 RichText::new(format!(
                     "{}  ·  or drop a file anywhere",
-                    ui.ctx().format_shortcut(&SC_OPEN)
+                    self.settings.keys.first_text(ui.ctx(), Command::Open)
                 ))
                 .weak(),
             );
@@ -3369,6 +3354,8 @@ impl FreeBv {
         }
         let mut open = true;
         let headless = self.headless;
+        let capture = &mut self.key_capture;
+        let key_note = &mut self.key_note;
         let s = &mut self.settings;
         let assoc = &mut self.assoc;
         let running_ws = self.window_system;
@@ -3513,6 +3500,10 @@ impl FreeBv {
                             );
                         });
                         ui.checkbox(&mut t.jumpers, "Jumpers and net ties (JP, XW, SJ)");
+                        ui.checkbox(
+                            &mut t.butterfly_links,
+                            "Butterfly view: join the net's pads across the two halves",
+                        );
                     });
                 egui::CollapsingHeader::new("Repair jobs")
                     .default_open(false)
@@ -3591,6 +3582,28 @@ impl FreeBv {
                 egui::CollapsingHeader::new("Files")
                     .default_open(false)
                     .show(ui, |ui| files_settings(ui, assoc, running_ws));
+                egui::CollapsingHeader::new("Keys")
+                    .default_open(false)
+                    .show(ui, |ui| keys_editor(ui, &mut s.keys, capture, key_note));
+                egui::CollapsingHeader::new("Performance")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Frame cap while animating");
+                            ui.add(
+                                egui::Slider::new(&mut s.max_fps, 0..=240)
+                                    .suffix(" fps")
+                                    .custom_formatter(|v, _| {
+                                        if v == 0.0 { "none".into() } else { format!("{v:.0}") }
+                                    }),
+                            );
+                        });
+                        ui.label(
+                            RichText::new("FreeBV only draws when something changes, so an idle window uses no CPU.")
+                                .small()
+                                .weak(),
+                        );
+                    });
                 egui::CollapsingHeader::new("ASUS FZ key")
                     .default_open(false)
                     .show(ui, |ui| {
@@ -3627,11 +3640,15 @@ impl FreeBv {
                     let key = s.fz_key.take();
                     let per_board = std::mem::take(&mut s.schematic.per_board);
                     let custom = s.custom_palette.take();
-                    *s = Settings { fz_key: key, custom_palette: custom, ..Settings::default() };
+                    let keys = std::mem::take(&mut s.keys);
+                    *s = Settings { fz_key: key, custom_palette: custom, keys, ..Settings::default() };
                     s.schematic.per_board = per_board;
                 }
             });
         self.show_settings = open;
+        if !open {
+            self.key_capture = None;
+        }
     }
 
     /// File > Default app for file types…: Settings > Files on its own.
@@ -3742,6 +3759,46 @@ impl FreeBv {
         }
     }
 
+    fn crash_window(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.crash_report.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("FreeBV closed unexpectedly")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label("FreeBV crashed the last time it ran. A report was saved:");
+                ui.label(RichText::new(path.display().to_string()).small().monospace());
+                ui.label(
+                    "Attaching it to a bug report helps fix the problem. It holds no board data, only where the program stopped.",
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if !self.headless && ui.button("Show the folder").clicked() {
+                        if let Some(dir) = path.parent() {
+                            let _ = open_in_file_manager(dir);
+                        }
+                    }
+                    if ui.button("Copy the report").clicked() {
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            ctx.copy_text(text);
+                        }
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if !open || close {
+            self.crash_report = None;
+        }
+    }
+
     fn error_window(&mut self, ctx: &egui::Context) {
         let Some((path, err)) = self.error.clone() else {
             return;
@@ -3791,39 +3848,47 @@ impl FreeBv {
             return;
         }
         let mut open = true;
-        let cmd = |k: Key| ctx.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, k));
+        let keys = &self.settings.keys;
+        let k = |c: Command| (keys.text(ctx, c), c.label());
         let groups: [(&str, Vec<(String, &str)>); 4] = [
             (
                 "Files and windows",
                 vec![
-                    (cmd(Key::O), "Open a board"),
-                    (cmd(Key::F), "Find part, net or pin"),
-                    ("/".into(), "Find (when the board has focus)"),
-                    (cmd(Key::M), "Multisearch: nets shared by parts"),
-                    (cmd(Key::L), "Library: find boards and schematics"),
-                    (cmd(Key::J), "Repair jobs"),
-                    (cmd(Key::Comma), "Settings"),
-                    ("F12".into(), "Screenshot"),
-                    ("F1  or  ?".into(), "This list"),
+                    k(Command::Open),
+                    k(Command::Search),
+                    k(Command::Multisearch),
+                    k(Command::Library),
+                    k(Command::Jobs),
+                    k(Command::Settings),
+                    k(Command::Screenshot),
+                    (
+                        format!("{}  /  ?", keys.text(ctx, Command::Help)),
+                        "This list",
+                    ),
                 ],
             ),
             (
                 "View",
                 vec![
-                    ("F  /  Home".into(), "Fit the board"),
-                    ("+  -".into(), "Zoom (Shift: bigger steps)"),
+                    k(Command::Fit),
+                    k(Command::ZoomIn),
+                    k(Command::ZoomOut),
                     ("Wheel".into(), "Zoom at the pointer"),
                     ("Drag".into(), "Pan (left or right button)"),
                     ("Arrows".into(), "Pan (Shift: faster)"),
-                    (",  .".into(), "Rotate left / right"),
-                    ("Space, middle click".into(), "Flip to the other side"),
-                    ("V".into(), "Flip vertically"),
-                    ("M".into(), "Mirror"),
-                    ("B".into(), "Butterfly: both sides at once"),
-                    ("H".into(), "Hidden parts: hide / dim / show"),
-                    ("T".into(), "Net tracing: 0 to 3 links deep"),
-                    ("C".into(), "Net lines: web / constellation"),
-                    ("R".into(), "Record the meter reading on the net"),
+                    k(Command::RotateLeft),
+                    k(Command::RotateRight),
+                    (
+                        format!("{}  /  middle click", keys.text(ctx, Command::Flip)),
+                        Command::Flip.label(),
+                    ),
+                    k(Command::FlipVertical),
+                    k(Command::Mirror),
+                    k(Command::Butterfly),
+                    k(Command::Hidden),
+                    k(Command::TraceDepth),
+                    k(Command::Constellation),
+                    k(Command::RecordMeter),
                 ],
             ),
             (
@@ -3833,7 +3898,7 @@ impl FreeBv {
                     ("Click part".into(), "Select the part"),
                     ("Ctrl/Shift+click".into(), "Add a part to the selection"),
                     ("Right click".into(), "Find in schematic (Shift: menu)"),
-                    ("Esc".into(), "Clear the selection"),
+                    k(Command::ClearSelection),
                     ("Up Down Enter".into(), "Pick a search result and jump"),
                 ],
             ),
@@ -3877,6 +3942,58 @@ impl FreeBv {
         if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.show_shortcuts = false;
         }
+    }
+}
+
+/// The Keys section of the settings window: every command with its keys.
+/// Click a key to remove it, + to add one (the next key pressed).
+fn keys_editor(
+    ui: &mut egui::Ui,
+    keys: &mut crate::keys::KeyMap,
+    capture: &mut Option<Command>,
+    note: &mut Option<String>,
+) {
+    ui.label(
+        RichText::new("Click a key to remove it. Click + and press a key to add one; Esc cancels.")
+            .small()
+            .weak(),
+    );
+    if let Some(n) = note.as_ref() {
+        ui.colored_label(ui.visuals().warn_fg_color, n);
+    }
+    egui::Grid::new("keys-edit")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            for cmd in Command::ALL {
+                ui.label(cmd.label());
+                ui.horizontal_wrapped(|ui| {
+                    for b in keys.bindings(cmd) {
+                        if ui
+                            .small_button(RichText::new(b.text(ui.ctx())).monospace())
+                            .on_hover_text("Remove this key")
+                            .clicked()
+                        {
+                            keys.remove(cmd, b);
+                            *note = None;
+                        }
+                    }
+                    if *capture == Some(cmd) {
+                        ui.label(RichText::new("press a key…").italics());
+                    } else if ui.small_button("+").on_hover_text("Add a key").clicked() {
+                        *capture = Some(cmd);
+                        *note = None;
+                    }
+                    if !keys.is_default(cmd) && ui.small_button("Reset").clicked() {
+                        keys.reset(cmd);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    if ui.button("Reset all keys").clicked() {
+        keys.reset_all();
+        *note = None;
     }
 }
 
@@ -4688,6 +4805,16 @@ fn files_settings(ui: &mut egui::Ui, a: &mut AssocUi, running_ws: crate::winsys:
     }
 }
 
+/// Asks for the next frame of an animation, no sooner than `max_fps`
+/// allows (0: as soon as the display can).
+fn animate(ctx: &egui::Context, max_fps: u32) {
+    if max_fps == 0 {
+        ctx.request_repaint();
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / max_fps as f64));
+    }
+}
+
 fn open_in_file_manager(dir: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let cmd = "explorer";
@@ -5069,6 +5196,75 @@ mod tests {
         assert_eq!(scene.board.part(p.part).name, "U4");
         assert_eq!(p.number, "37");
         assert_eq!(app.sel.net, p.net);
+    }
+
+    #[test]
+    fn remapped_keys() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("hexberry-v-20q100.cad"))
+        else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+        frame(&mut app, vec![]);
+
+        // The settings window waits for a key: B goes to Mirror and is
+        // taken from Butterfly, without doing either.
+        app.key_capture = Some(Command::Mirror);
+        frame(&mut app, vec![key(Key::B, Modifiers::NONE)]);
+        assert_eq!(app.key_capture, None);
+        assert!(!app.cam.mirror && !app.butterfly);
+        assert!(app.settings.keys.bindings(Command::Butterfly).is_empty());
+        assert!(app.key_note.as_deref().unwrap().contains("Butterfly"));
+        frame(&mut app, vec![key(Key::B, Modifiers::NONE)]);
+        assert!(app.cam.mirror && !app.butterfly);
+
+        // Ctrl+B is a different key: added to Butterfly, it works too.
+        let ctrl_b = crate::keys::Binding::new(Modifiers::COMMAND, Key::B);
+        app.settings.keys.add(Command::Butterfly, ctrl_b);
+        frame(&mut app, vec![key(Key::B, Modifiers::COMMAND)]);
+        assert!(app.cam.mirror && app.butterfly);
+
+        // Esc cancels a capture and leaves the keys alone.
+        let before = app.settings.keys.clone();
+        app.key_capture = Some(Command::Fit);
+        frame(&mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert_eq!(app.key_capture, None);
+        assert_eq!(app.settings.keys, before);
+
+        // Butterfly links: every pair ends on a pad of the net on each side.
+        let scene = app.scene.as_ref().unwrap();
+        let b = &scene.board;
+        for n in 0..b.nets.len() {
+            let net = NetId(n as u32);
+            let pins = &b.net(net).pins;
+            let has_top = pins.iter().any(|&p| b.pin(p).side.visible_from(Side::Top));
+            let below = pins.iter().filter(|&&p| b.pin(p).side != Side::Top).count();
+            let pairs = crate::tracing::butterfly_pairs(b, net);
+            if pins.len() <= 400 {
+                assert_eq!(
+                    pairs.len(),
+                    if has_top {
+                        below
+                    } else {
+                        pins.iter()
+                            .filter(|&&p| b.pin(p).side == Side::Both)
+                            .count()
+                    }
+                );
+            }
+        }
     }
 
     #[test]

@@ -9,11 +9,15 @@
 //! startup check stays silent about it. `FREEBV_GITHUB_TOKEN` (or
 //! `GITHUB_TOKEN`) is sent when set, for testing against a private repo.
 
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
+
+use crate::install::{InstallKind, Progress, Staged};
 
 /// Repository whose releases are checked.
 pub const REPO: &str = "MMorokk/FreeBV";
@@ -198,11 +202,22 @@ pub fn user_agent() -> String {
     format!("FreeBV/{CURRENT} (+https://github.com/{REPO})")
 }
 
-pub fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .into()
+/// HTTP client. `download` drops the overall time limit, which a large
+/// file on a slow line would exceed, and keeps the connect and response
+/// limits.
+pub fn agent(download: bool) -> ureq::Agent {
+    let b = ureq::Agent::config_builder().tls_config(
+        ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build(),
+    );
+    let b = if download {
+        b.timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+    } else {
+        b.timeout_global(Some(Duration::from_secs(30)))
+    };
+    b.build().into()
 }
 
 fn map_err(e: ureq::Error) -> CheckError {
@@ -217,7 +232,7 @@ fn map_err(e: ureq::Error) -> CheckError {
 /// Fetches the release list (blocking).
 pub fn fetch_releases() -> Result<Vec<ApiRelease>, CheckError> {
     let url = format!("https://api.github.com/repos/{REPO}/releases?per_page=30");
-    let mut req = agent()
+    let mut req = agent(false)
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
@@ -262,6 +277,21 @@ pub struct UpdateUi {
     pub window: bool,
     /// The small notice is showing.
     pub notice: bool,
+    kind: Option<InstallKind>,
+    job: Option<(Arc<Progress>, Receiver<InstallResult>)>,
+    install: Install,
+}
+
+type InstallResult = Result<Staged, String>;
+
+/// Where installing the available update stands.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Install {
+    #[default]
+    None,
+    Running,
+    Failed(String),
+    Ready(Staged),
 }
 
 impl Default for UpdateUi {
@@ -272,6 +302,9 @@ impl Default for UpdateUi {
             status: Status::Idle,
             window: false,
             notice: false,
+            kind: None,
+            job: None,
+            install: Install::None,
         }
     }
 }
@@ -285,7 +318,11 @@ pub fn startup_allowed() -> bool {
 impl UpdateUi {
     /// Starts the daily startup check if it is due.
     pub fn startup(&mut self, ctx: &egui::Context, s: &UpdateSettings) {
-        if startup_allowed() && s.due(now_secs()) {
+        if !startup_allowed() {
+            return;
+        }
+        crate::install::startup_cleanup();
+        if s.due(now_secs()) {
             self.start(ctx, s, false);
         }
     }
@@ -310,6 +347,60 @@ impl UpdateUi {
             ctx.request_repaint();
         });
         self.pending = Some((manual, rx));
+    }
+
+    /// How this copy was installed (worked out once).
+    pub fn kind(&mut self) -> &InstallKind {
+        self.kind.get_or_insert_with(InstallKind::detect)
+    }
+
+    /// Downloads and stages the available update on a worker thread.
+    pub fn start_install(&mut self, ctx: &egui::Context) {
+        let Some(release) = self.available.clone() else {
+            return;
+        };
+        if self.job.is_some() {
+            return;
+        }
+        let kind = self.kind().clone();
+        let progress = Arc::new(Progress::default());
+        let (tx, rx) = channel();
+        let p = progress.clone();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::install::install(&kind, &release, &p));
+            ctx2.request_repaint();
+        });
+        self.job = Some((progress, rx));
+        self.install = Install::Running;
+    }
+
+    fn poll_install(&mut self, ctx: &egui::Context) {
+        let Some((_, rx)) = &self.job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(staged)) => self.install = Install::Ready(staged),
+            Ok(Err(e)) => self.install = Install::Failed(e),
+            Err(TryRecvError::Empty) => {
+                // Keep the progress bar moving.
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.install = Install::Failed("the download stopped".into())
+            }
+        }
+        self.job = None;
+    }
+
+    /// Starts the new version (or its setup) and closes this window.
+    fn restart(&mut self, ctx: &egui::Context, staged: &Staged) {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        match crate::install::finish(staged, &args) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.install = Install::Failed(e),
+        }
     }
 
     /// Picks up a finished check.
@@ -359,6 +450,7 @@ impl UpdateUi {
 
     /// Draws the notice and the window.
     pub fn show(&mut self, ctx: &egui::Context, s: &mut UpdateSettings) {
+        self.poll_install(ctx);
         self.notice_ui(ctx, s);
         self.window_ui(ctx, s);
     }
@@ -440,15 +532,12 @@ impl UpdateUi {
                                         ui.label(r.notes.trim());
                                     });
                             }
-                            if let Some(kind) = PACKAGED {
-                                ui.add_space(4.0);
-                                ui.weak(format!(
-                                    "This copy was installed by a package manager ({kind}). \
-                                     Update it the same way."
-                                ));
-                            }
                         }
                     }
+                }
+                if self.status == Status::Available && self.available.is_some() {
+                    ui.add_space(6.0);
+                    self.install_ui(ui);
                 }
                 ui.separator();
                 ui.checkbox(
@@ -469,6 +558,82 @@ impl UpdateUi {
             self.start(ctx, s, true);
         }
         self.window = open;
+    }
+
+    fn install_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = self.available.clone() else {
+            return;
+        };
+        let kind = self.kind().clone();
+        let ctx = ui.ctx().clone();
+        match self.install.clone() {
+            Install::None | Install::Failed(_) => {
+                if let Install::Failed(e) = &self.install {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                if let Some(why) = kind.blocker(&r) {
+                    ui.weak(why);
+                } else {
+                    let size = kind.asset(&r).map(|a| a.size).unwrap_or(0);
+                    let label = format!("{} to {}", kind.action_label(), r.version);
+                    if ui
+                        .button(label)
+                        .on_hover_text(format!(
+                            "Downloads {:.1} MB and checks it against the release's checksums.",
+                            size as f64 / 1e6
+                        ))
+                        .clicked()
+                    {
+                        self.start_install(&ctx);
+                    }
+                }
+            }
+            Install::Running => {
+                if let Some((p, _)) = &self.job {
+                    let done = p.done.load(Ordering::Relaxed);
+                    let total = p.total.load(Ordering::Relaxed).max(1);
+                    ui.add(
+                        egui::ProgressBar::new((done as f32 / total as f32).min(1.0))
+                            .show_percentage()
+                            .text(format!(
+                                "Downloading {:.1} of {:.1} MB",
+                                done as f64 / 1e6,
+                                total as f64 / 1e6
+                            )),
+                    );
+                    if ui.button("Cancel").clicked() {
+                        p.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            Install::Ready(staged) => match &staged {
+                Staged::Replaced { .. } => {
+                    ui.label(format!(
+                        "FreeBV {} is installed. It starts the next time you open FreeBV.",
+                        r.version
+                    ));
+                    if ui.button("Restart now").clicked() {
+                        self.restart(&ctx, &staged);
+                    }
+                }
+                Staged::Setup { .. } => {
+                    ui.label(format!(
+                        "The FreeBV {} setup is downloaded and checked. Installing closes \
+                         FreeBV and opens it again when done.",
+                        r.version
+                    ));
+                    if ui.button("Install and restart").clicked() {
+                        self.restart(&ctx, &staged);
+                    }
+                }
+                Staged::DiskImage(_) => {
+                    ui.label(
+                        "The disk image is open. Drag FreeBV into Applications, replacing \
+                         the old copy, then open it again.",
+                    );
+                }
+            },
+        }
     }
 }
 

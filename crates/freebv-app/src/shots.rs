@@ -421,7 +421,27 @@ fn shots() {
     s.idle(&mut app, 6);
     s.shoot(&mut app, "14-jobs");
 
-    // 15. A PDF on its own, no board.
+    // 15. Butterfly view with the net's pads joined across the halves.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    app.actions.push(Action::ToggleButterfly);
+    s.idle(&mut app, 3);
+    let net = {
+        let sc = app.scene.as_ref().unwrap();
+        let b = &sc.board;
+        (0..b.nets.len())
+            .map(|n| freebv_core::NetId(n as u32))
+            .filter(|&n| !sc.ground[n.index()] && b.net(n).pins.len() <= 40)
+            .max_by_key(|&n| crate::tracing::butterfly_pairs(b, n).len())
+            .unwrap()
+    };
+    app.actions.push(Action::SelectNet(net));
+    s.idle(&mut app, 4);
+    s.shoot(&mut app, "15-butterfly-links");
+
+    // 16. A PDF on its own, no board.
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
     app.open_any(fixture("gencad/stackchan-m5-pantilt-schematic.pdf"));
@@ -436,9 +456,9 @@ fn shots() {
         s.frame(&mut app, vec![]);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    s.shoot(&mut app, "15-pdf-alone");
+    s.shoot(&mut app, "16-pdf-alone");
 
-    // 16. Dragging a board and its schematic over the window.
+    // 17. Dragging a board and its schematic over the window.
     s.hovered = vec![
         egui::HoveredFile {
             path: Some(fixture("brd/mlab-ALTIMET02.brd")),
@@ -451,15 +471,15 @@ fn shots() {
     ];
     let mut app = new_app();
     s.idle(&mut app, 3);
-    s.shoot(&mut app, "16-drop-hint");
+    s.shoot(&mut app, "17-drop-hint");
     s.hovered.clear();
 
-    // 17. File > Default app: default app for file types.
+    // 18. File > Default app: default app for file types.
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
     app.actions.push(Action::ShowFileTypes);
     s.idle(&mut app, 5);
-    s.shoot(&mut app, "17-file-types");
+    s.shoot(&mut app, "18-file-types");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.

@@ -31,7 +31,13 @@ rfd = "0.18"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = "3"
+sha2 = "0.10"
+# The platform verifier trusts the system certificate store, so update
+# checks also work behind proxies with their own certificate authority.
+ureq = { version = "3", features = ["platform-verifier"] }
+
+[dev-dependencies]
+serde_json = "1"
 
 # eframe is built without default features, which also drops winit's
 # default `wayland-csd-adwaita`. Without it, compositors that leave window
