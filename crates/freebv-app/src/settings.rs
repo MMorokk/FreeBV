@@ -190,6 +190,7 @@ pub struct Settings {
     pub fz_key: Option<String>,
     pub schematic: SchematicSettings,
     pub trace: TraceSettings,
+    pub updates: crate::update::UpdateSettings,
     pub meter: MeterSettings,
     /// Value labels appear once a pin is this many pixels in radius.
     pub reading_label_px: f32,
@@ -484,6 +485,7 @@ impl Default for Settings {
             fz_key: None,
             schematic: SchematicSettings::default(),
             trace: TraceSettings::default(),
+            updates: Default::default(),
             meter: MeterSettings::default(),
             reading_label_px: 15.0,
             board_theme: BoardTheme::Classic,

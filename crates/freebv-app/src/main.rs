@@ -24,6 +24,7 @@ mod settings;
 mod softshot;
 mod theme;
 mod tracing;
+mod update;
 
 use std::path::Path;
 use std::process::ExitCode;
