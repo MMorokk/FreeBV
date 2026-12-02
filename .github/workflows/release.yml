@@ -122,10 +122,46 @@ jobs:
           Copy-Item target/release/freebv.exe, README.md, LICENSE "dist/$name/"
           bash scripts/fetch-pdfium.sh "dist/$name" win-x64
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+      - name: Package installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          $src = Resolve-Path "dist/freebv-$env:VERSION-windows-x86_64"
+          & $iscc "/DAppVersion=$env:VERSION" "/DSourceDir=$src" "/O$PWD\dist" packaging/windows/freebv.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke-test installer
+        shell: pwsh
+        run: |
+          $setup = Get-Item "dist/freebv-$env:VERSION-windows-x86_64-setup.exe"
+          $dir = "$env:RUNNER_TEMP\freebv-install"
+          $p = Start-Process $setup.FullName -Wait -PassThru -ArgumentList `
+            "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/DIR=$dir", `
+            "/TASKS=assocboards,assocpdf"
+          if ($p.ExitCode -ne 0) { throw "setup exited with $($p.ExitCode)" }
+          foreach ($f in "freebv.exe", "pdfium.dll", "unins000.exe") {
+            if (-not (Test-Path "$dir\$f")) { throw "$f missing after install" }
+          }
+          $cmd = (Get-ItemProperty "HKCU:\Software\Classes\FreeBV.Board\shell\open\command").'(default)'
+          if ($cmd -notlike "*$dir\freebv.exe*") { throw "bad open command: $cmd" }
+          if ((Get-ItemProperty "HKCU:\Software\Classes\.bvr").'(default)' -ne "FreeBV.Board") {
+            throw ".bvr is not associated"
+          }
+          & "$dir\freebv.exe" info tests/fixtures/bvr/arduino-nano.bvr
+          if ($LASTEXITCODE -ne 0) { throw "installed freebv.exe failed" }
+          $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          if ($p.ExitCode -ne 0) { throw "uninstaller exited with $($p.ExitCode)" }
+          Start-Sleep -Seconds 3
+          if (Test-Path "$dir\freebv.exe") { throw "freebv.exe left after uninstall" }
+          if (Test-Path "HKCU:\Software\Classes\FreeBV.Board") { throw "ProgId left after uninstall" }
       - uses: actions/upload-artifact@v7
         with:
           name: windows
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
 
   macos:
     name: macOS universal (arm64 + x86_64)
@@ -195,7 +231,7 @@ jobs:
           | System | Download |
           |---|---|
           | Linux x86_64 | \`FreeBV-$VERSION-x86_64.AppImage\` (make it executable and run), or the \`.tar.gz\` |
-          | Windows x86_64 | \`freebv-$VERSION-windows-x86_64.zip\`, unzip and run \`freebv.exe\` |
+          | Windows x86_64 | \`freebv-$VERSION-windows-x86_64-setup.exe\` (installer), or the \`.zip\`: unzip and run \`freebv.exe\` |
           | macOS (Apple Silicon and Intel) | \`.dmg\` or \`.zip\` with \`FreeBV.app\` |
 
           The macOS build is not notarized. The first time, right-click FreeBV.app and choose Open,
