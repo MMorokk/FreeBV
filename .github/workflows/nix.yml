@@ -17,13 +17,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v31
-      - name: Lock file
+      - name: Lock file is up to date
         run: |
-          if [ ! -f flake.lock ]; then
-            echo "::warning::flake.lock is missing; generated one below"
-          fi
-          nix flake lock
-          cat flake.lock
+          test -f flake.lock || { echo "::error::flake.lock is missing; run nix flake lock"; exit 1; }
+          nix flake lock --no-update-lock-file
       - name: Flake check
         run: nix flake check --no-build -L
       - name: Build package
