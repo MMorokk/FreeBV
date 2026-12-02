@@ -11,6 +11,7 @@ mod camera;
 mod export;
 mod fz_key;
 mod icons;
+mod install;
 mod jobs_ui;
 mod library_ui;
 mod meter;
