@@ -12,6 +12,7 @@ mod crash;
 mod export;
 mod fz_key;
 mod icons;
+mod install;
 mod jobs_ui;
 mod keys;
 mod library_ui;
@@ -26,6 +27,7 @@ mod settings;
 mod softshot;
 mod theme;
 mod tracing;
+mod update;
 
 use std::path::Path;
 use std::process::ExitCode;

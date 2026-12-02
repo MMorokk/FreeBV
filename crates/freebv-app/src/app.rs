@@ -198,6 +198,7 @@ pub struct FreeBv {
     multi: MultiUi,
     show_settings: bool,
     show_about: bool,
+    updates: crate::update::UpdateUi,
     zoom_ring: Option<(Point, f64, f64)>,
     context_target: Option<Item>,
     pending_fit: bool,
@@ -271,6 +272,7 @@ impl Default for FreeBv {
             multi: MultiUi::default(),
             show_settings: false,
             show_about: false,
+            updates: Default::default(),
             zoom_ring: None,
             context_target: None,
             pending_fit: false,
@@ -354,6 +356,7 @@ impl FreeBv {
         app.notes.store = freebv_store::Store::open_default();
         app.library.index = app.notes.store.as_ref().map(|s| s.library_path());
         app.jobs.path = app.notes.store.as_ref().map(|s| s.jobs_path());
+        app.updates.startup(&cc.egui_ctx, &app.settings.updates);
         app
     }
 
@@ -997,6 +1000,7 @@ impl FreeBv {
             self.sch.open(&ctx, p);
         }
         self.sch.poll(&ctx, &self.settings.schematic);
+        self.updates.poll(&mut self.settings.updates);
         self.sch.handle_keys(&ctx, &self.settings.schematic);
 
         self.refresh_trace();
@@ -1023,6 +1027,7 @@ impl FreeBv {
         self.multisearch_window(&ctx);
         self.settings_window(&ctx);
         self.about_window(&ctx);
+        self.updates.show(&ctx, &mut self.settings.updates);
         self.shortcuts_window(&ctx);
         self.note_window(&ctx);
         let mut lib_acts = Vec::new();
@@ -1695,6 +1700,9 @@ impl FreeBv {
                         self.actions.push(Action::ShowShortcuts);
                     }
                     ui.separator();
+                    if ui.button("Check for updates…").clicked() {
+                        self.updates.start(ui.ctx(), &self.settings.updates, true);
+                    }
                     if ui.button("About FreeBV").clicked() {
                         self.show_about = true;
                     }
@@ -3402,6 +3410,23 @@ impl FreeBv {
                             }
                         } else {
                             ui.label("No key saved. FreeBV asks for one when you open an encrypted FZ file.");
+                        }
+                    });
+                egui::CollapsingHeader::new("Updates")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.checkbox(
+                            &mut s.updates.check_on_startup,
+                            "Check for a newer version on start (once a day)",
+                        );
+                        ui.checkbox(&mut s.updates.include_prereleases, "Include pre-releases");
+                        if let Some(v) = s.updates.skipped.clone() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("Skipping {v}."));
+                                if ui.small_button("Stop skipping").clicked() {
+                                    s.updates.skipped = None;
+                                }
+                            });
                         }
                     });
                 ui.separator();
