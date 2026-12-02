@@ -14,6 +14,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - packaging/**
+      - scripts/install.sh
+      - scripts/fetch-pdfium.sh
   workflow_dispatch:
     inputs:
       tag:
@@ -74,8 +76,10 @@ jobs:
           mkdir -p "dist/$name"
           cp target/release/freebv README.md LICENSE "dist/$name/"
           cp packaging/linux/freebv.desktop packaging/freebv.svg "dist/$name/"
+          if [ -f packaging/linux/freebv-mime.xml ]; then cp packaging/linux/freebv-mime.xml "dist/$name/"; fi
           scripts/fetch-pdfium.sh "dist/$name" linux-x64
           tar -C dist -czf "dist/$name.tar.gz" "$name"
+          install -m 755 scripts/install.sh dist/install.sh
       - name: Package AppImage
         run: |
           app=dist/FreeBV.AppDir
@@ -87,18 +91,40 @@ jobs:
           cp packaging/linux/freebv.desktop "$app/usr/share/applications/"
           cp packaging/freebv.svg "$app/"
           cp packaging/freebv.svg "$app/usr/share/icons/hicolor/scalable/apps/"
+          # appimagetool builds .DirIcon from a top-level PNG.
+          cp packaging/freebv.png "$app/"
+          mkdir -p "$app/usr/share/icons/hicolor/256x256/apps"
+          cp packaging/freebv.png "$app/usr/share/icons/hicolor/256x256/apps/"
+          # File types for scripts/install.sh to register.
+          if [ -f packaging/linux/freebv-mime.xml ]; then
+            mkdir -p "$app/usr/share/mime/packages"
+            cp packaging/linux/freebv-mime.xml "$app/usr/share/mime/packages/freebv.xml"
+          fi
           ln -s usr/bin/freebv "$app/AppRun"
           curl -fsSL -o appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 \
             ./appimagetool --no-appstream "$app" "dist/FreeBV-$VERSION-x86_64.AppImage"
+      - name: Test install.sh with the AppImage
+        run: |
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          scripts/install.sh --appimage "dist/FreeBV-$VERSION-x86_64.AppImage" --default
+          test -x "$HOME/.local/lib/freebv/FreeBV.AppImage"
+          grep -q "^Exec=$HOME/.local/bin/freebv" "$HOME/.local/share/applications/freebv.desktop"
+          test -f "$HOME/.local/share/icons/hicolor/scalable/apps/freebv.svg"
+          "$HOME/.local/bin/freebv" info tests/fixtures/bvr/arduino-nano.bvr
+          scripts/install.sh --uninstall
+          test ! -e "$HOME/.local/bin/freebv"
+          test ! -e "$HOME/.local/lib/freebv"
+          test ! -e "$HOME/.local/share/applications/freebv.desktop"
       - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
             dist/*.tar.gz
             dist/*.AppImage
+            dist/install.sh
 
   windows:
     name: Windows x86_64
@@ -230,7 +256,7 @@ jobs:
 
           | System | Download |
           |---|---|
-          | Linux x86_64 | \`FreeBV-$VERSION-x86_64.AppImage\` (make it executable and run), or the \`.tar.gz\` |
+          | Linux x86_64 | \`bash install.sh\` (installs the AppImage with a menu entry; prints a Nix guide on NixOS), or run \`FreeBV-$VERSION-x86_64.AppImage\` directly, or the \`.tar.gz\` |
           | Windows x86_64 | \`freebv-$VERSION-windows-x86_64-setup.exe\` (installer), or the \`.zip\`: unzip and run \`freebv.exe\` |
           | macOS (Apple Silicon and Intel) | \`.dmg\` or \`.zip\` with \`FreeBV.app\` |
 

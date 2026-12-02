@@ -1,0 +1,36 @@
+# Builds the Nix flake (package, dev shell, NixOS module) when Nix files or
+# dependencies change.
+name: Nix
+
+on:
+  push:
+    branches: [main]
+    paths: [flake.nix, flake.lock, shell.nix, packaging/**, Cargo.lock, .github/workflows/nix.yml]
+  pull_request:
+    paths: [flake.nix, flake.lock, shell.nix, packaging/**, Cargo.lock, .github/workflows/nix.yml]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Nix build (x86_64-linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v31
+      - name: Lock file is up to date
+        run: |
+          test -f flake.lock || { echo "::error::flake.lock is missing; run nix flake lock"; exit 1; }
+          nix flake lock --no-update-lock-file
+      - name: Flake check
+        run: nix flake check --no-build -L
+      - name: Build package
+        run: nix build .#freebv -L
+      - name: Run it
+        run: |
+          ./result/bin/freebv info tests/fixtures/bvr/arduino-nano.bvr
+          test -f result/share/applications/freebv.desktop
+          test -f result/share/icons/hicolor/scalable/apps/freebv.svg
+      - name: Dev shell (shell.nix and flake)
+        run: |
+          nix-shell -I nixpkgs=flake:nixpkgs --run "cargo --version"
+          nix develop -c cargo --version
