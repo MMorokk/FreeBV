@@ -807,16 +807,21 @@ pub fn take_opened() -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Git on Windows may check text files out with CRLF line endings.
+    fn lf(s: &str) -> String {
+        s.replace("\r\n", "\n")
+    }
+
     #[test]
     fn packaged_desktop_file_matches() {
         let packaged = include_str!("../../../packaging/linux/freebv.desktop");
-        assert_eq!(packaged, linux::desktop_entry("freebv"));
+        assert_eq!(lf(packaged), linux::desktop_entry("freebv"));
     }
 
     #[test]
     fn packaged_mime_package_matches() {
         let packaged = include_str!("../../../packaging/linux/freebv-mime.xml");
-        assert_eq!(packaged, linux::mime_xml());
+        assert_eq!(lf(packaged), linux::mime_xml());
     }
 
     #[test]
