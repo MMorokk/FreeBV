@@ -1187,6 +1187,7 @@ dependencies = [
  "png",
  "rfd",
  "serde",
+ "serde_json",
  "ureq",
  "winit",
 ]

@@ -200,6 +200,11 @@ pub struct Settings {
     /// Filled in on new repair jobs.
     pub technician: String,
     pub technician_email: String,
+    /// Keyboard shortcuts the user changed.
+    pub keys: crate::keys::KeyMap,
+    /// Frame cap while something animates (0: no cap). FreeBV draws
+    /// nothing while idle either way.
+    pub max_fps: u32,
 }
 
 /// Board colour schemes.
@@ -336,6 +341,9 @@ pub struct TraceSettings {
     /// Resistors up to this many ohms count as links.
     pub max_ohms: f64,
     pub jumpers: bool,
+    /// In butterfly view, join the selected net's pads across the two
+    /// halves.
+    pub butterfly_links: bool,
 }
 
 impl Default for TraceSettings {
@@ -350,6 +358,7 @@ impl Default for TraceSettings {
             resistors: r.resistors,
             max_ohms: r.max_ohms,
             jumpers: r.jumpers,
+            butterfly_links: true,
         }
     }
 }
@@ -490,6 +499,8 @@ impl Default for Settings {
             custom_palette: None,
             technician: String::new(),
             technician_email: String::new(),
+            keys: crate::keys::KeyMap::default(),
+            max_fps: 60,
         }
     }
 }

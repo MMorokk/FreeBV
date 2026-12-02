@@ -8,10 +8,12 @@
 
 mod app;
 mod camera;
+mod crash;
 mod export;
 mod fz_key;
 mod icons;
 mod jobs_ui;
+mod keys;
 mod library_ui;
 mod meter;
 mod notes;
@@ -77,11 +79,17 @@ fn run_viewer(file: Option<&str>) -> ExitCode {
         ..Default::default()
     };
     let file = file.map(std::path::PathBuf::from);
+    let data = freebv_store::Store::default_dir();
+    let crash = data.as_ref().and_then(|d| crash::take_new(&crash::dir(d)));
+    if let Some(d) = data {
+        crash::install(d);
+    }
     let result = eframe::run_native(
         "FreeBV",
         options,
         Box::new(move |cc| {
             let mut app = app::FreeBv::new(cc);
+            app.crash_report = crash;
             if let Some(f) = file {
                 app.open(f);
             }

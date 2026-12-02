@@ -30,6 +30,9 @@ rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 ureq = "3"
 
+[dev-dependencies]
+serde_json = "1"
+
 # eframe is built without default features, which also drops winit's
 # default `wayland-csd-adwaita`. Without it, compositors that leave window
 # decorations to the app (GNOME/Mutter, Weston) get winit's bare fallback

@@ -416,6 +416,26 @@ fn shots() {
     }
     s.idle(&mut app, 6);
     s.shoot(&mut app, "14-jobs");
+
+    // 15. Butterfly view with the net's pads joined across the halves.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    app.actions.push(Action::ToggleButterfly);
+    s.idle(&mut app, 3);
+    let net = {
+        let sc = app.scene.as_ref().unwrap();
+        let b = &sc.board;
+        (0..b.nets.len())
+            .map(|n| freebv_core::NetId(n as u32))
+            .filter(|&n| !sc.ground[n.index()] && b.net(n).pins.len() <= 40)
+            .max_by_key(|&n| crate::tracing::butterfly_pairs(b, n).len())
+            .unwrap()
+    };
+    app.actions.push(Action::SelectNet(net));
+    s.idle(&mut app, 4);
+    s.shoot(&mut app, "15-butterfly-links");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.
