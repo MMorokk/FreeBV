@@ -98,6 +98,9 @@ pub enum Action {
     RecordMeter,
     ShowLibrary,
     ShowJobs,
+    ShowGuides,
+    /// Move through the open guide's steps.
+    GuideStep(i32),
     RecordReading {
         net: NetId,
         quantity: Quantity,
@@ -239,6 +242,7 @@ pub struct FreeBv {
     meter: Meter,
     pub library: crate::library_ui::LibraryUi,
     pub jobs: crate::jobs_ui::JobsUi,
+    pub guides: crate::guides_ui::GuidesUi,
     /// Text typed into the reading boxes, per quantity.
     reading_input: [String; 3],
 }
@@ -302,6 +306,7 @@ impl Default for FreeBv {
             meter: Meter::default(),
             library: Default::default(),
             jobs: Default::default(),
+            guides: Default::default(),
             reading_input: Default::default(),
             title: String::new(),
         }
@@ -357,6 +362,7 @@ impl FreeBv {
         app.library.index = app.notes.store.as_ref().map(|s| s.library_path());
         app.jobs.path = app.notes.store.as_ref().map(|s| s.jobs_path());
         app.updates.startup(&cc.egui_ctx, &app.settings.updates);
+        app.guides.dir = app.notes.store.as_ref().map(|s| s.guides_dir());
         app
     }
 
@@ -901,6 +907,14 @@ impl FreeBv {
             Action::ShowShortcuts => self.show_shortcuts = !self.show_shortcuts,
             Action::ShowLibrary => self.library.show(),
             Action::ShowJobs => self.jobs.show(),
+            Action::ShowGuides => self.guides.show(),
+            Action::GuideStep(d) => {
+                let mut acts = Vec::new();
+                self.guides.step(d, &mut acts);
+                for a in acts {
+                    self.apply(ctx, a);
+                }
+            }
             Action::ShowPartFind => {
                 self.sch.part_find.open = true;
                 if self.sch.part_find.folder.is_empty() {
@@ -1044,6 +1058,11 @@ impl FreeBv {
             &mut job_acts,
         );
         self.actions.extend(job_acts);
+        let mut guide_acts = Vec::new();
+        let board_name = self.scene.as_ref().map(|s| s.file_name());
+        self.guides
+            .window(&ctx, self.headless, board_name.as_deref(), &mut guide_acts);
+        self.actions.extend(guide_acts);
         self.error_window(&ctx);
         self.crash_window(&ctx);
         self.fz_key_window(&ctx);
@@ -1381,6 +1400,9 @@ impl FreeBv {
                 Command::Multisearch => Action::ShowMultisearch,
                 Command::Library => Action::ShowLibrary,
                 Command::Jobs => Action::ShowJobs,
+                Command::Guides => Action::ShowGuides,
+                Command::GuidePrevious => Action::GuideStep(-1),
+                Command::GuideNext => Action::GuideStep(1),
                 Command::Settings => Action::ShowSettings,
                 Command::Screenshot => Action::Screenshot,
                 Command::Help => Action::ShowShortcuts,
@@ -1435,6 +1457,15 @@ impl FreeBv {
                         .clicked()
                     {
                         self.actions.push(Action::ShowJobs);
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new("Diagnostic guides…")
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Guides)),
+                        )
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowGuides);
                     }
                     ui.menu_button("Open recent", |ui| {
                         self.prune_recent();
@@ -3639,6 +3670,7 @@ impl FreeBv {
                     k(Command::Multisearch),
                     k(Command::Library),
                     k(Command::Jobs),
+                    k(Command::Guides),
                     k(Command::Settings),
                     k(Command::Screenshot),
                     (
@@ -3669,6 +3701,8 @@ impl FreeBv {
                     k(Command::TraceDepth),
                     k(Command::Constellation),
                     k(Command::RecordMeter),
+                    k(Command::GuidePrevious),
+                    k(Command::GuideNext),
                 ],
             ),
             (
@@ -4510,7 +4544,7 @@ fn animate(ctx: &egui::Context, max_fps: u32) {
     }
 }
 
-fn open_in_file_manager(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn open_in_file_manager(dir: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let cmd = "explorer";
     #[cfg(target_os = "macos")]
@@ -5214,6 +5248,92 @@ mod tests {
             app.scene.as_ref().map(|s| s.file_name()),
             Some("meadow-f7-micro.cad".to_string())
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn diagnostic_guides() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("freebv-guides-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.guides.dir = Some(tmp.clone());
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+        let (n1, n2, part) = {
+            let b = &app.scene.as_ref().unwrap().board;
+            (
+                b.nets[1].name.clone(),
+                b.nets[2].name.clone(),
+                b.parts[0].name.clone(),
+            )
+        };
+
+        // Ctrl+G opens the window; an empty folder gets the example guide.
+        frame(&mut app, vec![key(Key::G, Modifiers::COMMAND)]);
+        assert!(app.guides.open);
+        assert!(tmp.join("example.txt").is_file());
+        std::fs::write(
+            tmp.join("meadow.md"),
+            format!("# Meadow checks\nboards: meadow\n\n## One\nnet: {n1}\n\n## Two\nnet: {n2}\n\n## Three\npart: {part}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.join("other.md"),
+            "# Other board\nboards: 820-00165\n## A\n",
+        )
+        .unwrap();
+        app.guides.reload();
+        assert_eq!(app.guides.guides.len(), 3);
+        let gi = app
+            .guides
+            .guides
+            .iter()
+            .position(|g| g.title == "Meadow checks")
+            .unwrap();
+        assert!(!app
+            .guides
+            .guides
+            .iter()
+            .find(|g| g.title == "Other board")
+            .unwrap()
+            .fits("meadow-f7-micro.cad"));
+
+        // Starting at step one selects its net; ] and [ move along.
+        app.guides.current = Some((gi, 0));
+        app.actions.push(Action::GuideStep(0));
+        frame(&mut app, vec![]);
+        let net = |app: &FreeBv| {
+            app.sel
+                .net
+                .map(|n| app.scene.as_ref().unwrap().board.net(n).name.clone())
+        };
+        assert_eq!(net(&app).as_deref(), Some(n1.as_str()));
+        frame(&mut app, vec![key(Key::CloseBracket, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.guides.current, Some((gi, 1)));
+        assert_eq!(net(&app).as_deref(), Some(n2.as_str()));
+        frame(&mut app, vec![key(Key::CloseBracket, Modifiers::NONE)]);
+        frame(&mut app, vec![key(Key::CloseBracket, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.guides.current, Some((gi, 2)), "stops at the last step");
+        assert!(!app.sel.parts.is_empty());
+        frame(&mut app, vec![key(Key::OpenBracket, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        assert_eq!(app.guides.current, Some((gi, 1)));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

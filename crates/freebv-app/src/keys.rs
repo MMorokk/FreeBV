@@ -20,6 +20,7 @@ pub enum Command {
     Multisearch,
     Library,
     Jobs,
+    Guides,
     Settings,
     Screenshot,
     Help,
@@ -36,16 +37,19 @@ pub enum Command {
     TraceDepth,
     Constellation,
     RecordMeter,
+    GuidePrevious,
+    GuideNext,
     ClearSelection,
 }
 
 impl Command {
-    pub const ALL: [Command; 22] = [
+    pub const ALL: [Command; 25] = [
         Command::Open,
         Command::Search,
         Command::Multisearch,
         Command::Library,
         Command::Jobs,
+        Command::Guides,
         Command::Settings,
         Command::Screenshot,
         Command::Help,
@@ -62,6 +66,8 @@ impl Command {
         Command::TraceDepth,
         Command::Constellation,
         Command::RecordMeter,
+        Command::GuidePrevious,
+        Command::GuideNext,
         Command::ClearSelection,
     ];
 
@@ -72,6 +78,7 @@ impl Command {
             Command::Multisearch => "Multisearch: nets shared by parts",
             Command::Library => "Library: find boards and schematics",
             Command::Jobs => "Repair jobs",
+            Command::Guides => "Diagnostic guides",
             Command::Settings => "Settings",
             Command::Screenshot => "Screenshot",
             Command::Help => "Keyboard shortcuts",
@@ -88,6 +95,8 @@ impl Command {
             Command::TraceDepth => "Net tracing: 0 to 3 links deep",
             Command::Constellation => "Net lines: web / constellation",
             Command::RecordMeter => "Record the meter reading on the net",
+            Command::GuidePrevious => "Guide: previous step",
+            Command::GuideNext => "Guide: next step",
             Command::ClearSelection => "Clear the selection",
         }
     }
@@ -106,6 +115,7 @@ impl Command {
                 | Command::Multisearch
                 | Command::Library
                 | Command::Jobs
+                | Command::Guides
                 | Command::Settings
                 | Command::Screenshot
                 | Command::Help
@@ -121,6 +131,7 @@ impl Command {
             Command::Multisearch => vec![cmd(Key::M)],
             Command::Library => vec![cmd(Key::L)],
             Command::Jobs => vec![cmd(Key::J)],
+            Command::Guides => vec![cmd(Key::G)],
             Command::Settings => vec![cmd(Key::Comma)],
             Command::Screenshot => vec![cmd(Key::PrintScreen), plain(Key::F12)],
             Command::Help => vec![plain(Key::F1)],
@@ -137,6 +148,8 @@ impl Command {
             Command::TraceDepth => vec![plain(Key::T)],
             Command::Constellation => vec![plain(Key::C)],
             Command::RecordMeter => vec![plain(Key::R)],
+            Command::GuidePrevious => vec![plain(Key::OpenBracket)],
+            Command::GuideNext => vec![plain(Key::CloseBracket)],
             Command::ClearSelection => vec![plain(Key::Escape)],
         }
     }

@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub mod guides;
 pub mod jobs;
 pub mod library;
 
@@ -415,6 +416,11 @@ impl Store {
     /// Where the repair jobs live.
     pub fn jobs_path(&self) -> PathBuf {
         self.dir.join("jobs.json")
+    }
+
+    /// The folder of diagnostic guides.
+    pub fn guides_dir(&self) -> PathBuf {
+        self.dir.join("guides")
     }
 
     /// Where the library index lives.
