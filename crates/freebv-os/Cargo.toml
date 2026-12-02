@@ -1,0 +1,33 @@
+[package]
+name = "freebv-os"
+description = "Small pieces of OS glue for FreeBV that need unsafe FFI: files opened from Finder and default-app handlers on macOS, the association-changed notice on Windows."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSString",
+    "NSURL",
+] }
+
+# The rest of the workspace forbids unsafe code; this crate exists to hold
+# the few OS calls that can't be made without it. Every unsafe block says
+# why it is sound.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"

@@ -11,5 +11,176 @@
   <key>CFBundleVersion</key><string>@VERSION@</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- File types FreeBV opens. Boards are imported types (FreeBV doesn't own
+       these formats); Default rank makes FreeBV the handler when nothing
+       else claims them. PDFs are Alternate: listed under "Open With". -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Boardview / Eagle board</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.brd</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>BDV boardview</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.bdv</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>BVR boardview</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.bvr</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>ASUS FZ boardview</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.fz</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>GenCAD board</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.cad</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>GenCAD board</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.gcd</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>KiCad board</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.kicad-pcb</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>PADS ASCII board</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.asc</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>HyperLynx board</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.hyp</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>IPC-2581 board</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.cvg</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Allegro extract</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.alg</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>EasyEDA Pro project</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.epro</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>PDF document</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.brd</string>
+      <key>UTTypeDescription</key><string>Boardview / Eagle board</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>brd</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.bdv</string>
+      <key>UTTypeDescription</key><string>BDV boardview</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>bdv</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.bvr</string>
+      <key>UTTypeDescription</key><string>BVR boardview</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>bvr</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.fz</string>
+      <key>UTTypeDescription</key><string>ASUS FZ boardview</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>fz</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.cad</string>
+      <key>UTTypeDescription</key><string>GenCAD board</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>cad</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.gcd</string>
+      <key>UTTypeDescription</key><string>GenCAD board</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>gcd</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.kicad-pcb</string>
+      <key>UTTypeDescription</key><string>KiCad board</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>kicad_pcb</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.asc</string>
+      <key>UTTypeDescription</key><string>PADS ASCII board</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>asc</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.hyp</string>
+      <key>UTTypeDescription</key><string>HyperLynx board</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>hyp</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.cvg</string>
+      <key>UTTypeDescription</key><string>IPC-2581 board</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>cvg</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.alg</string>
+      <key>UTTypeDescription</key><string>Allegro extract</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>alg</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.epro</string>
+      <key>UTTypeDescription</key><string>EasyEDA Pro project</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>epro</string></array></dict>
+    </dict>
+  </array>
 </dict>
 </plist>

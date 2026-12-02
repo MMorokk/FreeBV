@@ -1229,6 +1229,7 @@ dependencies = [
  "egui",
  "freebv-core",
  "freebv-formats",
+ "freebv-os",
  "freebv-pdf",
  "freebv-store",
  "image",
@@ -1259,6 +1260,15 @@ dependencies = [
 [[package]]
 name = "freebv-obd"
 version = "0.1.0-alpha.1"
+
+[[package]]
+name = "freebv-os"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "freebv-pdf"

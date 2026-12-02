@@ -70,6 +70,8 @@ pub enum Action {
     ShowSearch,
     ShowMultisearch,
     ShowSettings,
+    /// Settings with the Files section open (File > Default app…).
+    ShowFileTypes,
     /// Search the schematic for a board name. `source` says what it is
     /// ("part R12").
     FindInSchematic {
@@ -245,6 +247,28 @@ pub struct FreeBv {
     pub guides: crate::guides_ui::GuidesUi,
     /// Text typed into the reading boxes, per quantity.
     reading_input: [String; 3],
+    /// A PDF given together with a board that is still loading: it becomes
+    /// that board's schematic once the board is in.
+    pdf_for_board: Option<PathBuf>,
+    /// The open PDF was opened on its own, not as a board's schematic, so
+    /// opening a board doesn't close it.
+    pdf_without_board: bool,
+    /// Settings > Files: the file types to make FreeBV the default for.
+    assoc: AssocUi,
+    /// The Linux window system this run uses (Settings > Files).
+    pub window_system: crate::winsys::WindowSystem,
+}
+
+/// Settings > Files state: what to register, and the last result.
+#[derive(Default)]
+struct AssocUi {
+    sel: crate::assoc::Selection,
+    /// (ok, message) from the last "Set as default" or "Remove".
+    result: Option<(bool, String)>,
+    /// The window system picked in Settings, saved for the next start.
+    window_system: Option<crate::winsys::WindowSystem>,
+    /// The "Default app" window (File > Default app for file types…).
+    window: bool,
 }
 
 /// The info panel's lists for one selected net.
@@ -309,6 +333,10 @@ impl Default for FreeBv {
             guides: Default::default(),
             reading_input: Default::default(),
             title: String::new(),
+            pdf_for_board: None,
+            pdf_without_board: false,
+            assoc: AssocUi::default(),
+            window_system: Default::default(),
         }
     }
 }
@@ -404,6 +432,50 @@ impl FreeBv {
         self.loading = Some((path, rx));
     }
 
+    /// Opens files given together (command line, drop, Finder): a board,
+    /// a PDF, or a board with its schematic.
+    pub fn open_request(&mut self, req: crate::assoc::OpenRequest) {
+        match (req.board, req.pdf) {
+            (Some(board), Some(pdf)) => {
+                self.open(board);
+                self.pdf_for_board = Some(pdf);
+            }
+            (Some(board), None) => self.open(board),
+            (None, Some(pdf)) => self.open_pdf(pdf),
+            (None, None) => {}
+        }
+    }
+
+    /// Opens a board, or a PDF in the PDF viewer.
+    pub fn open_any(&mut self, path: PathBuf) {
+        self.open_request(crate::assoc::OpenRequest::from_paths([path]));
+    }
+
+    /// Opens a PDF. With a board open (or loading) it becomes that board's
+    /// schematic; without one it fills the window on its own.
+    pub fn open_pdf(&mut self, path: PathBuf) {
+        if self.loading.is_some() {
+            self.pdf_for_board = Some(path);
+            return;
+        }
+        match &self.scene {
+            Some(scene) => {
+                let key = scene.path.to_string_lossy().into_owned();
+                self.settings.schematic.per_board.insert(key, path.clone());
+                self.pdf_without_board = false;
+            }
+            None => {
+                self.pdf_without_board = true;
+                self.recent.retain(|p| p != &path);
+                self.recent.insert(0, path.clone());
+                self.recent.truncate(MAX_RECENT);
+            }
+        }
+        self.settings.schematic.show = true;
+        self.error = None;
+        self.pending_schematic = Some(path);
+    }
+
     fn load_options(&self) -> freebv_formats::LoadOptions {
         freebv_formats::LoadOptions {
             fz_key: self
@@ -470,7 +542,20 @@ impl FreeBv {
         self.pending_photos = photos;
         self.pending_fit = true;
         self.error = None;
-        self.auto_schematic(&path_for_schematic);
+        if let Some(pdf) = self.pdf_for_board.take() {
+            // Opened together with this board: it is the board's schematic.
+            self.settings.schematic.per_board.insert(
+                path_for_schematic.to_string_lossy().into_owned(),
+                pdf.clone(),
+            );
+            self.settings.schematic.show = true;
+            self.pdf_without_board = false;
+            if self.sch.path.as_ref() != Some(&pdf) {
+                self.pending_schematic = Some(pdf);
+            }
+        } else {
+            self.auto_schematic(&path_for_schematic);
+        }
     }
 
     /// Opens the schematic remembered for this board, or a PDF named like it.
@@ -490,9 +575,12 @@ impl FreeBv {
         });
         match pick {
             Some(p) if self.sch.path.as_ref() != Some(&p) => {
+                self.pdf_without_board = false;
                 self.pending_schematic = Some(p);
             }
-            Some(_) => {}
+            Some(_) => self.pdf_without_board = false,
+            // A PDF the user opened on its own stays open.
+            None if self.pdf_without_board => {}
             None => {
                 // A schematic for another board makes no sense here.
                 if self.sch.is_open() {
@@ -529,24 +617,29 @@ impl FreeBv {
                 if self.headless {
                     return;
                 }
-                let mut dlg = rfd::FileDialog::new().set_title("Open board");
+                let mut dlg = rfd::FileDialog::new().set_title("Open board or PDF");
                 let mut exts: Vec<&str> = freebv_formats::Format::ALL
                     .iter()
                     .flat_map(|f| f.extensions().iter().copied())
                     .collect();
                 exts.sort_unstable();
                 exts.dedup();
+                let mut all = exts.clone();
+                all.push("pdf");
                 dlg = dlg
+                    .add_filter("Boards and PDFs", &all)
                     .add_filter("Boardview files", &exts)
+                    .add_filter("PDF documents", &["pdf"])
                     .add_filter("All files", &["*"]);
                 if let Some(dir) = self.recent.first().and_then(|p| p.parent()) {
                     dlg = dlg.set_directory(dir);
                 }
-                if let Some(p) = dlg.pick_file() {
-                    self.open(p);
+                // Several files at once: a board and its schematic.
+                if let Some(files) = dlg.pick_files() {
+                    self.open_request(crate::assoc::OpenRequest::from_paths(files));
                 }
             }
-            Action::Open(p) => self.open(p),
+            Action::Open(p) => self.open_any(p),
             Action::SelectPin(pin) => {
                 let Some(scene) = &self.scene else { return };
                 let p = scene.board.pin(pin);
@@ -855,6 +948,7 @@ impl FreeBv {
                 self.multi.focus = true;
             }
             Action::ShowSettings => self.show_settings = true,
+            Action::ShowFileTypes => self.assoc.window = true,
             Action::FindInSchematic { text, source } => {
                 if !self.sch.is_open() {
                     self.toast(ctx, "No schematic open: use Schematic > Open PDF");
@@ -890,6 +984,9 @@ impl FreeBv {
                 if let Some(scene) = &self.scene {
                     let key = scene.path.to_string_lossy().into_owned();
                     self.settings.schematic.per_board.insert(key, p.clone());
+                    self.pdf_without_board = false;
+                } else {
+                    self.pdf_without_board = true;
                 }
                 self.settings.schematic.show = true;
                 self.sch.open(ctx, p);
@@ -899,6 +996,7 @@ impl FreeBv {
                     let key = scene.path.to_string_lossy().into_owned();
                     self.settings.schematic.per_board.remove(&key);
                 }
+                self.pdf_without_board = false;
                 self.sch.close();
             }
             Action::ToggleSchematic => {
@@ -1007,12 +1105,12 @@ impl FreeBv {
         }
         self.poll_background(&ctx);
         self.apply_theme(&ctx);
-        self.update_title(&ctx);
         self.handle_input(&ctx);
 
         if let Some(p) = self.pending_schematic.take() {
             self.sch.open(&ctx, p);
         }
+        self.update_title(&ctx);
         self.sch.poll(&ctx, &self.settings.schematic);
         self.updates.poll(&mut self.settings.updates);
         self.sch.handle_keys(&ctx, &self.settings.schematic);
@@ -1031,8 +1129,12 @@ impl FreeBv {
             self.hover_panel = None;
             self.hover_panel_net = None;
         }
-        self.schematic_pane(ui);
-        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        if self.pdf_alone() {
+            self.pdf_view(ui);
+        } else {
+            self.schematic_pane(ui);
+            egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        }
 
         let mut sch_acts = Vec::new();
         self.sch.part_find_window(&ctx, &mut sch_acts);
@@ -1040,6 +1142,7 @@ impl FreeBv {
         self.search_window(&ctx);
         self.multisearch_window(&ctx);
         self.settings_window(&ctx);
+        self.file_types_window(&ctx);
         self.about_window(&ctx);
         self.updates.show(&ctx, &mut self.settings.updates);
         self.shortcuts_window(&ctx);
@@ -1074,6 +1177,74 @@ impl FreeBv {
         if self.zoom_ring.is_some() || self.loading.is_some() {
             animate(&ctx, self.settings.max_fps);
         }
+        self.drop_hint(&ctx);
+    }
+
+    /// A PDF is open and no board: the PDF gets the whole window.
+    fn pdf_alone(&self) -> bool {
+        self.scene.is_none() && self.loading.is_none() && self.sch.path.is_some()
+    }
+
+    /// The PDF viewer on its own, without a board.
+    fn pdf_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut acts = Vec::new();
+        self.sch.standalone = true;
+        let sch = &mut self.sch;
+        let settings = &mut self.settings.schematic;
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            acts = sch.ui(ui, settings, false);
+        });
+        self.sch_actions(&ctx, acts);
+    }
+
+    /// While files are dragged over the window: say what dropping does.
+    fn drop_hint(&self, ctx: &egui::Context) {
+        let hovered = ctx.input(|i| i.raw.hovered_files.clone());
+        if hovered.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = hovered.iter().filter_map(|h| h.path.clone()).collect();
+        let pdfs = paths.iter().filter(|p| crate::assoc::is_pdf(p)).count();
+        let boards = paths.len() - pdfs;
+        let text = match (boards > 0, pdfs > 0) {
+            (true, true) => "Drop to open the board with this PDF as its schematic",
+            (false, true) if self.scene.is_some() => {
+                "Drop to open this PDF as the board's schematic"
+            }
+            (false, true) => "Drop to open this PDF",
+            _ => "Drop to open",
+        };
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("drop-hint"),
+        ));
+        // A dark veil in either theme, so the dark theme's accent reads.
+        let theme = crate::theme::Theme::DARK;
+        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+        let frame = rect.shrink(16.0);
+        painter.rect_stroke(
+            frame,
+            12.0,
+            egui::Stroke::new(3.0, theme.accent),
+            egui::StrokeKind::Inside,
+        );
+        let galley = painter.layout_no_wrap(
+            text.to_string(),
+            egui::FontId::proportional(22.0),
+            Color32::WHITE,
+        );
+        let card =
+            ScreenRect::from_center_size(rect.center(), galley.size() + Vec2::new(48.0, 32.0));
+        painter.rect_filled(card, 10.0, Color32::from_gray(24));
+        painter.rect_stroke(
+            card,
+            10.0,
+            egui::Stroke::new(1.5, theme.accent),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(card.center() - galley.size() / 2.0, galley, Color32::WHITE);
     }
 
     fn poll_meter(&mut self, ctx: &egui::Context) {
@@ -1107,6 +1278,7 @@ impl FreeBv {
     /// The schematic pane, docked beside the board or in its own window.
     fn schematic_pane(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.sch.standalone = false;
         let s = &self.settings.schematic;
         // An empty pane only takes room from the board: show it once a PDF
         // is open (or opening). Schematic > Open PDF and the toolbar open one.
@@ -1222,6 +1394,7 @@ impl FreeBv {
     fn update_title(&mut self, ctx: &egui::Context) {
         let title = match &self.scene {
             Some(s) => format!("{} - FreeBV", s.file_name()),
+            None if self.sch.path.is_some() => format!("{} - FreeBV", self.sch.file_name()),
             None => "FreeBV".to_string(),
         };
         if title != self.title {
@@ -1282,13 +1455,22 @@ impl FreeBv {
                 self.save_screenshot(ctx, &img);
             }
         }
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if let Some(path) = dropped
-            .into_iter()
-            .map(|f| f.path().to_path_buf())
-            .find(|p| !p.as_os_str().is_empty())
-        {
-            self.open(path);
+        // Files dropped on the window, or opened from Finder on macOS.
+        let mut paths: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        paths.extend(crate::assoc::take_opened());
+        if !paths.is_empty() {
+            let req = crate::assoc::OpenRequest::from_paths(paths);
+            if req.is_empty() {
+                self.toast(ctx, "Nothing to open there (folders can't be opened)");
+            } else {
+                self.open_request(req);
+            }
         }
     }
 
@@ -1516,6 +1698,13 @@ impl FreeBv {
                         self.actions.push(Action::Screenshot);
                     }
                     ui.separator();
+                    if ui
+                        .button("Default app for file types…")
+                        .on_hover_text("Open boards and PDFs in FreeBV when you double-click them")
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowFileTypes);
+                    }
                     if ui
                         .add(
                             egui::Button::new("Settings…")
@@ -2366,7 +2555,7 @@ impl FreeBv {
         ui.label(RichText::new("Open boardview viewer for board repair").weak());
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            let open = egui::Button::new(RichText::new("Open board…").size(15.0).strong())
+            let open = egui::Button::new(RichText::new("Open…").size(15.0).strong())
                 .min_size(Vec2::new(150.0, 32.0))
                 .fill(ui.visuals().selection.bg_fill);
             if ui.add(open).clicked() {
@@ -2389,7 +2578,7 @@ impl FreeBv {
         });
         ui.add_space(16.0);
         if !recent.is_empty() {
-            ui.label(RichText::new("Recent boards").strong());
+            ui.label(RichText::new("Recent files").strong());
             ui.add_space(2.0);
             for (i, p) in recent.iter().enumerate() {
                 let name = p
@@ -2440,12 +2629,22 @@ impl FreeBv {
             .collect();
         ui.label(
             RichText::new(format!(
-                "Reads {}. PDF schematics open beside the board.",
+                "Reads {}, and PDFs (schematics, layouts) on their own or beside the board.",
                 formats.join(", ")
             ))
             .small()
             .weak(),
         );
+        if crate::winsys::on_wayland(self.window_system) {
+            ui.label(
+                RichText::new(
+                    "Dropping files onto the window doesn't work on Wayland yet. \
+                     Settings > Files can switch FreeBV to X11, where it does.",
+                )
+                .small()
+                .weak(),
+            );
+        }
         ui.label(
             RichText::new("Press F1 for keyboard shortcuts.")
                 .small()
@@ -3189,6 +3388,8 @@ impl FreeBv {
         let capture = &mut self.key_capture;
         let key_note = &mut self.key_note;
         let s = &mut self.settings;
+        let assoc = &mut self.assoc;
+        let running_ws = self.window_system;
         egui::Window::new("Settings")
             .open(&mut open)
             .default_width(360.0)
@@ -3409,6 +3610,9 @@ impl FreeBv {
                                 }
                             });
                     });
+                egui::CollapsingHeader::new("Files")
+                    .default_open(false)
+                    .show(ui, |ui| files_settings(ui, assoc, running_ws));
                 egui::CollapsingHeader::new("Keys")
                     .default_open(false)
                     .show(ui, |ui| keys_editor(ui, &mut s.keys, capture, key_note));
@@ -3476,6 +3680,22 @@ impl FreeBv {
         if !open {
             self.key_capture = None;
         }
+    }
+
+    /// File > Default app for file types…: Settings > Files on its own.
+    fn file_types_window(&mut self, ctx: &egui::Context) {
+        if !self.assoc.window {
+            return;
+        }
+        let mut open = true;
+        let running_ws = self.window_system;
+        let assoc = &mut self.assoc;
+        egui::Window::new("Default app for file types")
+            .open(&mut open)
+            .default_width(360.0)
+            .collapsible(false)
+            .show(ctx, |ui| files_settings(ui, assoc, running_ws));
+        self.assoc.window = open;
     }
 
     fn note_window(&mut self, ctx: &egui::Context) {
@@ -4532,6 +4752,91 @@ fn find_on_board(board: &freebv_core::Board, name: &str) -> Option<BoardMatch> {
         }
     }
     None
+}
+
+/// Settings > Files: make FreeBV the default app, and (Linux) pick the
+/// window system.
+fn files_settings(ui: &mut egui::Ui, a: &mut AssocUi, running_ws: crate::winsys::WindowSystem) {
+    use crate::assoc::{BOARD_TYPES, PDF_TYPE};
+    ui.label("Open these files with FreeBV when you double-click them:");
+    egui::Grid::new("assoc-types")
+        .num_columns(3)
+        .show(ui, |ui| {
+            for (i, t) in BOARD_TYPES.iter().enumerate() {
+                let mut on = a.sel.exts.contains(&t.ext);
+                if ui
+                    .checkbox(&mut on, format!(".{}", t.ext))
+                    .on_hover_text(t.description)
+                    .changed()
+                {
+                    if on {
+                        a.sel.exts.push(t.ext);
+                    } else {
+                        a.sel.exts.retain(|e| *e != t.ext);
+                    }
+                }
+                if i % 3 == 2 {
+                    ui.end_row();
+                }
+            }
+        });
+    ui.checkbox(&mut a.sel.pdf, format!(".{} (all PDF files)", PDF_TYPE.ext))
+        .on_hover_text("PDFs then open in FreeBV instead of your usual PDF viewer");
+    ui.horizontal(|ui| {
+        if ui
+            .button("Set as default")
+            .on_hover_text("For your user account only; no admin rights needed")
+            .clicked()
+        {
+            a.result = Some(match crate::assoc::register(&a.sel) {
+                Ok(m) => (true, m),
+                Err(e) => (false, e),
+            });
+        }
+        if ui
+            .button("Remove")
+            .on_hover_text("Undo \"Set as default\"")
+            .clicked()
+        {
+            a.result = Some(match crate::assoc::unregister() {
+                Ok(m) => (true, m),
+                Err(e) => (false, e),
+            });
+        }
+    });
+    if let Some((ok, msg)) = &a.result {
+        let text = RichText::new(msg.as_str()).small();
+        ui.label(if *ok {
+            text
+        } else {
+            text.color(ui.visuals().error_fg_color)
+        });
+    }
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        ui.add_space(6.0);
+        ui.label("Window system (takes effect after a restart):");
+        let current = a.window_system.unwrap_or(running_ws);
+        let mut pick = current;
+        for w in crate::winsys::WindowSystem::ALL {
+            ui.radio_value(&mut pick, w, w.label());
+        }
+        if pick != current {
+            a.window_system = Some(pick);
+            if let Err(e) = crate::winsys::save(pick) {
+                a.result = Some((false, format!("Couldn't save the window system: {e}")));
+            }
+        }
+        if crate::winsys::on_wayland(running_ws) {
+            ui.label(
+                RichText::new(
+                    "On Wayland, files can't be dropped onto the window yet. \
+                     X11 (XWayland) supports dropping.",
+                )
+                .small()
+                .weak(),
+            );
+        }
+    }
 }
 
 /// Asks for the next frame of an animation, no sooner than `max_fps`
@@ -5817,5 +6122,89 @@ mod tests {
         frame(&mut app, vec![]);
         assert!(app.sch.part_find.open);
         assert!(!app.sch.part_find.folder.is_empty());
+    }
+
+    /// PDFs open on their own without a board, stay open when a board is
+    /// opened after them, and pair with a board given at the same time.
+    #[test]
+    fn standalone_pdf_and_pairs() {
+        let fx = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/brd");
+        let pdf = fx.join("mlab-ALTIMET02-schematic.pdf");
+        let other = fx.join("thunderfly-TFRPM01.brd");
+        let board = fx.join("mlab-ALTIMET02.brd");
+        if !pdf.is_file() || !other.is_file() {
+            eprintln!("skipping: no fixtures");
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.settings.schematic.auto_load = false;
+        let frame = |app: &mut FreeBv| {
+            let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let wait_board = |app: &mut FreeBv| {
+            for _ in 0..2000 {
+                frame(app);
+                if app.loading.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            frame(app);
+        };
+
+        // A PDF alone fills the window and goes in the recent list.
+        app.open_any(pdf.clone());
+        frame(&mut app);
+        assert_eq!(app.sch.path.as_ref(), Some(&pdf));
+        assert!(app.pdf_alone());
+        assert!(app.sch.standalone);
+        assert_eq!(app.title, "mlab-ALTIMET02-schematic.pdf - FreeBV");
+        assert_eq!(app.recent.first(), Some(&pdf));
+
+        // A board opened afterwards: the PDF stays, docked beside it, and
+        // is not remembered as that board's schematic.
+        app.open_any(other.clone());
+        wait_board(&mut app);
+        assert!(app.scene.is_some());
+        assert_eq!(app.sch.path.as_ref(), Some(&pdf));
+        assert!(!app.pdf_alone());
+        assert!(!app.sch.standalone);
+        assert!(app.settings.schematic.per_board.is_empty());
+
+        // Close it, then open a board and a PDF together: they pair up.
+        app.actions.push(Action::CloseSchematic);
+        frame(&mut app);
+        assert!(app.sch.path.is_none());
+        app.open_request(crate::assoc::OpenRequest::from_paths([
+            pdf.clone(),
+            board.clone(),
+        ]));
+        wait_board(&mut app);
+        assert_eq!(app.scene.as_ref().map(|s| &s.path), Some(&board));
+        assert_eq!(app.sch.path.as_ref(), Some(&pdf));
+        assert_eq!(
+            app.settings
+                .schematic
+                .per_board
+                .get(&board.to_string_lossy().into_owned()),
+            Some(&pdf)
+        );
+
+        // A PDF opened while a board is open becomes its schematic.
+        app.open_any(other.clone());
+        wait_board(&mut app);
+        app.open_any(pdf.clone());
+        frame(&mut app);
+        assert_eq!(app.sch.path.as_ref(), Some(&pdf));
+        assert!(app
+            .settings
+            .schematic
+            .per_board
+            .contains_key(&other.to_string_lossy().into_owned()));
     }
 }

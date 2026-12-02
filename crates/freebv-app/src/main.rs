@@ -1,12 +1,19 @@
 //! FreeBV application entry point.
 //!
 //! ```text
-//! freebv [file]                    open the viewer, optionally with a board
+//! freebv [board] [pdf]             open the viewer, optionally with a board,
+//!                                  a PDF (schematic, layout), or both
 //! freebv info <file>...            detect the format and print a summary
 //! freebv convert <in> <out.bvr>    convert any supported file to BVR3
+//! freebv --register-file-types [--pdf] [ext...]
+//!                                  make FreeBV the default app for board
+//!                                  files (all, or the listed extensions),
+//!                                  and with --pdf for PDFs; for installers
+//! freebv --unregister-file-types   undo it
 //! ```
 
 mod app;
+mod assoc;
 mod camera;
 mod crash;
 mod export;
@@ -29,8 +36,9 @@ mod softshot;
 mod theme;
 mod tracing;
 mod update;
+mod winsys;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn info(path: &Path) -> Result<(), String> {
@@ -63,15 +71,40 @@ fn convert(input: &Path, output: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `--register-file-types [--pdf] [ext...]`.
+fn register(args: &[String]) -> Result<(), String> {
+    let mut sel = assoc::Selection::default();
+    let mut exts = Vec::new();
+    for a in args {
+        if a == "--pdf" {
+            sel.pdf = true;
+            continue;
+        }
+        let e = a.trim_start_matches('.').to_ascii_lowercase();
+        let t = assoc::BOARD_TYPES
+            .iter()
+            .find(|t| t.ext == e)
+            .ok_or_else(|| format!("unknown file type .{e}"))?;
+        exts.push(t.ext);
+    }
+    if !exts.is_empty() {
+        sel.exts = exts;
+    }
+    println!("{}", assoc::register(&sel)?);
+    Ok(())
+}
+
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  freebv [board file]\n  freebv info <file>...\n  freebv convert <input> <output.bvr>"
+        "usage:\n  freebv [board file] [pdf file]\n  freebv info <file>...\n  freebv convert <input> <output.bvr>\n  freebv --register-file-types [--pdf] [ext...]\n  freebv --unregister-file-types"
     );
     ExitCode::from(2)
 }
 
-fn run_viewer(file: Option<&str>) -> ExitCode {
-    let options = eframe::NativeOptions {
+fn run_viewer(files: Vec<PathBuf>) -> ExitCode {
+    let window_system = winsys::load();
+    #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(unused_mut))]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("FreeBV")
             .with_app_id("freebv")
@@ -81,7 +114,26 @@ fn run_viewer(file: Option<&str>) -> ExitCode {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    let file = file.map(std::path::PathBuf::from);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let force = match window_system {
+            winsys::WindowSystem::Auto => None,
+            w => Some(w),
+        };
+        if let Some(w) = force {
+            options.event_loop_builder = Some(Box::new(move |b| {
+                use winit::platform::wayland::EventLoopBuilderExtWayland;
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                if w == winsys::WindowSystem::X11 {
+                    b.with_x11();
+                } else {
+                    b.with_wayland();
+                }
+            }));
+        }
+    }
+    assoc::install_open_handler();
+    let request = assoc::OpenRequest::from_paths(files);
     let data = freebv_store::Store::default_dir();
     let crash = data.as_ref().and_then(|d| crash::take_new(&crash::dir(d)));
     if let Some(d) = data {
@@ -91,11 +143,11 @@ fn run_viewer(file: Option<&str>) -> ExitCode {
         "FreeBV",
         options,
         Box::new(move |cc| {
+            assoc::set_context(&cc.egui_ctx);
             let mut app = app::FreeBv::new(cc);
             app.crash_report = crash;
-            if let Some(f) = file {
-                app.open(f);
-            }
+            app.window_system = window_system;
+            app.open_request(request);
             Ok(Box::new(app))
         }),
     );
@@ -109,7 +161,12 @@ fn run_viewer(file: Option<&str>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Old macOS versions pass a process serial number when Finder starts
+    // an app; it is not a file.
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("-psn_"))
+        .collect();
     let result = match args.first().map(String::as_str) {
         Some("info") if args.len() >= 2 => {
             let mut failed = false;
@@ -126,10 +183,14 @@ fn main() -> ExitCode {
             }
         }
         Some("convert") if args.len() == 3 => convert(Path::new(&args[1]), Path::new(&args[2])),
-        None => return run_viewer(None),
+        Some("--register-file-types") => register(&args[1..]),
+        Some("--unregister-file-types") if args.len() == 1 => {
+            assoc::unregister().map(|m| println!("{m}"))
+        }
+        None => return run_viewer(Vec::new()),
         Some("-h" | "--help" | "help") => return usage(),
-        Some(f) if args.len() == 1 && !matches!(f, "info" | "convert") => {
-            return run_viewer(Some(f))
+        Some(f) if !matches!(f, "info" | "convert") && !f.starts_with('-') => {
+            return run_viewer(args.iter().map(PathBuf::from).collect())
         }
         _ => return usage(),
     };
