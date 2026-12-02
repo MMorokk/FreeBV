@@ -175,8 +175,16 @@ jobs:
           if ((Get-ItemProperty "HKCU:\Software\Classes\.bvr").'(default)' -ne "FreeBV.Board") {
             throw ".bvr is not associated"
           }
-          & "$dir\freebv.exe" info tests/fixtures/bvr/arduino-nano.bvr
-          if ($LASTEXITCODE -ne 0) { throw "installed freebv.exe failed" }
+          # freebv.exe is a GUI program, so PowerShell would not wait for
+          # it with `&`; Start-Process -Wait does, and keeps the exit code.
+          $p = Start-Process "$dir\freebv.exe" -Wait -PassThru -NoNewWindow `
+            -ArgumentList "info", "tests/fixtures/bvr/arduino-nano.bvr" `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\info.txt"
+          if ($p.ExitCode -ne 0) { throw "installed freebv.exe failed" }
+          Get-Content "$env:RUNNER_TEMP\info.txt"
+          if (-not (Select-String -Quiet -Path "$env:RUNNER_TEMP\info.txt" -Pattern "format:")) {
+            throw "freebv.exe info printed nothing"
+          }
           $p = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
           if ($p.ExitCode -ne 0) { throw "uninstaller exited with $($p.ExitCode)" }
           Start-Sleep -Seconds 3
