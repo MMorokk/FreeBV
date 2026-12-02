@@ -1,5 +1,9 @@
 //! FreeBV application entry point.
 //!
+//! On Windows, release builds use the GUI subsystem, so starting FreeBV
+//! doesn't open a console window next to the viewer. The command-line
+//! modes attach to the terminal they were started from instead.
+//!
 //! ```text
 //! freebv [board] [pdf]             open the viewer, optionally with a board,
 //!                                  a PDF (schematic, layout), or both
@@ -11,6 +15,8 @@
 //!                                  and with --pdf for PDFs; for installers
 //! freebv --unregister-file-types   undo it
 //! ```
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod assoc;
@@ -167,6 +173,13 @@ fn main() -> ExitCode {
         .skip(1)
         .filter(|a| !a.starts_with("-psn_"))
         .collect();
+    let viewer = match args.first().map(String::as_str) {
+        None => true,
+        Some(f) => !matches!(f, "info" | "convert" | "help") && !f.starts_with('-'),
+    };
+    if !viewer {
+        freebv_os::attach_parent_console();
+    }
     let result = match args.first().map(String::as_str) {
         Some("info") if args.len() >= 2 => {
             let mut failed = false;

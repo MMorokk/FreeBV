@@ -7,7 +7,10 @@
 //!   so [`install_open_handler`] adds it and [`take_opened`] returns the
 //!   files. Launch Services calls back "Set as default".
 //! - Windows: [`notify_associations_changed`] tells Explorer to reload file
-//!   associations after the registry changed.
+//!   associations after the registry changed. Release builds are GUI
+//!   programs with no console window of their own, so command-line use
+//!   calls [`attach_parent_console`] to print into the terminal it was
+//!   started from.
 //!
 //! On other systems every function is a no-op.
 
@@ -69,6 +72,29 @@ pub fn notify_associations_changed() {
                 std::ptr::null(),
             )
         };
+    }
+}
+
+/// Windows: lets a GUI-subsystem program print to the console of the
+/// terminal that started it (cmd, PowerShell). Does nothing when output is
+/// already redirected (a pipe or a file), when there is no parent console
+/// (started from Explorer), or on other systems.
+pub fn attach_parent_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Console::{
+            AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+        };
+        // SAFETY: GetStdHandle only reads the process's standard handle
+        // table; AttachConsole takes a plain process id constant. Neither
+        // takes pointers.
+        unsafe {
+            let out = GetStdHandle(STD_OUTPUT_HANDLE);
+            if out.is_null() || out == INVALID_HANDLE_VALUE {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
     }
 }
 

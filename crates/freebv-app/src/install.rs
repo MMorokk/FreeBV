@@ -366,7 +366,16 @@ fn set_executable(_: &Path) -> Result<(), String> {
 /// Unpacks a zip with the tools Windows ships (PowerShell). Paths go in
 /// through the environment, so no quoting is involved.
 fn unzip(zip: &Path, dest: &Path) -> Result<(), String> {
-    let status = std::process::Command::new("powershell")
+    let mut cmd = std::process::Command::new("powershell");
+    // FreeBV is a GUI program, so a console child would get a window of
+    // its own; keep it hidden.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let status = cmd
         .args([
             "-NoProfile",
             "-NonInteractive",
