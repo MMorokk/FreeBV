@@ -436,6 +436,37 @@ fn shots() {
     app.actions.push(Action::SelectNet(net));
     s.idle(&mut app, 4);
     s.shoot(&mut app, "15-butterfly-links");
+
+    // 16. A diagnostic guide on its second step.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    let gdir = std::env::temp_dir().join(format!("freebv-shot-guides-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&gdir);
+    std::fs::create_dir_all(&gdir).unwrap();
+    std::fs::write(
+        gdir.join("uno.md"),
+        "# Uno: not detected on USB\nboards: arduino-uno\nFor boards that power up but do not show a serial port.\n\n\
+         ## Check 5V from USB\nMeasure +5V to ground with the board on USB. Expect 4.8 to 5.1 V.\nnet: +5V\n\n\
+         ## Check the USB chip clock\nThe 16U2 needs its 16 MHz crystal. Measure both crystal pins; about half of 5V on each means it runs.\npart: Y1\nlink: https://en.wikipedia.org/wiki/Crystal_oscillator\n\n\
+         ## Check the USB lines\nD+ and D- in diode mode, red lead on ground: about 0.5 to 0.7.\npart: U3\n",
+    )
+    .unwrap();
+    app.guides.dir = Some(gdir.clone());
+    app.open(fixture("bvr/arduino-uno-r3.bvr"));
+    s.wait_loaded(&mut app);
+    app.actions.push(Action::ShowGuides);
+    s.idle(&mut app, 2);
+    let gi = app
+        .guides
+        .guides
+        .iter()
+        .position(|g| g.title.starts_with("Uno"))
+        .unwrap();
+    app.guides.current = Some((gi, 0));
+    app.actions.push(Action::GuideStep(1));
+    s.idle(&mut app, 6);
+    s.shoot(&mut app, "16-guides");
+    let _ = std::fs::remove_dir_all(&gdir);
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.

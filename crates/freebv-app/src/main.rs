@@ -11,6 +11,7 @@ mod camera;
 mod crash;
 mod export;
 mod fz_key;
+mod guides_ui;
 mod icons;
 mod install;
 mod jobs_ui;
