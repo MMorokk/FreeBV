@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use egui::ecolor::Hsva;
 use egui::Color32;
 use freebv_core::trace::{self, LinkKind, Trace};
-use freebv_core::{NetId, PartId, PinId, Point};
+use freebv_core::{Board, NetId, PartId, PinId, Point, Side};
 
 use crate::scene::Scene;
 use crate::settings::{NetLines, TraceSettings};
@@ -96,4 +96,42 @@ impl TraceView {
     pub fn color_of(&self, net: Option<NetId>) -> Option<Color32> {
         net.and_then(|n| self.colors.get(&n).copied())
     }
+}
+
+/// Above this many pads a net gets no butterfly links: too many lines.
+const MAX_LINK_PADS: usize = 400;
+
+/// Pairs of pad positions (top half, bottom half) that join `net` across
+/// the butterfly view: a through-hole pad to itself, and each bottom pad
+/// to the nearest pad you can see from the top.
+pub fn butterfly_pairs(board: &Board, net: NetId) -> Vec<(Point, Point)> {
+    let pins = &board.net(net).pins;
+    if pins.len() > MAX_LINK_PADS {
+        return Vec::new();
+    }
+    let top: Vec<Point> = pins
+        .iter()
+        .map(|&p| board.pin(p))
+        .filter(|p| p.side.visible_from(Side::Top))
+        .map(|p| p.position)
+        .collect();
+    let mut out = Vec::new();
+    for &id in pins {
+        let p = board.pin(id);
+        match p.side {
+            Side::Both => out.push((p.position, p.position)),
+            Side::Bottom => {
+                let near = top.iter().copied().min_by(|a, b| {
+                    let da = (a.x - p.position.x).powi(2) + (a.y - p.position.y).powi(2);
+                    let db = (b.x - p.position.x).powi(2) + (b.y - p.position.y).powi(2);
+                    da.total_cmp(&db)
+                });
+                if let Some(t) = near {
+                    out.push((t, p.position));
+                }
+            }
+            Side::Top => {}
+        }
+    }
+    out
 }
