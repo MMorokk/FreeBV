@@ -252,7 +252,7 @@ jobs:
 
           | System | Download |
           |---|---|
-          | Linux x86_64 | \`FreeBV-$VERSION-x86_64.AppImage\` (make it executable and run), or the \`.tar.gz\` |
+          | Linux x86_64 | \`bash install.sh\` (installs the AppImage with a menu entry; prints a Nix guide on NixOS), or run \`FreeBV-$VERSION-x86_64.AppImage\` directly, or the \`.tar.gz\` |
           | Windows x86_64 | \`freebv-$VERSION-windows-x86_64-setup.exe\` (installer), or the \`.zip\`: unzip and run \`freebv.exe\` |
           | macOS (Apple Silicon and Intel) | \`.dmg\` or \`.zip\` with \`FreeBV.app\` |
 
