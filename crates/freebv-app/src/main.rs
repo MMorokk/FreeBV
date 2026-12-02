@@ -18,6 +18,8 @@ mod camera;
 mod export;
 mod fz_key;
 mod icons;
+mod jobs_ui;
+mod library_ui;
 mod meter;
 mod notes;
 mod render;

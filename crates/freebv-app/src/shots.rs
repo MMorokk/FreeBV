@@ -369,7 +369,59 @@ fn shots() {
         s.shoot(&mut app, "10-nc-pins");
     }
 
-    // 11. A PDF on its own, no board.
+    // 11. Library search over the sample folders.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.library.show();
+    app.library.add_root(fixture(""));
+    for _ in 0..500 {
+        s.frame(&mut app, vec![]);
+        if !app.library.is_scanning() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    type_text(&mut s, &mut app, "whitequark");
+    s.idle(&mut app, 10);
+    s.shoot(&mut app, "11-library");
+
+    // 12. Olive and retro themes.
+    for (name, t) in [
+        ("12-theme-olive", crate::settings::ThemeChoice::Olive),
+        ("13-theme-retro", crate::settings::ThemeChoice::Retro),
+    ] {
+        let mut s = Shooter::new(dir.clone());
+        let mut app = new_app();
+        app.settings.set_theme(t);
+        app.open(fixture("bvr/arduino-uno-r3.bvr"));
+        s.wait_loaded(&mut app);
+        s.idle(&mut app, 4);
+        s.shoot(&mut app, name);
+    }
+
+    // 14. Repair jobs.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    let board = fixture("bvr/arduino-uno-r3.bvr");
+    app.open(board.clone());
+    s.wait_loaded(&mut app);
+    app.jobs.show();
+    app.jobs.new_job(Some(&board), "Sam", "sam@example.com");
+    if let Some(j) = app.jobs.jobs.jobs.last_mut() {
+        j.title = "Uno clone, no USB".into();
+        j.complaint = "Not detected on USB, power LED on".into();
+        j.notes = "16U2 crystal Y1 not oscillating. Replaced Y1, works.".into();
+        j.status = freebv_store::jobs::JobStatus::Fixed;
+    }
+    app.jobs.new_job(Some(&board), "Sam", "");
+    if let Some(j) = app.jobs.jobs.jobs.last_mut() {
+        j.title = "Uno R3 #2, 5V short".into();
+        j.complaint = "Gets hot on USB power".into();
+    }
+    s.idle(&mut app, 6);
+    s.shoot(&mut app, "14-jobs");
+
+    // 15. A PDF on its own, no board.
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
     app.open_any(fixture("gencad/stackchan-m5-pantilt-schematic.pdf"));
@@ -384,9 +436,9 @@ fn shots() {
         s.frame(&mut app, vec![]);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    s.shoot(&mut app, "11-pdf-alone");
+    s.shoot(&mut app, "15-pdf-alone");
 
-    // 12. Dragging a board and its schematic over the window.
+    // 16. Dragging a board and its schematic over the window.
     s.hovered = vec![
         egui::HoveredFile {
             path: Some(fixture("brd/mlab-ALTIMET02.brd")),
@@ -399,15 +451,15 @@ fn shots() {
     ];
     let mut app = new_app();
     s.idle(&mut app, 3);
-    s.shoot(&mut app, "12-drop-hint");
+    s.shoot(&mut app, "16-drop-hint");
     s.hovered.clear();
 
-    // 13. File > Default app: default app for file types.
+    // 17. File > Default app: default app for file types.
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
     app.actions.push(Action::ShowFileTypes);
     s.idle(&mut app, 5);
-    s.shoot(&mut app, "13-file-types");
+    s.shoot(&mut app, "17-file-types");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.
