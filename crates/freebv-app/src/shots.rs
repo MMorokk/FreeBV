@@ -441,7 +441,38 @@ fn shots() {
     s.idle(&mut app, 4);
     s.shoot(&mut app, "15-butterfly-links");
 
-    // 16. A PDF on its own, no board.
+    // 16. A diagnostic guide on its second step.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    let gdir = std::env::temp_dir().join(format!("freebv-shot-guides-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&gdir);
+    std::fs::create_dir_all(&gdir).unwrap();
+    std::fs::write(
+        gdir.join("uno.md"),
+        "# Uno: not detected on USB\nboards: arduino-uno\nFor boards that power up but do not show a serial port.\n\n\
+         ## Check 5V from USB\nMeasure +5V to ground with the board on USB. Expect 4.8 to 5.1 V.\nnet: +5V\n\n\
+         ## Check the USB chip clock\nThe 16U2 needs its 16 MHz crystal. Measure both crystal pins; about half of 5V on each means it runs.\npart: Y1\nlink: https://en.wikipedia.org/wiki/Crystal_oscillator\n\n\
+         ## Check the USB lines\nD+ and D- in diode mode, red lead on ground: about 0.5 to 0.7.\npart: U3\n",
+    )
+    .unwrap();
+    app.guides.dir = Some(gdir.clone());
+    app.open(fixture("bvr/arduino-uno-r3.bvr"));
+    s.wait_loaded(&mut app);
+    app.actions.push(Action::ShowGuides);
+    s.idle(&mut app, 2);
+    let gi = app
+        .guides
+        .guides
+        .iter()
+        .position(|g| g.title.starts_with("Uno"))
+        .unwrap();
+    app.guides.current = Some((gi, 0));
+    app.actions.push(Action::GuideStep(1));
+    s.idle(&mut app, 6);
+    s.shoot(&mut app, "16-guides");
+    let _ = std::fs::remove_dir_all(&gdir);
+
+    // 17. A PDF on its own, no board.
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
     app.open_any(fixture("gencad/stackchan-m5-pantilt-schematic.pdf"));
@@ -456,9 +487,9 @@ fn shots() {
         s.frame(&mut app, vec![]);
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    s.shoot(&mut app, "16-pdf-alone");
+    s.shoot(&mut app, "17-pdf-alone");
 
-    // 17. Dragging a board and its schematic over the window.
+    // 18. Dragging a board and its schematic over the window.
     s.hovered = vec![
         egui::HoveredFile {
             path: Some(fixture("brd/mlab-ALTIMET02.brd")),
@@ -471,15 +502,15 @@ fn shots() {
     ];
     let mut app = new_app();
     s.idle(&mut app, 3);
-    s.shoot(&mut app, "17-drop-hint");
+    s.shoot(&mut app, "18-drop-hint");
     s.hovered.clear();
 
-    // 18. File > Default app: default app for file types.
+    // 19. File > Default app: default app for file types.
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
     app.actions.push(Action::ShowFileTypes);
     s.idle(&mut app, 5);
-    s.shoot(&mut app, "18-file-types");
+    s.shoot(&mut app, "19-file-types");
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.
