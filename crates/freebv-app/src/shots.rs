@@ -1001,7 +1001,8 @@ fn ui_symbols_have_glyphs() {
     used.sort();
     used.dedup();
     let ctx = egui::Context::default();
-    let _ = ctx.run_ui(RawInput::default(), |_| {});
+    let mut out = ctx.run_ui(RawInput::default(), |_| {});
+    out.textures_delta.clear();
     let font = egui::FontId::proportional(14.0);
     let missing: Vec<char> = used
         .into_iter()
