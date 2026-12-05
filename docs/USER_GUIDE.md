@@ -322,6 +322,12 @@ only what your role allows:
   only once) and send it to them.
 - **Join requests**: read the answers, then **Approve** or **Decline**, with
   an optional message.
+- **Storage**: where the server keeps files. To move them to another
+  folder on the server or to an S3-compatible bucket (Hetzner, Backblaze
+  B2, Cloudflare R2, …), fill in the place, click **Check**, then **Move
+  files…**. The server copies and checks every file while it keeps
+  working, then switches; **Cancel** leaves everything as it was. The old
+  copies stay until you delete them.
 - **Audit log**: who changed what, and when.
 
 To set up a server of your own, see the

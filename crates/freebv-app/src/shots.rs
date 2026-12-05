@@ -1625,12 +1625,35 @@ fn servers_live() {
         })
         .unwrap();
 
+    // Some files, moved to another folder on the server.
+    let files = data.join("upload");
+    std::fs::create_dir_all(&files).unwrap();
+    for i in 0..5 {
+        let p = files.join(format!("board{i}.brd"));
+        std::fs::write(&p, format!("PART U{i} NET PP3V3\n").repeat(5000)).unwrap();
+        c.upload_file(&p, false).unwrap();
+    }
+    c.storage_move(&freebv_client::api::storage::StorageTarget::Local {
+        folder: format!("blobs-{}", std::process::id()),
+    })
+    .unwrap();
+    for _ in 0..200 {
+        let st = c.storage().unwrap();
+        let state = st.last_move.unwrap().state;
+        if state != freebv_client::api::storage::MoveState::Copying {
+            assert_eq!(state, freebv_client::api::storage::MoveState::Done);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
     for (i, tab) in [
         Tab::Settings,
         Tab::People,
         Tab::Roles,
         Tab::Invites,
         Tab::Joins,
+        Tab::Storage,
         Tab::Audit,
     ]
     .into_iter()
