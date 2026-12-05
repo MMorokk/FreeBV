@@ -25,10 +25,11 @@ macOS also supported.
 | IPC-2581 (B and C), plain or zipped | `.xml`, `.zip` | yes | pad shapes, vias, silkscreen, outline |
 | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | yes | pad shapes, vias, silkscreen, outline |
 | EasyEDA Pro project | `.epro` | yes | pad shapes, vias, silkscreen, outline; first board of the project |
+| XZZ PCB | `.pcb` | yes | needs a key you supply, see below; pad shapes, vias, test pads, silkscreen, outline; both sides drawn side by side as in the file |
 
 Formats are detected from file contents, not the extension, because several
-formats share `.brd` and `.cad`. Planned next: Allegro binary, Teboview TVW,
-XZZ and more (see the feature spec).
+formats share `.brd` and `.cad`. Planned next: Allegro binary, Teboview TVW
+and more (see the feature spec).
 
 ### ASUS FZ keys
 
@@ -37,6 +38,15 @@ never downloads one. If you have a key, FreeBV asks for it the first time you
 open an encrypted file and keeps it in your local settings. A key is 44
 hexadecimal words, for example `0x1234abcd`, separated by spaces, commas or
 new lines. Unencrypted FZ files open without a key.
+
+### XZZ PCB keys
+
+The part data in XZZ `.pcb` files is DES encrypted. As with FZ, FreeBV does not
+include the key and never downloads one: it asks the first time you open an
+XZZ file and keeps the key in your local settings. A key is 16 hexadecimal
+digits, with or without `0x` in front. FreeBV is not registered as the
+default app for `.pcb`, since other programs use that extension too; open
+these files from FreeBV or drag them onto the window.
 
 ## Workspace
 

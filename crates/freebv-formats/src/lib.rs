@@ -26,6 +26,7 @@
 //! | IPC-2581 (plain or zipped) | `.xml`, `.zip`, `.cvg` | [`ipc2581`] |
 //! | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | [`allegro`] |
 //! | EasyEDA Pro project | `.epro` | [`easyeda`] |
+//! | XZZ PCB (key supplied by the user) | `.pcb` | [`xzz`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
@@ -48,6 +49,7 @@ pub mod kicad;
 pub mod pads;
 mod sexpr;
 mod text;
+pub mod xzz;
 mod zip;
 
 use std::fmt;
@@ -56,6 +58,7 @@ use std::path::Path;
 use freebv_core::Board;
 
 pub use fz::FzKey;
+pub use xzz::XzzKey;
 
 /// A file format FreeBV can read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,10 +77,11 @@ pub enum Format {
     Ipc2581,
     Allegro,
     EasyEdaPro,
+    Xzz,
 }
 
 impl Format {
-    pub const ALL: [Format; 14] = [
+    pub const ALL: [Format; 15] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -92,6 +96,7 @@ impl Format {
         Format::Ipc2581,
         Format::Allegro,
         Format::EasyEdaPro,
+        Format::Xzz,
     ];
 
     pub fn name(self) -> &'static str {
@@ -110,6 +115,7 @@ impl Format {
             Format::Ipc2581 => "IPC-2581",
             Format::Allegro => "Allegro extract",
             Format::EasyEdaPro => "EasyEDA Pro",
+            Format::Xzz => "XZZ PCB",
         }
     }
 
@@ -128,11 +134,12 @@ impl Format {
             Format::Ipc2581 => &["xml", "cvg", "zip"],
             Format::Allegro => &["alg", "txt"],
             Format::EasyEdaPro => &["epro"],
+            Format::Xzz => &["pcb"],
         }
     }
 
-    /// Parses `bytes` as this format, with no options. Encrypted FZ files
-    /// need [`Format::parse_with`].
+    /// Parses `bytes` as this format, with no options. Encrypted FZ and XZZ
+    /// files need [`Format::parse_with`].
     pub fn parse(self, bytes: &[u8]) -> Result<Board, Error> {
         self.parse_with(bytes, &LoadOptions::default())
     }
@@ -154,6 +161,7 @@ impl Format {
             Format::Ipc2581 => ipc2581::parse(bytes),
             Format::Allegro => allegro::parse(bytes),
             Format::EasyEdaPro => easyeda::parse(bytes),
+            Format::Xzz => xzz::parse(bytes, options.xzz_key.as_ref()),
         }
     }
 }
@@ -185,6 +193,12 @@ pub enum Error {
     /// The given key does not decrypt this FZ file.
     #[error("the FZ key does not decrypt this file")]
     FzKeyRejected,
+    /// The file is an XZZ file with encrypted parts and no key was given.
+    #[error("this XZZ file is encrypted and needs a decryption key")]
+    XzzKeyRequired,
+    /// The given key does not decrypt this XZZ file.
+    #[error("the XZZ key does not decrypt this file")]
+    XzzKeyRejected,
 }
 
 impl Error {
@@ -198,7 +212,9 @@ impl Error {
 
 /// Guesses the format from the file contents.
 pub fn detect(bytes: &[u8]) -> Option<Format> {
-    if brd::is_brd(bytes) {
+    if xzz::is_xzz(bytes) {
+        Some(Format::Xzz)
+    } else if brd::is_brd(bytes) {
         Some(Format::Brd)
     } else if brd2::is_brd2(bytes) {
         Some(Format::Brd2)
@@ -243,6 +259,8 @@ pub struct Loaded {
 pub struct LoadOptions {
     /// Key for encrypted ASUS FZ files, supplied by the user.
     pub fz_key: Option<FzKey>,
+    /// Key for the encrypted part blocks of XZZ files, supplied by the user.
+    pub xzz_key: Option<XzzKey>,
 }
 
 /// Detects the format of `bytes` and parses it.
@@ -327,7 +345,10 @@ mod tests {
             load_with(&file, Some("FZ"), &LoadOptions::default()),
             Err(Error::FzKeyRequired)
         ));
-        let opts = LoadOptions { fz_key: Some(key) };
+        let opts = LoadOptions {
+            fz_key: Some(key),
+            ..LoadOptions::default()
+        };
         let loaded = load_with(&file, None, &opts).unwrap();
         assert_eq!(loaded.format, Format::Fz);
         assert_eq!(loaded.board.summary().parts, 3);
@@ -344,6 +365,8 @@ mod tests {
             detect(hyperlynx::tests::SAMPLE.as_bytes()),
             Some(Format::HyperLynx)
         );
+        let xzz = xzz::synth::sample(&xzz::synth::dummy_key(), 0);
+        assert_eq!(detect(&xzz), Some(Format::Xzz));
         assert_eq!(detect(b"plain text"), None);
         assert!(matches!(load(b"plain text"), Err(Error::UnknownFormat)));
     }

@@ -1,27 +1,81 @@
-//! The prompt for an ASUS FZ decryption key.
+//! The prompt for a decryption key (ASUS FZ or XZZ PCB).
 //!
-//! FreeBV ships no FZ key and never fetches one by itself. When an encrypted
-//! FZ file opens without a working key, this window asks the user for one:
+//! FreeBV ships no keys and never fetches one by itself. When an encrypted
+//! file opens without a working key, this window asks the user for one:
 //! pasted as text, read from a file they pick, or downloaded from a URL they
 //! type. The key is then saved in the local settings.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 
-use freebv_formats::FzKey;
+use freebv_formats::{FzKey, XzzKey};
 
 /// Largest key file or download accepted, in bytes.
 const MAX_KEY_TEXT: u64 = 64 * 1024;
+
+/// Which kind of key a file needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyKind {
+    Fz,
+    Xzz,
+}
+
+impl KeyKind {
+    fn format(self) -> &'static str {
+        match self {
+            KeyKind::Fz => "ASUS FZ",
+            KeyKind::Xzz => "XZZ PCB",
+        }
+    }
+
+    fn short(self) -> &'static str {
+        match self {
+            KeyKind::Fz => "FZ",
+            KeyKind::Xzz => "XZZ",
+        }
+    }
+
+    fn shape(self) -> &'static str {
+        match self {
+            KeyKind::Fz => "44 hexadecimal words",
+            KeyKind::Xzz => "16 hexadecimal digits",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            KeyKind::Fz => "0x........ 0x........ ...",
+            KeyKind::Xzz => "0x................",
+        }
+    }
+}
+
+/// A key the user entered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileKey {
+    Fz(FzKey),
+    Xzz(XzzKey),
+}
+
+impl FileKey {
+    pub fn to_text(&self) -> String {
+        match self {
+            FileKey::Fz(k) => k.to_text(),
+            FileKey::Xzz(k) => k.to_text(),
+        }
+    }
+}
 
 /// What the user did in the prompt this frame.
 pub enum PromptOutcome {
     Open,
     Cancel,
-    UseKey(FzKey),
+    UseKey(FileKey),
 }
 
 /// State of an open key prompt.
-pub struct FzPrompt {
+pub struct KeyPrompt {
+    pub kind: KeyKind,
     /// The file that needs the key; reopened once a key is given.
     pub path: PathBuf,
     /// True when a saved key did not decrypt the file.
@@ -32,9 +86,10 @@ pub struct FzPrompt {
     fetch: Option<Receiver<Result<String, String>>>,
 }
 
-impl FzPrompt {
-    pub fn new(path: PathBuf, rejected: bool) -> Self {
-        FzPrompt {
+impl KeyPrompt {
+    pub fn new(kind: KeyKind, path: PathBuf, rejected: bool) -> Self {
+        KeyPrompt {
+            kind,
             path,
             rejected,
             text: String::new(),
@@ -51,8 +106,15 @@ impl FzPrompt {
     }
 
     /// Parses the current text, as the "Use key" button does.
-    pub fn parsed(&self) -> Result<FzKey, String> {
-        FzKey::parse(&self.text).map_err(|e| e.to_string())
+    pub fn parsed(&self) -> Result<FileKey, String> {
+        match self.kind {
+            KeyKind::Fz => FzKey::parse(&self.text)
+                .map(FileKey::Fz)
+                .map_err(|e| e.to_string()),
+            KeyKind::Xzz => XzzKey::parse(&self.text)
+                .map(FileKey::Xzz)
+                .map_err(|e| e.to_string()),
+        }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, headless: bool) -> PromptOutcome {
@@ -81,7 +143,8 @@ impl FzPrompt {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        egui::Window::new("FZ decryption key")
+        let kind = self.kind;
+        egui::Window::new(format!("{} decryption key", kind.short()))
             .open(&mut open)
             .collapsible(false)
             .default_width(460.0)
@@ -92,28 +155,32 @@ impl FzPrompt {
                     ));
                 } else {
                     ui.label(format!(
-                        "{name} is an encrypted ASUS FZ file and needs a decryption key."
+                        "{name} is an encrypted {} file and needs a decryption key.",
+                        kind.format()
                     ));
                 }
-                ui.label(
+                ui.label(format!(
                     "FreeBV does not include this key. If you have one, paste it below \
-                     (44 hexadecimal words), load it from a file, or download it from an \
+                     ({}), load it from a file, or download it from an \
                      address you trust. It is saved in your local settings.",
-                );
+                    kind.shape()
+                ));
                 ui.add_space(6.0);
                 ui.add(
                     egui::TextEdit::multiline(&mut self.text)
                         .font(egui::TextStyle::Monospace)
                         .desired_rows(6)
                         .desired_width(f32::INFINITY)
-                        .hint_text("0x........ 0x........ ..."),
+                        .hint_text(kind.hint()),
                 );
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(!headless, egui::Button::new("Load from file..."))
                         .clicked()
                     {
-                        if let Some(p) = rfd::FileDialog::new().set_title("Load FZ key").pick_file()
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_title(format!("Load {} key", kind.short()))
+                            .pick_file()
                         {
                             match read_key_file(&p) {
                                 Ok(text) => {

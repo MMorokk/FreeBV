@@ -848,7 +848,9 @@ mod tests {
         // Every distinctive extension a parser accepts is offered.
         for f in freebv_formats::Format::ALL {
             for e in f.extensions() {
-                if matches!(*e, "xml" | "zip" | "txt") {
+                // Generic extensions other programs own (".pcb" is also
+                // PADS, Protel and more) are not offered.
+                if matches!(*e, "xml" | "zip" | "txt" | "pcb") {
                     continue;
                 }
                 assert!(BOARD_TYPES.iter().any(|t| t.ext == *e), "missing .{e}");
