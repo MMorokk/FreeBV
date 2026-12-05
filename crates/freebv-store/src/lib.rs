@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 
 pub use freebv_proto::{
     self as proto, deviation, parse_reading, BlobId, BoardRecords, Deviation, Device, DeviceFile,
-    FileKind, Id, Lead, Licence, Meta, Note, PowerState, Quantity, Reading, ReadingSet, Record,
-    SetKind, Source, Target,
+    FileKind, Id, Lead, Licence, Meta, Note, PdfRect, Photo, PowerState, Quantity, Reading,
+    ReadingSet, Record, SetKind, Source, Target,
 };
 
 pub mod devices;
@@ -124,6 +124,32 @@ impl BoardState {
         } else if let Some(n) = self.records.note_mut(id) {
             n.set_text(text);
         }
+    }
+
+    /// Replaces a note's photos.
+    pub fn set_note_photos(&mut self, id: Id, photos: Vec<proto::Photo>) {
+        if let Some(n) = self.records.note_mut(id) {
+            if n.photos != photos {
+                n.photos = photos;
+                n.meta.touch();
+            }
+        }
+    }
+
+    /// Every tag on live notes with how often it is used, most used first.
+    pub fn tags(&self) -> Vec<(String, usize)> {
+        let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
+        for n in self.live_notes() {
+            for t in &n.tags {
+                *counts.entry(t.as_str()).or_default() += 1;
+            }
+        }
+        let mut v: Vec<(String, usize)> = counts
+            .into_iter()
+            .map(|(t, c)| (t.to_string(), c))
+            .collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        v
     }
 
     pub fn delete_note(&mut self, id: Id) {

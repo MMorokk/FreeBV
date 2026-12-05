@@ -119,6 +119,8 @@ pub enum Action {
     WalkStart(crate::readings_ui::WalkKind),
     WalkStep(i32),
     WalkStop,
+    /// Pick a photo for the note being edited.
+    AttachPhoto,
     ShowGuides,
     /// Move through the open guide's steps.
     GuideStep(i32),
@@ -269,6 +271,8 @@ pub struct FreeBv {
     pub guides: crate::guides_ui::GuidesUi,
     /// Text typed into the reading boxes, per quantity.
     pub readings_ui: crate::readings_ui::ReadingsUi,
+    pub photo_cache: crate::notes_ui::PhotoCache,
+    pub notes_list: crate::notes_ui::NotesList,
     /// A PDF given together with a board that is still loading: it becomes
     /// that board's schematic once the board is in.
     pdf_for_board: Option<PathBuf>,
@@ -355,6 +359,8 @@ impl Default for FreeBv {
             device: Default::default(),
             guides: Default::default(),
             readings_ui: Default::default(),
+            photo_cache: Default::default(),
+            notes_list: Default::default(),
             title: String::new(),
             pdf_for_board: None,
             pdf_without_board: false,
@@ -994,6 +1000,10 @@ impl FreeBv {
                         self.apply(ctx, Action::CentrePin(p));
                     }
                     Some(Resolved::Net(n)) => self.apply(ctx, Action::SelectNet(n)),
+                    Some(Resolved::Board) => {}
+                    None if matches!(target, Target::Pdf { .. }) => {
+                        self.goto_pdf_note(ctx, &target)
+                    }
                     _ => self.toast(ctx, format!("{} is not on this board", target.label())),
                 }
             }
@@ -1261,6 +1271,19 @@ impl FreeBv {
                 }
             }
             Action::WalkStop => self.readings_ui.walk = None,
+            Action::AttachPhoto => {
+                if self.headless || self.notes.editor.is_none() {
+                    return;
+                }
+                let Some(files) = rfd::FileDialog::new()
+                    .set_title("Attach photos")
+                    .add_filter("Photos", &["jpg", "jpeg", "png"])
+                    .pick_files()
+                else {
+                    return;
+                };
+                self.attach_photos(ctx, &files);
+            }
             Action::ExportCsv => {
                 let Some(scene) = &self.scene else { return };
                 if self.headless {
@@ -1450,6 +1473,12 @@ impl FreeBv {
         );
         self.actions.extend(dev_acts);
         self.device_task(&ctx);
+        self.photo_cache.poll(&ctx);
+        self.sch.regions = match self.sch.doc_blob {
+            Some(doc) => crate::notes_ui::pdf_regions(self.notes.state.live_notes(), &doc),
+            None => Vec::new(),
+        };
+        self.photo_cache.viewer(&ctx);
         let mut r_acts = Vec::new();
         let jobs = std::mem::take(&mut self.jobs.jobs);
         self.readings_ui
@@ -1659,6 +1688,15 @@ impl FreeBv {
         for a in acts {
             match a {
                 SchAction::Pick(name) => self.actions.push(Action::PickFromSchematic(name)),
+                SchAction::NoteRegion { page, rect } => match self.sch.doc_blob {
+                    Some(doc) => self.actions.push(Action::AddNote(Target::Pdf {
+                        doc,
+                        page: page as u32,
+                        rect,
+                    })),
+                    None => self.toast(ctx, "Could not read this PDF to attach a note"),
+                },
+                SchAction::EditNote(id) => self.actions.push(Action::EditNote(id)),
                 SchAction::OpenDialog => self.actions.push(Action::OpenSchematicDialog),
                 SchAction::PickFolder => {
                     if !self.headless {
@@ -1765,6 +1803,18 @@ impl FreeBv {
                 .collect()
         });
         paths.extend(crate::assoc::take_opened());
+        // Photos dropped while a note is open are attached to it.
+        if self.notes.editor.is_some() {
+            let (photos, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| {
+                p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    ["jpg", "jpeg", "png"].contains(&e.to_ascii_lowercase().as_str())
+                })
+            });
+            if !photos.is_empty() {
+                self.attach_photos(ctx, &photos);
+            }
+            paths = rest;
+        }
         if !paths.is_empty() {
             let req = crate::assoc::OpenRequest::from_paths(paths);
             if req.is_empty() {
@@ -1772,6 +1822,66 @@ impl FreeBv {
             } else {
                 self.open_request(req);
             }
+        }
+    }
+
+    /// Copies photos into the store and adds them to the note being edited.
+    pub fn attach_photos(&mut self, ctx: &egui::Context, files: &[PathBuf]) {
+        let Some(store) = self.notes.store.clone() else {
+            self.toast(ctx, "FreeBV has no data folder to keep photos in");
+            return;
+        };
+        for f in files {
+            match store.put_blob_file(f, crate::notes_ui::MAX_PHOTO_BYTES) {
+                Ok((blob, _)) => {
+                    if let Some(ed) = self.notes.editor.as_mut() {
+                        if !ed.photos.iter().any(|p| p.blob == blob) {
+                            ed.photos.push(freebv_store::Photo {
+                                blob,
+                                name: f
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default(),
+                            });
+                        }
+                    }
+                }
+                Err(e) => self.toast(ctx, format!("Could not attach {}: {e}", f.display())),
+            }
+        }
+    }
+
+    /// Shows the PDF region a note is on, opening its PDF if needed.
+    fn goto_pdf_note(&mut self, ctx: &egui::Context, target: &Target) {
+        let Target::Pdf { doc, page, rect } = target else {
+            return;
+        };
+        let fr = rect.fractions();
+        if self.sch.doc_blob == Some(*doc) {
+            self.settings.schematic.show = true;
+            self.sch.set_page(*page as usize);
+            return;
+        }
+        let path = self
+            .notes
+            .store
+            .as_ref()
+            .and_then(|s| s.file_index().files.get(doc).cloned())
+            .filter(|p| p.is_file());
+        match path {
+            Some(p) => {
+                self.settings.schematic.show = true;
+                // The page size is not known until the PDF opens: aim at
+                // the page with a rectangle in A4 points as a hint.
+                let r = freebv_pdf::PRect::new(
+                    fr[0] * 595.0,
+                    fr[1] * 842.0,
+                    fr[2] * 595.0,
+                    fr[3] * 842.0,
+                );
+                self.sch.open_at(ctx, p, *page as usize, r);
+            }
+            None => self.toast(ctx, "The PDF this note is on is not on this computer"),
         }
     }
 
@@ -3324,14 +3434,14 @@ impl FreeBv {
                         });
                     }
                 });
-                notes_block(ui, &self.notes, Target::net(&n.name), &mut acts);
+                notes_block(ui, &self.notes, &mut self.photo_cache, Target::net(&n.name), &mut acts);
                 self.readings_ui.panel(ui, &self.notes, &mut self.settings.meter.quantity, net, &n.name, &mut acts);
                 if let Some(pin) = self.sel.pin.filter(|p| board.pin(*p).net == Some(net)) {
                     let pn = board.pin(pin);
                     let t = Target::pin(&board.part(pn.part).name, &pn.number);
                     if !self.notes.on(&t).is_empty() {
                         ui.label(RichText::new(format!("Pin {}", t.label())).strong());
-                        notes_block(ui, &self.notes, t, &mut acts);
+                        notes_block(ui, &self.notes, &mut self.photo_cache, t, &mut acts);
                     }
                 }
                 if scene.ground[net.index()] {
@@ -3505,7 +3615,7 @@ impl FreeBv {
                         ui.end_row();
                     }
                 });
-                notes_block(ui, &self.notes, Target::part(&p.name), &mut acts);
+                notes_block(ui, &self.notes, &mut self.photo_cache, Target::part(&p.name), &mut acts);
                 egui::CollapsingHeader::new(format!("Pins of {}", p.name))
                     .id_salt(("pins-of", part.0))
                     .default_open(p.pins.len() <= 16)
@@ -3533,15 +3643,36 @@ impl FreeBv {
             }
 
             // Every note on the board.
-            let all: Vec<&freebv_store::Note> = self.notes.state.live_notes().collect();
-            if !all.is_empty() {
-                egui::CollapsingHeader::new(format!("Notes on this board ({})", all.len()))
-                    .default_open(true)
-                    .show(ui, |ui| {
+            let total = self.notes.state.live_notes().count();
+            let tags = self.notes.state.tags();
+            let all: Vec<&freebv_store::Note> = self
+                .notes
+                .state
+                .live_notes()
+                .filter(|n| self.notes_list.matches(n))
+                .collect();
+            egui::CollapsingHeader::new(if total == 0 {
+                "Notes on this board".to_string()
+            } else if all.len() == total {
+                format!("Notes on this board ({total})")
+            } else {
+                format!("Notes on this board ({} of {total})", all.len())
+            })
+                .id_salt("board-notes")
+                .default_open(total > 0)
+                .show(ui, |ui| {
+                        if total > 3 || !tags.is_empty() {
+                            self.notes_list.filters(ui, &tags);
+                        }
+                        crate::notes_ui::add_board_note(ui, &mut acts);
                         for note in all {
-                            let found = crate::notes::resolve(scene, &note.target);
+                            let found = match &note.target {
+                                // PDF regions open their PDF.
+                                Target::Pdf { .. } => Some(Resolved::Board),
+                                t => crate::notes::resolve(scene, t),
+                            };
                             ui.horizontal(|ui| {
-                                let label = format!("{} {}", capitalise(note.target.kind()), note.target.label());
+                                let label = crate::notes_ui::target_title(&note.target);
                                 let r = ui.add_enabled(found.is_some(), egui::Button::selectable(false, RichText::new(label).strong()))
                                     .on_disabled_hover_text("Not on this board (the file changed?)");
                                 if r.hovered() {
@@ -3561,11 +3692,14 @@ impl FreeBv {
                             let first = note.text.lines().next().unwrap_or("");
                             let more = note.text.lines().count() > 1 || first.chars().count() > 80;
                             let short: String = first.chars().take(80).collect();
-                            ui.label(RichText::new(if more { format!("{short}…") } else { short }).small())
+                            let mut line = if more { format!("{short}…") } else { short };
+                            if !note.photos.is_empty() {
+                                line.push_str(&format!("  📷{}", note.photos.len()));
+                            }
+                            ui.label(RichText::new(line).small())
                                 .on_hover_text(&note.text);
                         }
                     });
-            }
             if let Some(e) = &self.notes.error {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
@@ -4195,7 +4329,16 @@ impl FreeBv {
                 i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
-        let title = format!("Note on {} {}", ed.target.kind(), ed.target.label());
+        let title = match &ed.target {
+            Target::Board => "Note on the board".to_string(),
+            t => format!(
+                "Note on {}",
+                crate::notes_ui::target_title(t).to_lowercase()
+            ),
+        };
+        let mut attach = false;
+        let mut remove_photo = None;
+        let store = self.notes.store.clone();
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
@@ -4206,15 +4349,39 @@ impl FreeBv {
                     egui::TextEdit::multiline(&mut ed.text)
                         .desired_rows(5)
                         .desired_width(f32::INFINITY)
-                        .hint_text("What you found, measured or replaced"),
+                        .hint_text("What you found, measured or replaced. #tags like #reflowed or #replaced make notes easy to find; **bold**, - lists."),
                 );
                 if ed.focus {
                     r.request_focus();
                     ed.focus = false;
                 }
+                let tags = freebv_store::proto::extract_tags(&ed.text);
+                if !tags.is_empty() {
+                    ui.label(
+                        RichText::new(tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("  "))
+                            .small()
+                            .color(Color32::from_rgb(100, 170, 255)),
+                    );
+                }
+                if !ed.photos.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, p) in ed.photos.iter().enumerate() {
+                            ui.vertical(|ui| {
+                                crate::notes_ui::thumbnails(ui, &mut self.photo_cache, store.as_ref(), std::slice::from_ref(p));
+                                if ui.small_button("Remove").clicked() {
+                                    remove_photo = Some(i);
+                                }
+                            });
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     save = ui.button("Save").on_hover_text("Ctrl+Enter").clicked();
                     cancel = ui.button("Cancel").clicked();
+                    attach = ui
+                        .button("Attach photo…")
+                        .on_hover_text("A photo from a microscope or camera (JPEG or PNG); dropping image files here works too")
+                        .clicked();
                     if ed.id.is_some() {
                         delete = ui.button("Delete").clicked();
                     }
@@ -4225,6 +4392,12 @@ impl FreeBv {
                         .weak(),
                 );
             });
+        if let (Some(i), Some(ed)) = (remove_photo, self.notes.editor.as_mut()) {
+            ed.photos.remove(i);
+        }
+        if attach {
+            self.actions.push(Action::AttachPhoto);
+        }
         let Some(scene) = &self.scene else {
             self.notes.editor = None;
             return;
@@ -4520,15 +4693,23 @@ fn keys_editor(
 
 /// The notes on `target`, each word-wrapped with an Edit button, and an
 /// Add note button.
-fn notes_block(ui: &mut egui::Ui, notes: &Notes, target: Target, acts: &mut Vec<Action>) {
-    for (i, text) in notes.on(&target) {
+fn notes_block(
+    ui: &mut egui::Ui,
+    notes: &Notes,
+    photos: &mut crate::notes_ui::PhotoCache,
+    target: Target,
+    acts: &mut Vec<Action>,
+) {
+    for n in notes.state.notes_on(&target) {
         egui::Frame::group(ui.style())
             .fill(ui.visuals().faint_bg_color)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(text);
+                let job = crate::notes_ui::note_job(&n.text, ui, ui.available_width());
+                ui.label(job);
+                crate::notes_ui::thumbnails(ui, photos, notes.store.as_ref(), &n.photos);
                 if ui.small_button("Edit").clicked() {
-                    acts.push(Action::EditNote(i));
+                    acts.push(Action::EditNote(n.id));
                 }
             });
     }
@@ -5980,6 +6161,113 @@ mod tests {
             app.notes.state.latest(&Target::net("/EN_3V3"))[0].value,
             0.55
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn notes_v2_board_pdf_photos() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("freebv-notes2-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+            let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = FreeBv {
+            headless: true,
+            notes: Notes {
+                store: Some(freebv_store::Store::at(tmp.join("data"))),
+                ..Notes::default()
+            },
+            ..FreeBv::default()
+        };
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+
+        // A board note with tags and a photo.
+        let photo = tmp.join("u3.png");
+        image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 30, 30, 255]))
+            .save(&photo)
+            .unwrap();
+        app.actions.push(Action::AddNote(Target::Board));
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        frame(
+            &mut app,
+            vec![Event::Text("No power. #no-power #reflowed".into())],
+        );
+        app.attach_photos(&ctx, std::slice::from_ref(&photo));
+        assert_eq!(app.notes.editor.as_ref().unwrap().photos.len(), 1);
+        frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+        let note = app.notes.state.live_notes().next().unwrap().clone();
+        assert_eq!(note.target, Target::Board);
+        assert_eq!(note.tags, ["no-power", "reflowed"]);
+        assert_eq!(note.photos.len(), 1);
+        assert_eq!(app.notes.state.tags()[0].1, 1);
+
+        // A note on a PDF region, drawn in the schematic pane.
+        let doc = freebv_store::BlobId::of(b"pretend pdf");
+        app.sch.doc_blob = Some(doc);
+        let rect = freebv_store::PdfRect::from_fractions([0.1, 0.2], [0.3, 0.4]);
+        app.sch_actions(&ctx, vec![SchAction::NoteRegion { page: 4, rect }]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        frame(
+            &mut app,
+            vec![Event::Text("Check R12 value #missing".into())],
+        );
+        frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+        let pdf_note = app
+            .notes
+            .state
+            .live_notes()
+            .find(|n| matches!(n.target, Target::Pdf { .. }))
+            .unwrap()
+            .clone();
+        assert_eq!(pdf_note.target, Target::Pdf { doc, page: 4, rect });
+        frame(&mut app, vec![]);
+        assert_eq!(app.sch.regions.len(), 1);
+        assert_eq!(app.sch.regions[0].1, 4);
+
+        // The notes list filters by tag and words.
+        app.notes_list.tag = Some("missing".into());
+        assert!(app.notes_list.matches(&pdf_note) && !app.notes_list.matches(&note));
+        app.notes_list.tag = None;
+        app.notes_list.query = "no power".into();
+        assert!(app.notes_list.matches(&note) && !app.notes_list.matches(&pdf_note));
+
+        // The photo travels in a pack.
+        let store = app.notes.store.clone().unwrap();
+        let scene = app.scene.as_ref().unwrap();
+        let (spec, missing) =
+            crate::device_ui::export_spec(&store, None, &scene.path, &app.notes.state, None);
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(
+            spec.files
+                .iter()
+                .any(|(f, _)| f.kind == freebv_store::FileKind::Photo
+                    && f.blob == note.photos[0].blob)
+        );
+
+        // Thumbnails decode in the background.
+        let p = crate::notes_ui::photo_path(Some(&store), &note.photos[0]).unwrap();
+        let mut got = None;
+        for _ in 0..200 {
+            app.photo_cache.poll(&ctx);
+            got = app.photo_cache.get(&ctx, &note.photos[0], &p, 192);
+            if got.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(got.unwrap().size(), [40, 30]);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

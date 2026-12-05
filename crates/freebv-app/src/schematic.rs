@@ -40,6 +40,13 @@ pub enum SchAction {
     /// Open a Part Find hit: its schematic, and the matching board if any.
     OpenHit(PartFindHit),
     PickFolder,
+    /// A rectangle drawn in note mode: add a note on it.
+    NoteRegion {
+        page: usize,
+        rect: freebv_store::PdfRect,
+    },
+    /// A region note's marker was clicked.
+    EditNote(freebv_store::Id),
 }
 
 struct Detail {
@@ -107,6 +114,13 @@ pub struct SchematicPane {
     focus_query: bool,
     pub part_find: PartFindUi,
     next_id: u64,
+    /// The open PDF's BLAKE3 hash, the id region notes refer to.
+    pub doc_blob: Option<freebv_store::BlobId>,
+    /// Dragging draws a rectangle for a note instead of panning.
+    pub note_mode: bool,
+    /// Region notes on this PDF: id, page, rectangle fractions, first line.
+    pub regions: Vec<(freebv_store::Id, usize, [f32; 4], String)>,
+    note_drag: Option<Pos2>,
 }
 
 impl Default for SchematicPane {
@@ -139,6 +153,10 @@ impl Default for SchematicPane {
                 ..PartFindUi::default()
             },
             next_id: 1,
+            doc_blob: None,
+            note_mode: false,
+            regions: Vec::new(),
+            note_drag: None,
         }
     }
 }
@@ -184,6 +202,8 @@ impl SchematicPane {
             detail: None,
             last_detail: None,
         });
+        // Hashing is fast (BLAKE3, a few ms for a big schematic).
+        self.doc_blob = freebv_store::file_id(&path);
         self.path = Some(path);
         self.error = None;
         self.page = 0;
@@ -199,6 +219,8 @@ impl SchematicPane {
     pub fn close(&mut self) {
         self.doc = None;
         self.path = None;
+        self.doc_blob = None;
+        self.note_mode = false;
         self.error = None;
         self.hits.clear();
         self.pending_search = None;
@@ -546,6 +568,8 @@ impl SchematicPane {
                 self.set_page(self.page + 1);
             }
             ui.separator();
+            ui.toggle_value(&mut self.note_mode, "✎ Note")
+                .on_hover_text("Draw a rectangle on the page to add a note there");
             if ui.button("Fit").on_hover_text("Fit the page").clicked() {
                 self.fit_page();
             }
@@ -743,8 +767,30 @@ impl SchematicPane {
             self.fit_page();
         }
 
-        // Navigation.
-        if response.dragged_by(egui::PointerButton::Primary)
+        // Navigation; in note mode the left button draws a rectangle.
+        let note_drawing = self.note_mode && response.dragged_by(egui::PointerButton::Primary);
+        if self.note_mode {
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                self.note_drag = response.interact_pointer_pos();
+            }
+            if response.drag_stopped() {
+                if let (Some(a), Some(b)) = (self.note_drag.take(), response.interact_pointer_pos())
+                {
+                    if (a - b).length() > 6.0 {
+                        let (ax, ay) = self.to_page(a);
+                        let (bx, by) = self.to_page(b);
+                        let f =
+                            |x: f32, y: f32| [x / size.width.max(1.0), y / size.height.max(1.0)];
+                        acts.push(SchAction::NoteRegion {
+                            page: self.page,
+                            rect: freebv_store::PdfRect::from_fractions(f(ax, ay), f(bx, by)),
+                        });
+                        self.note_mode = false;
+                    }
+                }
+            }
+        }
+        if (response.dragged_by(egui::PointerButton::Primary) && !note_drawing)
             || response.dragged_by(egui::PointerButton::Middle)
         {
             let d = response.drag_delta();
@@ -899,6 +945,73 @@ impl SchematicPane {
                     painter.rect_stroke(r, 2.0, Stroke::new(w, col), egui::StrokeKind::Outside);
                 }
             }
+        }
+
+        // Region notes, and the rectangle being drawn.
+        let note_col = Color32::from_rgb(255, 210, 60);
+        let mut clicked_note = None;
+        let click_pos = response
+            .clicked()
+            .then(|| response.interact_pointer_pos())
+            .flatten();
+        for (id, page, fr, first) in &self.regions {
+            if *page != self.page {
+                continue;
+            }
+            let pr = PRect::new(
+                fr[0] * size.width,
+                fr[1] * size.height,
+                fr[2] * size.width,
+                fr[3] * size.height,
+            );
+            let r = self.rect_to_screen(&pr);
+            painter.rect_filled(r, 2.0, note_col.gamma_multiply(0.18));
+            painter.rect_stroke(
+                r,
+                2.0,
+                Stroke::new(1.5, note_col),
+                egui::StrokeKind::Outside,
+            );
+            let tag = ScreenRect::from_min_size(
+                r.left_top() - Vec2::new(0.0, 16.0),
+                Vec2::new(16.0, 16.0),
+            );
+            painter.rect_filled(tag, 2.0, note_col);
+            painter.text(
+                tag.center(),
+                egui::Align2::CENTER_CENTER,
+                "✎",
+                egui::FontId::proportional(11.0),
+                Color32::BLACK,
+            );
+            if let Some(p) = click_pos {
+                if tag.contains(p)
+                    || (!self.note_mode && r.contains(p) && self.token_at(p).is_none())
+                {
+                    clicked_note = Some(*id);
+                }
+            }
+            if hover.is_some_and(|p| tag.contains(p) || r.contains(p)) && !first.is_empty() {
+                painter.text(
+                    r.left_bottom() + Vec2::new(0.0, 4.0),
+                    egui::Align2::LEFT_TOP,
+                    first,
+                    egui::FontId::proportional(12.0),
+                    if dark { Color32::WHITE } else { Color32::BLACK },
+                );
+            }
+        }
+        if let Some(id) = clicked_note {
+            acts.push(SchAction::EditNote(id));
+        }
+        if let (Some(a), Some(b)) = (self.note_drag, hover.filter(|_| note_drawing)) {
+            let r = ScreenRect::from_two_pos(a, b);
+            painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.5, note_col),
+                egui::StrokeKind::Outside,
+            );
         }
 
         // Hover and picking.
