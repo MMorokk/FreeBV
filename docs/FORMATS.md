@@ -1,0 +1,36 @@
+# Supported file formats
+
+FreeBV recognises a file by what is inside it, not by its extension, because
+several formats share `.brd` and `.cad`. If a file does not open, please
+[open an issue](https://github.com/MMorokk/FreeBV/issues) saying which
+program made it (but don't attach files you are not allowed to share).
+
+| Format | Extension | Notes |
+|---|---|---|
+| Testlink BRD, plain and encoded | `.brd` | |
+| Testlink BRD2 (`BRDOUT:`) | `.brd` | |
+| Honhan BDV | `.bdv` | needs real samples to confirm |
+| Boardview Raw 1 and 3 | `.bvr` | FreeBV can also save BVR3 |
+| GenCAD 1.4 | `.cad`, `.gcd` | outline, parts, pins, nets, values |
+| ASUS FZ | `.fz` | encrypted files need a key you supply, see the [user guide](USER_GUIDE.md#opening-files) |
+| KiCad board (KiCad 4 and later) | `.kicad_pcb` | pad shapes, vias, silkscreen, outline |
+| Eagle board, XML (Eagle 6 and later) and binary (Eagle 3 to 5) | `.brd` | pad shapes, vias, silkscreen, outline |
+| PADS PowerPCB / Layout ASCII | `.asc` | pad shapes, vias, part outlines, board outline |
+| HyperLynx BoardSim | `.hyp` | pad shapes, vias, outline; lists only connected pins |
+| IPC-2581 (B and C), plain or zipped | `.xml`, `.cvg`, `.zip` | pad shapes, vias, silkscreen, outline |
+| Allegro ASCII extract (including Fabmaster style) | `.alg`, `.txt` | pad shapes, vias, silkscreen, outline |
+| EasyEDA Pro project | `.epro` | pad shapes, vias, silkscreen, outline; first board of the project |
+| XZZ PCB | `.pcb` | needs a key you supply, see the [user guide](USER_GUIDE.md#opening-files); pad shapes, vias, test pads, silkscreen, outline; both board sides are shown next to each other, as the file draws them |
+| PDF | `.pdf` | schematics and drawings, linked to the open board |
+
+Planned: Allegro binary, Teboview TVW and more.
+
+## Converting
+
+The command line can print a summary of a board, or convert any supported
+board to BVR3:
+
+```sh
+freebv info board.brd
+freebv convert board.cad board.bvr
+```

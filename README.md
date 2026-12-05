@@ -1,243 +1,139 @@
 # FreeBV
 
-FreeBV is a free and open source PCB boardview viewer for board-level repair,
-written in Rust. It aims to match the feature set of commercial boardview
-viewers, with every feature free. It runs on Linux and Windows first, with
-macOS also supported.
+**A free boardview viewer for repairing electronics.**
 
-> **Status: early development.** The board model, the first file parsers,
-> the core viewer (egui on wgpu) and PDF schematic linking are in place.
+FreeBV opens the boardview files that show where every part, pin and
+connection sits on a circuit board, so you can find the right test point in
+seconds. Open the board's PDF schematic beside it and the two are linked:
+click a part on one side and FreeBV finds it on the other.
 
-## Supported formats
+It is free, open source, and runs on Windows, Linux and macOS.
 
-| Format | Extension | Read | Notes |
-|---|---|---|---|
-| Testlink BRD, plain and encoded | `.brd` | yes | |
-| Testlink BRD2 (`BRDOUT:`) | `.brd` | yes | |
-| Honhan BDV | `.bdv` | yes | needs real samples to confirm |
-| Boardview Raw 1 and 3 | `.bvr` | yes | BVR3 can also be written |
-| GenCAD 1.4 | `.cad` | yes | outline, parts, pins, nets, values |
-| ASUS FZ | `.fz` | yes | encrypted files need a key you supply, see below |
-| KiCad board (KiCad 4 and later) | `.kicad_pcb` | yes | pad shapes, vias, silkscreen, outline |
-| Eagle board, XML (Eagle 6 and later) and binary (Eagle 3 to 5) | `.brd` | yes | pad shapes, vias, silkscreen, outline |
-| PADS PowerPCB / Layout ASCII | `.asc` | yes | pad shapes, vias, decal outlines, board outline |
-| HyperLynx BoardSim | `.hyp` | yes | pad shapes, vias, outline; lists only connected pins |
-| IPC-2581 (B and C), plain or zipped | `.xml`, `.zip` | yes | pad shapes, vias, silkscreen, outline |
-| Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | yes | pad shapes, vias, silkscreen, outline |
-| EasyEDA Pro project | `.epro` | yes | pad shapes, vias, silkscreen, outline; first board of the project |
-| XZZ PCB | `.pcb` | yes | needs a key you supply, see below; pad shapes, vias, test pads, silkscreen, outline; both sides drawn side by side as in the file |
+![FreeBV with a board open and a net selected](docs/screenshots/readme-board.png)
 
-Formats are detected from file contents, not the extension, because several
-formats share `.brd` and `.cad`. Planned next: Allegro binary, Teboview TVW
-and more (see the feature spec).
+> FreeBV is still in **alpha**. Everything described here works, but expect
+> rough edges, and please [report anything odd](https://github.com/MMorokk/FreeBV/issues).
 
-### ASUS FZ keys
+## Download
 
-Most FZ files are encrypted. FreeBV does not include the decryption key and
-never downloads one. If you have a key, FreeBV asks for it the first time you
-open an encrypted file and keeps it in your local settings. A key is 44
-hexadecimal words, for example `0x1234abcd`, separated by spaces, commas or
-new lines. Unencrypted FZ files open without a key.
+Go to the **[Releases page](https://github.com/MMorokk/FreeBV/releases)**.
+The newest version is at the top. Under **Assets**, download the file for
+your computer:
 
-### XZZ PCB keys
-
-The part data in XZZ `.pcb` files is DES encrypted. As with FZ, FreeBV does not
-include the key and never downloads one: it asks the first time you open an
-XZZ file and keeps the key in your local settings. A key is 16 hexadecimal
-digits, with or without `0x` in front. FreeBV is not registered as the
-default app for `.pcb`, since other programs use that extension too; open
-these files from FreeBV or drag them onto the window.
-
-## Workspace
-
-| Crate | Purpose |
+| Your computer | Download this file |
 |---|---|
-| `freebv-core` | Format-independent board model: parts, pins, nets, outline, sides, test points |
-| `freebv-formats` | One parser per file format, format detection, BVR3 export |
-| `freebv-pdf` | PDF schematics: rendering and text with positions (pdfium), name search with fallbacks, Part Find |
-| `freebv-obd` | OpenBoardData client (placeholder) |
-| `freebv-store` | Per-board state, annotations, jobs, library (placeholder) |
-| `freebv-app` | The viewer (egui/eframe on wgpu), plus `info` and `convert` commands |
+| Windows 10 or 11 | `freebv-…-windows-x86_64-setup.exe` |
+| Linux (most distributions) | `FreeBV-…-x86_64.AppImage` |
+| Mac (Apple Silicon or Intel) | `freebv-…-macos-universal.dmg` |
 
-All coordinates in the board model are mils (thousandths of an inch).
+The `…` is the version number, for example `0.1.0-alpha.2`. You can ignore
+the other files.
 
-## Installing
+### Install on Windows
 
-Downloads are on the [Releases](https://github.com/MMorokk/FreeBV/releases) page.
+1. Double-click the `setup.exe` you downloaded.
+2. Windows may show **"Windows protected your PC"**, because FreeBV is new
+   and not yet signed. Click **More info**, then **Run anyway**.
+3. Click through the installer. No administrator password is needed. On the
+   way you can tick **Open these files with FreeBV** so boardview files open
+   with a double-click.
+4. Start FreeBV from the Start menu.
 
-- **Windows:** run `freebv-<version>-windows-x86_64-setup.exe`. It installs for
-  your user without admin rights, adds a Start menu entry and an uninstaller,
-  and can open boardview files and PDFs with FreeBV (unticked by default).
-  The `.zip` is the portable version.
-- **Linux:** `install.sh` (in the release, and in `scripts/`) installs the
-  AppImage for your user under `~/.local`, with a menu entry, icon and file
-  types. No root needed; `--default` also makes FreeBV the default app for
-  boardview files, `--uninstall` removes it. You can also just run the AppImage.
+Prefer not to install anything? Download the `.zip` instead, unzip it, and
+run `freebv.exe` from the folder.
 
-  ```sh
-  bash install.sh        # private repository: GITHUB_TOKEN=... bash install.sh
-  ```
+### Install on Linux
 
-- **NixOS / Nix:** the repository is a flake. See [docs/NIX.md](docs/NIX.md);
-  on NixOS `install.sh` prints the same guide.
-- **macOS:** open the `.dmg` and drag FreeBV to Applications (not notarized
-  yet: right-click and choose Open the first time).
-
-## Building
+**Easiest:** open a terminal and paste this line. It installs FreeBV for
+your user only (no password needed) and adds it to your app menu:
 
 ```sh
-cargo build --release
-cargo test
+curl -fsSL https://raw.githubusercontent.com/MMorokk/FreeBV/main/scripts/install.sh | bash
 ```
 
-On NixOS, `nix develop` (or `nix-shell`) gives a shell with the toolchain and
-run-time libraries.
+**Without a terminal:** download the `.AppImage`, right-click it, open
+**Properties > Permissions**, tick **Allow executing file as program**, and
+double-click it.
 
-Open the viewer, optionally with a board:
+On NixOS, see [docs/NIX.md](docs/NIX.md).
 
-```sh
-cargo run --release -p freebv-app -- path/to/board.brd
-```
+### Install on a Mac
 
-Building the viewer and `freebv-pdf` needs Rust 1.95 or newer; the other
-library crates build with 1.80. On Linux the window uses Wayland or X11 at run time and needs no extra
-packages to build. It runs natively on Wayland whenever `WAYLAND_DISPLAY` is
-set (drawing its own title bar where the compositor doesn't, as on GNOME) and
-falls back to X11 otherwise. To force X11/XWayland, start it with
-`env -u WAYLAND_DISPLAY freebv`.
+1. Open the `.dmg` and drag **FreeBV** into **Applications**.
+2. The first time, macOS blocks it because FreeBV is not yet registered with
+   Apple. Open FreeBV once (it will refuse), then go to
+   **System Settings > Privacy & Security**, scroll down and click
+   **Open Anyway** next to the FreeBV message. On older macOS versions you
+   can instead right-click FreeBV in Applications and choose **Open**.
+3. After that it opens normally.
 
-Try the parsers on a file:
+More detail, uninstalling and fixes for common problems:
+[Installing FreeBV](docs/INSTALL.md).
 
-```sh
-cargo run -p freebv-app -- info path/to/board.brd
-cargo run -p freebv-app -- convert path/to/board.cad out.bvr
-```
+## Updating
 
-Sample-board tests read from `tests/fixtures/`, or from the folder in the
-`FREEBV_FIXTURES` environment variable. They skip when the files are missing.
+FreeBV checks for new versions once a day and tells you when one is out.
+Choose **Help > Check for updates** to check now. On Windows and Linux,
+click **Update** and FreeBV installs the new version and restarts. On a Mac
+it downloads the new `.dmg`; drag FreeBV into Applications again to replace
+the old one.
 
-Screenshots of the whole UI on the sample boards, drawn on the CPU (no GPU
-or display needed):
+## First steps
 
-```sh
-FREEBV_SHOT_DIR=/tmp/shots cargo test -p freebv-app --release app::shots::shots -- --ignored
-```
+1. Start FreeBV and click **Open board…**, or drag a board file onto the
+   window.
+2. **Click a pin** to light up everything it connects to. The panel on the
+   right lists the parts and pins on that net.
+3. Press **Ctrl+F** (or `/`) and type a part name like `U7000` or a net
+   like `PP3V3`. Press **Enter** to jump to it.
+4. Press **Space** to flip to the other side of the board, and **F** to fit
+   the whole board back on screen.
+5. Got the schematic? Open the PDF with **Schematic > Open PDF…** (or name it
+   like the board, e.g. `board.pdf`, and it opens by itself). Right-click a
+   part on the board to find it in the schematic.
 
-### pdfium (for schematics)
+Press **F1** in FreeBV to see every keyboard shortcut.
 
-The schematic pane renders PDFs with [pdfium](https://pdfium.googlesource.com/pdfium/)
-(BSD-3-Clause / Apache-2.0), loaded at run time. Release packages include it.
-For a source build, fetch a prebuilt copy:
+![Board and schematic side by side](docs/screenshots/readme-schematic.png)
 
-```sh
-scripts/fetch-pdfium.sh target/release   # next to the freebv executable
-```
+## What it can do
 
-The script pins a pdfium release (`chromium/8193`); set `PDFIUM_RELEASE` to
-use another.
+- **Opens most boardview and CAD formats:** BRD, BRD2, BDV, BVR, FZ, XZZ,
+  GenCAD, KiCad, Eagle, PADS, HyperLynx, IPC-2581, Allegro, EasyEDA Pro and
+  more.
+  [Full list](docs/FORMATS.md).
+- **Linked PDF schematics:** find a part or net from the board in the PDF,
+  and the other way round.
+- **Fast search** that forgives typos and missing underscores.
+- **Net tracing** through resistors, coils and fuses to related nets.
+- **Notes and meter readings** on parts, pins and nets, saved per board,
+  with an optional live link to a logging multimeter.
+- **Library** to find any board or schematic in your folders by name.
+- **Repair jobs** to keep track of the boards on your bench.
+- **Step-by-step diagnostic guides** you can write and share as text files.
+- Board view, butterfly view (both sides at once), board photos, themes,
+  and keys you can change.
 
-FreeBV looks for the library in `FREEBV_PDFIUM` (the file or its folder),
-next to the executable, in `../lib` and `../Frameworks` beside it, in the
-current folder, and then on the system library path. Without it the board
-viewer works as usual and the pane says what is missing. Schematic tests skip
-without pdfium, unless `FREEBV_REQUIRE_PDFIUM` is set (CI sets it).
+## Help
 
-## Viewer controls
+- [User guide](docs/USER_GUIDE.md): everything FreeBV can do, step by step.
+- [Keyboard shortcuts](docs/SHORTCUTS.md)
+- [Supported file formats](docs/FORMATS.md)
+- [Installing, uninstalling and troubleshooting](docs/INSTALL.md)
+- Found a bug or have an idea? [Open an issue](https://github.com/MMorokk/FreeBV/issues).
 
-| Action | Mouse | Keys |
-|---|---|---|
-| Pan | drag (left or right button) | arrow keys, Shift for bigger steps |
-| Zoom | wheel or pinch | `+` / `-`, Shift for large steps |
-| Fit board | | `F` or `Home` |
-| Rotate 90 degrees | | `,` / `.` (or `<` / `>`) |
-| Flip side | middle click (around the pointer) | `Space` |
-| Flip vertical / mirror | | `V` / `M` |
-| Butterfly view (both sides) | | `B` |
-| Select a net | click a pin | |
-| Select parts | click a part, Ctrl+click to add | `Esc` clears |
-| Context menu | right click | |
-| Find a part, net or pin | | `Ctrl+F` or `/` |
-| Multisearch (nets shared by parts) | | `Ctrl+M` |
-| Cycle hidden parts (hidden, inactive, active) | | `H` |
-| Screenshot to PNG | | `Ctrl+PrintScreen` or `F12` |
-| Settings | | `Ctrl+,` |
-| Every shortcut | the `?` button | `F1` or `?` |
+## For developers
 
-Search matches as you type. The default Smart mode puts exact names first,
-then names that start with or contain the text, then names that match with
-separators ignored (`pp3v3s5` finds `PP3V3_S5`), then fuzzy matches (the
-letters in order). Type `U4.37` (or `U4-37`) to jump to a pin. Up and Down
-pick a result, which is outlined on the board, and Enter jumps to it. The
-status bar names whatever is under the pointer straight away; the tooltip
-adds detail.
+Building from source, running the tests and how the code is laid out:
+[docs/BUILDING.md](docs/BUILDING.md). Making a release:
+[docs/RELEASING.md](docs/RELEASING.md).
 
-![A PDF on its own, without a board](docs/screenshots/pdf-alone.png)
-
-Files open from the start page's recent files, File > Open, drag and drop,
-the command line (`freebv board.brd [schematic.pdf]`) or a double click
-once FreeBV is the default app. A PDF on its own (a schematic, a layout)
-fills the window; a PDF opened or dropped with a board open, or together
-with a board, becomes that board's schematic. Drag and drop doesn't work on
-Wayland yet (a winit limitation): File > Default app for file types can
-switch FreeBV to X11 (XWayland), or set `FREEBV_WINDOW_SYSTEM=x11`.
-
-**Default app.** File > Default app for file types makes FreeBV open the
-ticked board types (.brd .bdv .bvr .fz .cad .gcd .kicad_pcb .asc .hyp .cvg
-.alg .epro) and, if ticked, PDFs, for your user only. Installers can do the same
-with `freebv --register-file-types [--pdf] [ext...]` and undo it with
-`freebv --unregister-file-types`. On Linux this writes a desktop entry,
-a MIME package and `~/.config/mimeapps.list` (for an AppImage it points at
-the AppImage). On Windows it writes `HKEY_CURRENT_USER\Software\Classes`;
-Windows keeps the PDF default for the user to pick, so FreeBV opens the
-Default apps page for that. On macOS FreeBV.app declares the types in its
-Info.plist and Launch Services is told to use it.
-
-A photo named `<board>-top.jpg` or `<board>-bottom.jpg` (or
-`.png`) next to the board file is shown under that side. Settings and recent
-files are saved between runs.
-
-## Schematics
-
-![Right click on a pin searches its net in the schematic](docs/screenshots/schematic-board-to-pdf.png)
-
-The schematic pane sits beside the board (right, left or bottom; drag the
-edge to resize, 60/40 by default) or pops out into its own window. A PDF
-whose name starts with the board's name (`board.pdf`,
-`board-schematic.pdf`) opens with the board. Otherwise use
-Schematic > Open PDF, or pick from the PDFs next to the board; FreeBV
-remembers the choice for each board.
-
-| Action | How |
-|---|---|
-| Find a part or net in the schematic | right click it on the board (Shift+right click for the menu), the menu's "Find in schematic", or the info panel's Schematic button |
-| Select a schematic name on the board | right click or double click it in the PDF; it flashes and the board zooms to it |
-| Next / previous hit | `F3` / `Shift+F3`, or Next / Prev |
-| Page | `PgDn` / `PgUp` |
-| Search the PDF text | the search box in the pane |
-| Pan / zoom | drag / wheel (or wheel scrolls, in Options; Ctrl swaps) |
-
-Names are matched as whole words by default. When a name is not found as
-is, FreeBV tries variants and says which one matched: without the KiCad sheet
-path (`/power/PP3V3`), without `/`, `~` or `!` marks, with a suffix the
-schematic adds (`PP3V3_S5` finds `PP3V3_S5_REG`) or without one the board
-adds (`PP3V3_S5_REG` finds `PP3V3_S5`). Options also cover match mode, case,
-highlight style (filled or outline), inverted colours for a dark schematic,
-anti-aliasing and zoom rate.
-
-**Part Find** (Schematic > Part Find) searches a folder of PDFs, to a chosen
-depth, for places where several strings sit within a radius of each other,
-such as `1uF 16V 0201`. Opening a hit loads that schematic at the spot, and
-the board with a matching name next to it.
-
-![Right click on a name in the schematic selects it on the board](docs/screenshots/schematic-pdf-to-board.png)
-
-## Clean-room policy
-
-FreeBV is written from scratch. File formats are implemented from open
-documentation, sample files and the layout descriptions in other open source
-parsers (OpenBoardView, MIT). No code or assets come from FlexBV or any other
+FreeBV is written from scratch in Rust. File formats are implemented from
+open documentation, sample files and other open source parsers
+(OpenBoardView, MIT). No code or assets come from FlexBV or any other
 closed-source viewer, and no binaries are decompiled.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+FreeBV is free software under the GNU General Public License, version 3 or
+later. See [LICENSE](LICENSE).
