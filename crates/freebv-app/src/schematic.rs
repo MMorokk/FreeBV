@@ -509,7 +509,7 @@ impl SchematicPane {
             let standalone = self.standalone;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if standalone {
-                    ui.menu_button("Options", |ui| self.options_menu(ui, s));
+                    self.options_button(ui, s);
                     return;
                 }
                 let (label, tip) = if popped {
@@ -532,7 +532,7 @@ impl SchematicPane {
                         .response
                         .on_hover_text("Where the pane docks");
                 }
-                ui.menu_button("Options", |ui| self.options_menu(ui, s));
+                self.options_button(ui, s);
             });
         });
         if let Some(path) = &self.path {
@@ -673,6 +673,17 @@ impl SchematicPane {
                     });
             });
         }
+    }
+
+    /// The Options menu is full of checkboxes, a slider and a combo box, so
+    /// it stays open while they are used and closes on a click outside it.
+    fn options_button(&mut self, ui: &mut egui::Ui, s: &mut SchematicSettings) {
+        egui::containers::menu::MenuButton::new("Options")
+            .config(
+                egui::containers::menu::MenuConfig::new()
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+            )
+            .ui(ui, |ui| self.options_menu(ui, s));
     }
 
     fn options_menu(&mut self, ui: &mut egui::Ui, s: &mut SchematicSettings) {
