@@ -53,6 +53,12 @@ it asks for a key: paste it, load it from a file, or download it from an
 address you type. The key is kept in your settings (**Settings > ASUS FZ
 key**). Unencrypted FZ files open without a key.
 
+**XZZ PCB files.** The part data in XZZ `.pcb` files is encrypted too, and
+FreeBV asks for that key the same way (16 hexadecimal digits) and keeps it
+in **Settings > XZZ PCB key**. FreeBV is not set as the default app for
+`.pcb`, because other programs use that extension; open these files from
+FreeBV or drag them onto the window.
+
 **Default app for file types.** **File > Default app for file types** lets
 you tick which board types (and PDFs, if you like) open in FreeBV when you
 double-click them. It only changes things for your user account.
@@ -292,11 +298,11 @@ Open Settings with **Ctrl+,**. It is grouped into sections:
 | Repair jobs | Your name and email for new jobs |
 | Keys | Every keyboard shortcut: click one and press a new key, or **Reset** it |
 | Performance | Frame rate limit while animating |
-| ASUS FZ key | Your saved key, or **Forget key** |
+| ASUS FZ key, XZZ PCB key | Your saved keys, or **Forget key** |
 | Updates | The daily update check, and whether to include pre-releases |
 
 Changes apply straight away and are kept between runs. **Restore defaults**
-at the bottom puts every setting back (your FZ key and the schematic chosen
+at the bottom puts every setting back (your FZ and XZZ keys and the schematic chosen
 for each board are kept).
 
 ## Screenshots and export

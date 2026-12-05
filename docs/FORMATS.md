@@ -20,9 +20,10 @@ program made it (but don't attach files you are not allowed to share).
 | IPC-2581 (B and C), plain or zipped | `.xml`, `.cvg`, `.zip` | pad shapes, vias, silkscreen, outline |
 | Allegro ASCII extract (including Fabmaster style) | `.alg`, `.txt` | pad shapes, vias, silkscreen, outline |
 | EasyEDA Pro project | `.epro` | pad shapes, vias, silkscreen, outline; first board of the project |
+| XZZ PCB | `.pcb` | needs a key you supply, see the [user guide](USER_GUIDE.md#opening-files); pad shapes, vias, test pads, silkscreen, outline; both board sides are shown next to each other, as the file draws them |
 | PDF | `.pdf` | schematics and drawings, linked to the open board |
 
-Planned: Allegro binary, Teboview TVW, XZZ and more.
+Planned: Allegro binary, Teboview TVW and more.
 
 ## Converting
 

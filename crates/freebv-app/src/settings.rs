@@ -188,6 +188,8 @@ pub struct Settings {
     pub show_info_panel: bool,
     /// ASUS FZ decryption key the user supplied, as text. FreeBV ships none.
     pub fz_key: Option<String>,
+    /// XZZ PCB DES key the user supplied, as text. FreeBV ships none.
+    pub xzz_key: Option<String>,
     pub schematic: SchematicSettings,
     pub trace: TraceSettings,
     pub updates: crate::update::UpdateSettings,
@@ -492,6 +494,7 @@ impl Default for Settings {
             search_zoom: true,
             show_info_panel: true,
             fz_key: None,
+            xzz_key: None,
             schematic: SchematicSettings::default(),
             trace: TraceSettings::default(),
             updates: Default::default(),

@@ -98,8 +98,9 @@ Press **F1** in FreeBV to see every keyboard shortcut.
 
 ## What it can do
 
-- **Opens most boardview and CAD formats:** BRD, BRD2, BDV, BVR, FZ, GenCAD,
-  KiCad, Eagle, PADS, HyperLynx, IPC-2581, Allegro, EasyEDA Pro and more.
+- **Opens most boardview and CAD formats:** BRD, BRD2, BDV, BVR, FZ, XZZ,
+  GenCAD, KiCad, Eagle, PADS, HyperLynx, IPC-2581, Allegro, EasyEDA Pro and
+  more.
   [Full list](docs/FORMATS.md).
 - **Linked PDF schematics:** find a part or net from the board in the PDF,
   and the other way round.
