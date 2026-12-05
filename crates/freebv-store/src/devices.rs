@@ -123,6 +123,48 @@ impl Store {
         self.blobs_dir().join(&h[..2]).join(format!("{h}{ext}"))
     }
 
+    /// Copies a file into the blob cache (for photos, which should not
+    /// vanish when the original is moved). Refuses files over `max` bytes.
+    pub fn put_blob_file(&self, path: &Path, max: u64) -> io::Result<(BlobId, PathBuf)> {
+        let meta = fs::metadata(path)?;
+        if meta.len() > max {
+            return Err(io::Error::other(format!(
+                "{} is larger than {} MB",
+                path.display(),
+                max >> 20
+            )));
+        }
+        let blob = BlobId::of_reader(io::BufReader::new(fs::File::open(path)?))?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dest = self.blob_path(&blob, &name);
+        if !dest.is_file() {
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut tmp = dest.clone().into_os_string();
+            tmp.push(".part");
+            let tmp = PathBuf::from(tmp);
+            fs::copy(path, &tmp)?;
+            // The file could have changed while copying: check again.
+            let copied = BlobId::of_reader(io::BufReader::new(fs::File::open(&tmp)?))?;
+            if copied != blob {
+                let _ = fs::remove_file(&tmp);
+                return Err(io::Error::other("the file changed while it was copied"));
+            }
+            fs::rename(&tmp, &dest)?;
+        }
+        Ok((blob, dest))
+    }
+
+    /// The cached copy of a blob named `name`, if present.
+    pub fn cached_blob(&self, blob: &BlobId, name: &str) -> Option<PathBuf> {
+        let p = self.blob_path(blob, name);
+        p.is_file().then_some(p)
+    }
+
     /// Hashes a file on disk, remembers where it is, and describes it for
     /// a device.
     pub fn describe_file(&self, path: &Path, kind: FileKind) -> io::Result<DeviceFile> {

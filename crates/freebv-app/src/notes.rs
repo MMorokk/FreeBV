@@ -46,6 +46,7 @@ pub struct Editor {
     /// The note being edited, or `None` for a new one.
     pub id: Option<Id>,
     pub text: String,
+    pub photos: Vec<freebv_store::Photo>,
     pub focus: bool,
 }
 
@@ -163,6 +164,7 @@ impl Notes {
             target,
             id: None,
             text: String::new(),
+            photos: Vec::new(),
             focus: true,
         });
     }
@@ -174,6 +176,7 @@ impl Notes {
                 target: n.target.clone(),
                 id: Some(id),
                 text: n.text.clone(),
+                photos: n.photos.clone(),
                 focus: true,
             });
         }
@@ -182,11 +185,15 @@ impl Notes {
     /// Saves what the editor holds and closes it.
     pub fn commit(&mut self, scene: &Scene) {
         let Some(ed) = self.editor.take() else { return };
-        match ed.id {
-            Some(id) => self.state.edit_note(id, &ed.text),
-            None => {
-                self.state.add_note(ed.target, &ed.text);
+        let id = match ed.id {
+            Some(id) => {
+                self.state.edit_note(id, &ed.text);
+                Some(id)
             }
+            None => self.state.add_note(ed.target, &ed.text),
+        };
+        if let Some(id) = id {
+            self.state.set_note_photos(id, ed.photos);
         }
         self.rebuild_marks(scene);
         self.save();

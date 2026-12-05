@@ -280,7 +280,7 @@ impl ReadingsUi {
                 .width(130.0)
                 .show_ui(ui, |ui| {
                     for (id, name, kind, n) in &sets {
-                        let label = format!("{name} ({n}){}", if *kind == SetKind::Reference { " ★" } else { "" });
+                        let label = format!("{name} ({n}){}", if *kind == SetKind::Reference { " · reference" } else { "" });
                         if ui.selectable_label(st.active_set == Some(*id), label).clicked() {
                             acts.push(Action::EditReadings(ReadingsEdit::ActiveSet(*id)));
                         }
@@ -432,8 +432,10 @@ impl ReadingsUi {
                         ui.end_row();
                         for s in st.records.live_sets() {
                             let mut name = s.name.clone();
-                            let r =
-                                ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0));
+                            let r = ui.add_sized(
+                                [180.0, ui.spacing().interact_size.y],
+                                egui::TextEdit::singleline(&mut name),
+                            );
                             if r.changed() {
                                 acts.push(Action::EditReadings(ReadingsEdit::RenameSet(
                                     s.id, name,
@@ -582,14 +584,14 @@ impl ReadingsUi {
                         ui.label(RichText::new(have.join("  ")).monospace());
                     }
                     if ui
-                        .small_button("◀")
+                        .small_button("Back")
                         .on_hover_text("Previous net (Shift+N)")
                         .clicked()
                     {
                         acts.push(Action::WalkStep(-1));
                     }
                     if ui
-                        .small_button("▶")
+                        .small_button("Next")
                         .on_hover_text("Next net (N); recording a reading also moves on")
                         .clicked()
                     {

@@ -407,5 +407,33 @@ pub fn export_spec(
             spec.boards.push((b, state.records.clone()));
         }
     }
+    // Photos on the included notes travel with them.
+    let photos: Vec<freebv_store::Photo> = spec
+        .boards
+        .iter()
+        .flat_map(|(_, r)| r.live_notes().flat_map(|n| n.photos.iter().cloned()))
+        .collect();
+    for p in photos {
+        if spec.files.iter().any(|(f, _)| f.blob == p.blob) {
+            continue;
+        }
+        match store.cached_blob(&p.blob, &p.name) {
+            Some(path) => {
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                spec.files.push((
+                    DeviceFile {
+                        blob: p.blob,
+                        name: p.name.clone(),
+                        size,
+                        kind: FileKind::Photo,
+                        licence: Licence::Unknown,
+                        label: String::new(),
+                    },
+                    path,
+                ));
+            }
+            None => missing.push(p.name.clone()),
+        }
+    }
     (spec, missing)
 }
