@@ -205,6 +205,8 @@ type LoadResult = Result<(Scene, [Option<ColorImage>; 2]), LoadError>;
 
 /// The whole viewer.
 pub struct FreeBv {
+    /// Frame-time log, when `FREEBV_PERF_LOG` is set.
+    pub perf_log: Option<crate::perf::PerfLog>,
     pub settings: Settings,
     pub recent: Vec<PathBuf>,
     pub scene: Option<Scene>,
@@ -228,6 +230,12 @@ pub struct FreeBv {
     show_about: bool,
     updates: crate::update::UpdateUi,
     zoom_ring: Option<(Point, f64, f64)>,
+    /// Board text sizes whose glyphs aren't rasterised yet, one done per
+    /// frame after a board loads (see [`render::warm_text_step`]).
+    text_warm: Vec<f32>,
+    /// How long the board view took to build last frame (shapes only, not
+    /// tessellation). For the timing tests.
+    pub last_board_draw: std::time::Duration,
     context_target: Option<Item>,
     pending_fit: bool,
     /// Viewport and side of the main (or left) view, from the last frame.
@@ -309,6 +317,7 @@ struct NetLists {
 impl Default for FreeBv {
     fn default() -> Self {
         FreeBv {
+            perf_log: crate::perf::PerfLog::from_env(),
             settings: Settings::default(),
             recent: Vec::new(),
             scene: None,
@@ -330,6 +339,8 @@ impl Default for FreeBv {
             show_about: false,
             updates: Default::default(),
             zoom_ring: None,
+            text_warm: Vec::new(),
+            last_board_draw: std::time::Duration::ZERO,
             context_target: None,
             pending_fit: false,
             main_vp: (
@@ -437,6 +448,7 @@ impl FreeBv {
         app.jobs.path = app.notes.store.as_ref().map(|s| s.jobs_path());
         app.updates.startup(&cc.egui_ctx, &app.settings.updates);
         app.guides.dir = app.notes.store.as_ref().map(|s| s.guides_dir());
+        crate::perf::mark("app state loaded");
         app
     }
 
@@ -560,6 +572,9 @@ impl FreeBv {
         self.notes.load(&scene);
         self.device
             .load_for(self.notes.store.as_ref(), &self.notes.state);
+        crate::perf::mark("board shown");
+        self.text_warm = crate::render::text_steps();
+        self.text_warm.reverse();
         let path = scene.path.clone();
         let path_for_schematic = path.clone();
         self.recent.retain(|p| p != &path);
@@ -1506,6 +1521,12 @@ impl FreeBv {
         let actions = std::mem::take(&mut self.actions);
         for a in actions {
             self.apply(&ctx, a);
+        }
+        if let Some(scene) = &self.scene {
+            if let Some(step) = self.text_warm.pop() {
+                crate::render::warm_text_step(&ctx, &scene.label_chars, step);
+                ctx.request_repaint();
+            }
         }
         if self.zoom_ring.is_some() || self.loading.is_some() {
             animate(&ctx, self.settings.max_fps);
@@ -2987,6 +3008,7 @@ impl FreeBv {
             readings: Some(&self.notes.readings),
         };
         let now = ui.input(|i| i.time);
+        let draw_start = std::time::Instant::now();
         for &(vp, side) in &vps {
             let xf = Xf::new(self.cam, side, vp);
             let photo = self.photos[if side == Side::Bottom { 1 } else { 0 }].as_ref();
@@ -3007,6 +3029,7 @@ impl FreeBv {
                 }
             }
         }
+        self.last_board_draw = draw_start.elapsed();
         if let Some((_, _, t0)) = self.zoom_ring {
             if now - t0 > ZOOM_RING_SECONDS {
                 self.zoom_ring = None;
@@ -5463,8 +5486,23 @@ pub(crate) fn open_in_file_manager(dir: &Path) -> std::io::Result<()> {
 }
 
 impl eframe::App for FreeBv {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let t = std::time::Instant::now();
         self.show(ui);
+        if let Some(log) = &mut self.perf_log {
+            log.frame(t.elapsed(), frame.info().cpu_usage);
+            if std::env::var_os("FREEBV_PERF_CAUSES").is_some() {
+                let mut c: Vec<String> = (ui.ctx().repaint_causes().iter())
+                    .map(|c| format!("{c}").rsplit('/').next().unwrap_or("").to_string())
+                    .collect();
+                c.dedup();
+                let scroll = ui.input(|i| i.time_since_last_scroll());
+                eprintln!(
+                    "causes t={:.3} since_scroll={scroll:.2}: {c:?}",
+                    ui.input(|i| i.time)
+                );
+            }
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

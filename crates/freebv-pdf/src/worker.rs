@@ -118,6 +118,9 @@ fn run(path: PathBuf, rx: Receiver<Msg>, tx: Sender<Event>, wake: impl Fn()) {
     if text_done {
         send(Event::TextReady(Arc::new(TextIndex::default())));
     }
+    // Progress wakes the app, which redraws the whole window: on a big
+    // board, a redraw for every page of a long schematic adds up.
+    let mut last_progress: Option<std::time::Instant> = None;
     let mut detail: Option<RenderRequest> = None;
     let mut previews: Vec<RenderRequest> = Vec::new();
     loop {
@@ -183,8 +186,11 @@ fn run(path: PathBuf, rx: Receiver<Msg>, tx: Sender<Event>, wake: impl Fn()) {
                 if !send(Event::TextReady(Arc::new(std::mem::take(&mut text)))) {
                     return;
                 }
-            } else if !send(Event::TextProgress(text.pages.len(), total)) {
-                return;
+            } else if last_progress.is_none_or(|t| t.elapsed().as_millis() >= 100) {
+                last_progress = Some(std::time::Instant::now());
+                if !send(Event::TextProgress(text.pages.len(), total)) {
+                    return;
+                }
             }
         }
     }

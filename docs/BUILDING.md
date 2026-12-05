@@ -88,6 +88,7 @@ All coordinates in the board model are mils (thousandths of an inch).
 | `FREEBV_WINDOW_SYSTEM=x11` | Use X11/XWayland on Linux |
 | `FREEBV_NO_UPDATE_CHECK` | Skip the update check on start |
 | `FREEBV_GITHUB_TOKEN` / `GITHUB_TOKEN` | Sent with update checks, if set |
+| `FREEBV_PERF_LOG` | Print startup marks and frame times (see [PERFORMANCE.md](PERFORMANCE.md)) |
 | `FREEBV_PACKAGED` (build time) | Marks a distribution package: updates only notify |
 
 ## File associations from the command line

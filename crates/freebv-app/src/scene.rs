@@ -218,6 +218,9 @@ pub struct Scene {
     pub nc: Vec<bool>,
     pub pins_top: usize,
     pub pins_bottom: usize,
+    /// Every character board text can show (names, numbers, nets,
+    /// silkscreen), so their glyphs can be rasterised ahead of a zoom.
+    pub label_chars: String,
     pin_grid: Grid,
     part_grid: Grid,
     nail_grid: Grid,
@@ -226,6 +229,30 @@ pub struct Scene {
 
 /// Via radius when the file gives none: a typical 0.6 mm via pad.
 pub const VIA_RADIUS: f64 = 12.0;
+
+/// The distinct characters of every text drawn on the board, sorted.
+fn label_chars(board: &Board) -> String {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut add = |s: &str| seen.extend(s.chars().filter(|c| !c.is_whitespace()));
+    for p in &board.parts {
+        add(&p.name);
+    }
+    for p in &board.pins {
+        add(&p.number);
+        if let Some(n) = &p.name {
+            add(n);
+        }
+    }
+    for n in &board.nets {
+        add(&n.name);
+    }
+    for s in &board.silkscreen {
+        if let SilkKind::Text(t) = &s.kind {
+            add(&t.text);
+        }
+    }
+    seen.into_iter().collect()
+}
 
 impl Scene {
     pub fn new(board: Board, path: PathBuf, format: Format) -> Scene {
@@ -236,6 +263,7 @@ impl Scene {
                 max: Point::new(1000.0, 1000.0),
             })
             .expanded(1.0);
+        let label_chars = label_chars(&board);
         let pin_radius = pin_radii(&board);
         let pads: Vec<Option<PadGeom>> = board
             .pins
@@ -363,6 +391,7 @@ impl Scene {
             nc,
             pins_top,
             pins_bottom,
+            label_chars,
             pin_grid,
             part_grid,
             nail_grid,

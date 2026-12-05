@@ -33,6 +33,25 @@ jobs:
           FREEBV_REQUIRE_PDFIUM: "1"
         run: FREEBV_PDFIUM="$RUNNER_TEMP/pdfium" cargo test --workspace --locked
 
+  perf:
+    name: Performance budgets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The big boards are fetched, not committed (see SOURCES.md).
+      - uses: actions/cache@v4
+        with:
+          path: tests/fixtures/external
+          key: fixtures-external-${{ hashFiles('tests/fixtures/fetch-external.sh') }}
+      - name: Fetch big boards
+        run: sh tests/fixtures/fetch-external.sh
+      - name: Budgets
+        env:
+          FREEBV_REQUIRE_EXTERNAL: "1"
+        run: cargo test -p freebv-app --release --locked perf_budgets -- --ignored --nocapture
+
   lint:
     name: Format and Clippy
     runs-on: ubuntu-latest
