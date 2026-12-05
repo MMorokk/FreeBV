@@ -527,6 +527,7 @@ pub fn draw_board(
             }
             if layers.pin1_marker
                 && rp >= 3.0
+                && scene.parts[pin.part.index()].pin_count > 1
                 && (pin.number == "1" || pin.number.eq_ignore_ascii_case("A1"))
             {
                 // A dot on the pad's upper-left edge, clear of the label.
@@ -846,14 +847,21 @@ const MIN_PATH_STEP: f32 = 1.0;
 
 /// Fills (or outlines) a pad shape.
 fn draw_pad(painter: &Painter, xf: &Xf, g: &PadGeom, color: Color32, fill: bool) {
+    // Rounded corners smaller than a few pixels don't show; the plain
+    // rectangle is a quarter of the triangles.
+    let outline = if !g.sharp.is_empty() && xf.px(g.corner) < 3.0 {
+        &g.sharp
+    } else {
+        &g.outline
+    };
     if !fill {
         painter.add(Shape::closed_line(
-            screen_path(xf, &g.outline),
+            screen_path(xf, outline),
             Stroke::new(1.0, color),
         ));
     } else if g.convex {
         painter.add(Shape::convex_polygon(
-            screen_path(xf, &g.outline),
+            screen_path(xf, outline),
             color,
             Stroke::NONE,
         ));

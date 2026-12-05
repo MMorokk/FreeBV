@@ -23,13 +23,22 @@
 //!   PIN_ORIGIN x y        (relative to PART_ORIGIN)
 //!   PIN_RADIUS r
 //!   PIN_NET VCC
+//!   PIN_OUTLINE_RELATIVE x y x y ...   (pad copper, relative to the pin)
 //!  PIN_END
 //! PART_END
 //! OUTLINE_POINTS x y x y ...
 //! OUTLINE_SEGMENTED x1 y1 x2 y2 x1 y1 x2 y2 ...
 //! ```
+//!
+//! `PART_OUTLINE_RELATIVE` comes in two shapes: a polygon, or (as exported
+//! by some tools) loose line segments `x1 y1 x2 y2 ...` that chain into a
+//! closed outline. `PART_OUTLINE_DISABLE` hides the part's outline.
+//! `PIN_OUTLINE_RELATIVE` gives the pad's real shape, usually a rectangle;
+//! `PIN_RADIUS` is then only a rough size (often half the longer side, so a
+//! long thin ground pad would become a huge circle). Files mark some pads
+//! `PIN_OUTLINE_DISABLE`, but viewers still draw those with their outline.
 
-use freebv_core::{Board, BoardBuilder, Mount, PartId, PartSpec, PinSpec, Point, Side};
+use freebv_core::{Board, BoardBuilder, Mount, PadShape, PartId, PartSpec, PinSpec, Point, Side};
 
 use crate::text::{contains, decode_text, numbered_lines, parse_float, parse_int};
 use crate::{Error, Format};
@@ -199,6 +208,26 @@ pub(crate) fn chain_segments(mut segs: Vec<(Point, Point)>) -> Vec<Vec<Point>> {
     paths
 }
 
+/// Reads `PART_OUTLINE_RELATIVE`: a polygon, or line segments when the
+/// numbers chain into closed loops as segments.
+fn part_outline(v: &[f64]) -> Vec<Point> {
+    if v.len() >= 12 && v.len() % 4 == 0 {
+        let segs: Vec<(Point, Point)> = v
+            .chunks_exact(4)
+            .map(|c| (Point::new(c[0], c[1]), Point::new(c[2], c[3])))
+            .collect();
+        let paths = chain_segments(segs);
+        if let [path] = &paths[..] {
+            if path.len() >= 4 && path[0].distance(path[path.len() - 1]) <= 1e-6 {
+                let mut path = path.clone();
+                path.pop();
+                return path;
+            }
+        }
+    }
+    pairs(v)
+}
+
 #[derive(Default)]
 struct PendingPin {
     spec: PinSpec,
@@ -211,6 +240,7 @@ pub fn parse_v3(bytes: &[u8]) -> Result<Board, Error> {
     let text = decode_text(bytes);
     let mut b = BoardBuilder::new();
     let mut part: Option<PartSpec> = None;
+    let mut outline_disabled = false;
     let mut pins: Vec<PendingPin> = Vec::new();
     let mut pin = PendingPin::default();
     let mut segments = Vec::new();
@@ -231,6 +261,7 @@ pub fn parse_v3(bytes: &[u8]) -> Result<Board, Error> {
         match key {
             "PART_NAME" => {
                 part = Some(PartSpec::new(rest, Side::Top));
+                outline_disabled = false;
                 pins.clear();
             }
             "PART_SIDE" => {
@@ -259,10 +290,14 @@ pub fn parse_v3(bytes: &[u8]) -> Result<Board, Error> {
             "PART_OUTLINE_RELATIVE" => {
                 need_part(&mut part)?;
                 if let Some(p) = part.as_mut() {
-                    p.outline = pairs(&numbers(rest));
+                    p.outline = part_outline(&numbers(rest));
                 }
             }
-            "PIN_ID" | "PIN_TYPE" | "PIN_COMMENT" | "PIN_OUTLINE_RELATIVE" => {}
+            "PART_OUTLINE_DISABLE" => outline_disabled = true,
+            "PIN_OUTLINE_RELATIVE" => {
+                pin.spec.shape = PadShape::from_outline(pairs(&numbers(rest)))
+            }
+            "PIN_ID" | "PIN_TYPE" | "PIN_COMMENT" | "PIN_OUTLINE_DISABLE" => {}
             "PIN_NUMBER" => pin.spec.number = rest.to_owned(),
             "PIN_NAME" => pin.spec.name = Some(rest.to_owned()),
             "PIN_SIDE" => pin.spec.side = Some(bvr3_side(rest)),
@@ -275,6 +310,10 @@ pub fn parse_v3(bytes: &[u8]) -> Result<Board, Error> {
             "PIN_NET" => pin.spec.net = Some(rest.to_owned()),
             "PIN_END" => {
                 need_part(&mut part)?;
+                if pin.spec.shape.is_some() {
+                    // The outline is the real size; let it set the radius.
+                    pin.spec.radius = None;
+                }
                 pins.push(std::mem::take(&mut pin));
             }
             "PART_END" => {
@@ -286,6 +325,9 @@ pub fn parse_v3(bytes: &[u8]) -> Result<Board, Error> {
                     });
                 };
                 let origin = spec.origin.unwrap_or_default();
+                if outline_disabled {
+                    spec.outline.clear();
+                }
                 for p in spec.outline.iter_mut() {
                     *p = *p + origin;
                 }
@@ -415,6 +457,99 @@ PART_END
         assert_eq!(board.outline.len(), 1);
         assert_eq!(board.outline[0].len(), 5);
         assert_eq!(board.outline[0][0], board.outline[0][4]);
+    }
+
+    #[test]
+    fn v3_pad_outlines_and_segment_part_outlines() {
+        // As exported by a common tool: part outline as loose segments,
+        // PIN_RADIUS half the long side of a thin ground pad.
+        let text = "BVRAW_FORMAT_3
+PART_NAME C1
+   PART_SIDE T
+   PART_ORIGIN 0.000 0.000
+   PART_MOUNT SMD
+   PART_OUTLINE_RELATIVE 184 2417.5 136 2417.5 184 2417.5 184 2440.5 184 2440.5 136 2440.5 136 2417.5 136 2440.5
+   PIN_ID C1-1
+      PIN_NUMBER 1
+      PIN_ORIGIN 145 2429
+      PIN_RADIUS 10
+      PIN_NET Net10
+      PIN_OUTLINE_RELATIVE 7.5 -10 7.5 10 -7.5 10 -7.5 -10
+   PIN_END
+PART_END
+PART_NAME SH1
+   PART_SIDE B
+   PART_ORIGIN 0 0
+   PART_MOUNT SMD
+   PART_OUTLINE_DISABLE
+   PIN_ID SH1-1
+      PIN_NUMBER 1
+      PIN_ORIGIN 783 1780
+      PIN_RADIUS 85
+      PIN_NET GND
+      PIN_OUTLINE_RELATIVE 12.5 85 12.5 -85 -12.5 -85 -12.5 85
+      PIN_OUTLINE_DISABLE
+   PIN_END
+PART_END
+";
+        let board = parse_v3(text.as_bytes()).unwrap();
+        board.validate().unwrap();
+        let c1 = board.find_part("C1").unwrap();
+        let outline = &board.part(c1).outline;
+        assert_eq!(outline.len(), 4, "{outline:?}");
+        for p in outline {
+            assert!((p.x == 136.0 || p.x == 184.0) && (p.y == 2417.5 || p.y == 2440.5));
+        }
+        let pin = board.pin(board.part(c1).pins[0]);
+        assert_eq!(
+            pin.shape,
+            Some(PadShape::Rect {
+                width: 15.0,
+                height: 20.0,
+                rotation: 0.0
+            })
+        );
+        assert_eq!(pin.radius, Some(7.5));
+
+        let sh = board.find_part("SH1").unwrap();
+        assert!(board.part(sh).outline.is_empty());
+        let pad = board.pin(board.part(sh).pins[0]);
+        assert_eq!(
+            pad.shape,
+            Some(PadShape::Rect {
+                width: 25.0,
+                height: 170.0,
+                rotation: 0.0
+            })
+        );
+        // Not a circle of radius 85.
+        assert_eq!(pad.radius, Some(12.5));
+    }
+
+    #[test]
+    fn v3_pad_shape_roundtrips_through_export() {
+        let text = "BVRAW_FORMAT_3
+PART_NAME U1
+   PART_ORIGIN 100 100
+   PIN_ID 1
+      PIN_NUMBER 1
+      PIN_ORIGIN 10 0
+      PIN_NET A
+      PIN_OUTLINE_RELATIVE -5 -2 5 -2 5 2 -5 2
+   PIN_END
+PART_END
+";
+        let board = parse_v3(text.as_bytes()).unwrap();
+        let again = parse_v3(crate::export::bvr3::write(&board).as_bytes()).unwrap();
+        let u1 = again.find_part("U1").unwrap();
+        assert_eq!(
+            again.pin(again.part(u1).pins[0]).shape,
+            Some(PadShape::Rect {
+                width: 10.0,
+                height: 4.0,
+                rotation: 0.0
+            })
+        );
     }
 
     #[test]

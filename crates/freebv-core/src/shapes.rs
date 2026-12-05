@@ -48,6 +48,11 @@ pub enum PadShape {
 const CURVE_STEPS: usize = 32;
 
 impl PadShape {
+    /// Size of a rectangle's rounded corner in [`PadShape::display_outline`],
+    /// as a fraction of its shorter side. A superellipse corner this big
+    /// looks about as round as a circular fillet of two thirds the size.
+    pub const G2_CORNER: f64 = 0.3;
+
     /// Outline as a closed polygon around `center` (first point not repeated).
     /// Circles and round ends are approximated with straight segments.
     pub fn outline(&self, center: Point) -> Vec<Point> {
@@ -99,6 +104,76 @@ impl PadShape {
             PadShape::Polygon(ref pts) => pts.clone(),
         };
         local.into_iter().map(|p| p + center).collect()
+    }
+
+    /// Outline to draw: like [`PadShape::outline`], except that rectangles
+    /// get softly rounded corners with continuous curvature (G2, as in a
+    /// squircle), so the straight edges flow into the corners without the
+    /// visible kink of a circular fillet. Hit tests still use the exact
+    /// shape.
+    pub fn display_outline(&self, center: Point) -> Vec<Point> {
+        match *self {
+            PadShape::Rect {
+                width,
+                height,
+                rotation,
+            } if width > 0.0 && height > 0.0 => {
+                rotate_all(g2_rounded_rect(width, height), rotation)
+                    .into_iter()
+                    .map(|p| p + center)
+                    .collect()
+            }
+            _ => self.outline(center),
+        }
+    }
+
+    /// Shape for a pad outline given as points relative to the pin. A
+    /// rectangle centred on the pin, at any angle, becomes [`PadShape::Rect`]
+    /// (so it is drawn with rounded corners); anything else stays a polygon.
+    pub fn from_outline(mut pts: Vec<Point>) -> Option<PadShape> {
+        const EPS: f64 = 1e-3;
+        if pts.len() > 3 && pts[0].distance(pts[pts.len() - 1]) < EPS {
+            pts.pop();
+        }
+        if pts.len() < 3 {
+            return None;
+        }
+        if pts.len() == 4 {
+            let e = |i: usize| pts[(i + 1) % 4] - pts[i];
+            let dot = |a: Point, b: Point| a.x * b.x + a.y * b.y;
+            let (a, b) = (e(0), e(1));
+            let (la, lb) = (a.length(), b.length());
+            let tol = EPS * la.max(lb).max(1.0);
+            let square_corners =
+                (0..4).all(|i| dot(e(i), e((i + 1) % 4)).abs() <= tol * la.max(lb));
+            let parallelogram = (e(0) + e(2)).length() <= tol && (e(1) + e(3)).length() <= tol;
+            let centre = Point::new(
+                pts.iter().map(|p| p.x).sum::<f64>() / 4.0,
+                pts.iter().map(|p| p.y).sum::<f64>() / 4.0,
+            );
+            if la > 0.0 && lb > 0.0 && square_corners && parallelogram && centre.length() <= tol {
+                let mut rotation = a.y.atan2(a.x).to_degrees();
+                // Prefer the smallest angle: 0 for axis-aligned pads.
+                let (mut width, mut height) = (la, lb);
+                while rotation > 45.0 + 1e-9 {
+                    rotation -= 90.0;
+                    std::mem::swap(&mut width, &mut height);
+                }
+                while rotation <= -45.0 - 1e-9 {
+                    rotation += 90.0;
+                    std::mem::swap(&mut width, &mut height);
+                }
+                if rotation.abs() < 1e-6 {
+                    rotation = 0.0;
+                }
+                return Some(PadShape::Rect {
+                    width,
+                    height,
+                    rotation,
+                });
+            }
+        }
+        Some(PadShape::Polygon(pts))
     }
 
     /// Distance from the centre to the farthest point of the shape.
@@ -171,6 +246,44 @@ fn rotate_all(pts: Vec<Point>, degrees: f64) -> Vec<Point> {
         return pts;
     }
     pts.into_iter().map(|p| p.rotated(degrees)).collect()
+}
+
+/// Exponent of the superellipse corners. Anything above 2 has zero
+/// curvature where it meets the straight edges (G2 continuity); 4 is the
+/// classic squircle.
+const G2_EXPONENT: f64 = 4.0;
+/// Points per corner, ends included.
+const G2_STEPS: usize = 8;
+
+/// Rectangle centred on the origin with superellipse corners, counter-
+/// clockwise from the right edge's top end. First point not repeated.
+fn g2_rounded_rect(width: f64, height: f64) -> Vec<Point> {
+    let (w, h) = (width / 2.0, height / 2.0);
+    let r = width.min(height) * PadShape::G2_CORNER;
+    let pow = 2.0 / G2_EXPONENT;
+    let mut pts: Vec<Point> = Vec::with_capacity(4 * (G2_STEPS + 1));
+    for (k, (sx, sy)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let c = Point::new(sx * (w - r), sy * (h - r));
+        for i in 0..=G2_STEPS {
+            let t = (k as f64 + i as f64 / G2_STEPS as f64) * PI / 2.0;
+            let (s, co) = t.sin_cos();
+            let d = Point::new(
+                co.signum() * co.abs().powf(pow),
+                s.signum() * s.abs().powf(pow),
+            );
+            let p = Point::new(c.x + r * d.x, c.y + r * d.y);
+            if pts.last().map_or(true, |l| l.distance(p) > 1e-9) {
+                pts.push(p);
+            }
+        }
+    }
+    if pts.len() > 1 && pts[0].distance(pts[pts.len() - 1]) <= 1e-9 {
+        pts.pop();
+    }
+    pts
 }
 
 /// `steps` points evenly spaced on a circle, counter-clockwise from +X.
@@ -285,6 +398,98 @@ pub struct SilkText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g2_rect_stays_inside_and_touches_edges() {
+        let r = PadShape::Rect {
+            width: 25.0,
+            height: 170.0,
+            rotation: 0.0,
+        };
+        let pts = r.display_outline(Point::new(100.0, 50.0));
+        assert!(pts.len() > 8);
+        for p in &pts {
+            let d = *p - Point::new(100.0, 50.0);
+            assert!(d.x.abs() <= 12.5 + 1e-9 && d.y.abs() <= 85.0 + 1e-9);
+        }
+        // Reaches every edge, and the corner is cut.
+        let max_x = pts.iter().map(|p| p.x).fold(f64::MIN, f64::max);
+        let max_y = pts.iter().map(|p| p.y).fold(f64::MIN, f64::max);
+        assert!((max_x - 112.5).abs() < 1e-9 && (max_y - 135.0).abs() < 1e-9);
+        assert!(!pts
+            .iter()
+            .any(|p| (p.x - 112.5).abs() < 1e-6 && (p.y - 135.0).abs() < 1e-6));
+        // Convex and counter-clockwise.
+        let n = pts.len();
+        for i in 0..n {
+            let (a, b, c) = (pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
+            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+            assert!(cross >= -1e-9, "not convex at {i}");
+        }
+    }
+
+    #[test]
+    fn g2_corner_has_no_curvature_jump() {
+        // The step angle next to a straight edge is much smaller than in
+        // the middle of the corner (a circular fillet turns evenly).
+        let pts = g2_rounded_rect(100.0, 100.0);
+        let turn = |i: usize| {
+            let n = pts.len();
+            let (a, b, c) = (pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
+            let u = (b - a).rotated(0.0);
+            let v = c - b;
+            (u.x * v.y - u.y * v.x).atan2(u.x * v.x + u.y * v.y)
+        };
+        assert!(turn(0) < turn(G2_STEPS / 2 - 1) * 0.6);
+    }
+
+    #[test]
+    fn outline_to_rect() {
+        let p = Point::new;
+        let r = PadShape::from_outline(vec![
+            p(12.5, 85.0),
+            p(12.5, -85.0),
+            p(-12.5, -85.0),
+            p(-12.5, 85.0),
+        ]);
+        let Some(PadShape::Rect {
+            width,
+            height,
+            rotation,
+        }) = r
+        else {
+            panic!("not a rect: {r:?}");
+        };
+        assert_eq!(rotation, 0.0);
+        assert!((width - 25.0).abs() < 1e-9 && (height - 170.0).abs() < 1e-9);
+
+        // Rotated 30 degrees.
+        let pts: Vec<Point> = [p(-10.0, -4.0), p(10.0, -4.0), p(10.0, 4.0), p(-10.0, 4.0)]
+            .into_iter()
+            .map(|q| q.rotated(30.0))
+            .collect();
+        let Some(PadShape::Rect {
+            width,
+            height,
+            rotation,
+        }) = PadShape::from_outline(pts)
+        else {
+            panic!();
+        };
+        assert!(
+            (rotation - 30.0).abs() < 1e-6
+                && (width - 20.0).abs() < 1e-6
+                && (height - 8.0).abs() < 1e-6
+        );
+
+        // Off-centre rectangles and other polygons stay polygons.
+        let off =
+            PadShape::from_outline(vec![p(0.0, 0.0), p(10.0, 0.0), p(10.0, 5.0), p(0.0, 5.0)]);
+        assert!(matches!(off, Some(PadShape::Polygon(ref v)) if v.len() == 4));
+        let tri = PadShape::from_outline(vec![p(0.0, 5.0), p(-5.0, -5.0), p(5.0, -5.0)]);
+        assert!(matches!(tri, Some(PadShape::Polygon(_))));
+        assert_eq!(PadShape::from_outline(vec![p(0.0, 0.0), p(1.0, 1.0)]), None);
+    }
 
     #[test]
     fn rect_contains_respects_rotation() {
