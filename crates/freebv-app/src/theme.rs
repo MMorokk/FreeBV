@@ -97,6 +97,7 @@ fn light() -> Visuals {
 
 /// Installs FreeBV's visuals, spacing and text sizes for both themes.
 pub fn install(ctx: &egui::Context) {
+    crate::render::install_board_font(ctx);
     ctx.set_visuals_of(egui::Theme::Dark, dark());
     ctx.set_visuals_of(egui::Theme::Light, light());
     ctx.all_styles_mut(|s| {

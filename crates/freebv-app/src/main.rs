@@ -24,6 +24,7 @@ mod camera;
 mod crash;
 mod device_ui;
 mod export;
+mod glyphs;
 mod guides_ui;
 mod icons;
 mod install;
@@ -34,6 +35,7 @@ mod library_ui;
 mod meter;
 mod notes;
 mod notes_ui;
+mod perf;
 mod readings_ui;
 mod render;
 mod scene;
@@ -148,6 +150,7 @@ fn run_viewer(files: Vec<PathBuf>) -> ExitCode {
     if let Some(d) = data {
         crash::install(d);
     }
+    perf::mark("starting the window");
     let result = eframe::run_native(
         "FreeBV",
         options,
@@ -170,6 +173,7 @@ fn run_viewer(files: Vec<PathBuf>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    perf::start();
     // Old macOS versions pass a process serial number when Finder starts
     // an app; it is not a file.
     let args: Vec<String> = std::env::args()

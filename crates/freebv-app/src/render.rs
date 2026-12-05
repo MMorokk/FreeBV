@@ -225,6 +225,7 @@ pub fn draw_board(
 ) {
     let layers = &settings.layers;
     let painter = painter.with_clip_rect(xf.viewport);
+    let mut text = crate::glyphs::TextBatch::new(painter.ctx());
     painter.rect_filled(xf.viewport, 0.0, pal.background);
     let board = &scene.board;
     let visible = xf.visible_board_rect().expanded(scene.max_pin_radius * 2.0);
@@ -254,7 +255,7 @@ pub fn draw_board(
     if layers.board_outline {
         let stroke = Stroke::new(1.5, pal.board_outline);
         for path in &board.outline {
-            let pts: Vec<Pos2> = path.iter().map(|p| xf.to_screen(*p)).collect();
+            let pts = screen_path(xf, path);
             if pts.len() >= 2 {
                 painter.add(Shape::line(pts, stroke));
             }
@@ -308,6 +309,7 @@ pub fn draw_board(
     let mut ids = Vec::new();
     scene.parts_in(visible, &mut ids);
     let mut label_parts = Vec::new();
+    let mut tiny_parts = Mesh::default();
     for &i in &ids {
         let id = PartId(i);
         let part = board.part(id);
@@ -335,8 +337,15 @@ pub fn draw_board(
         } else {
             1.0
         };
-        if layers.part_fill && info.hull.len() >= 3 {
-            let pts: Vec<Pos2> = info.hull.iter().map(|p| xf.to_screen(*p)).collect();
+        // A few pixels across: a filled box looks the same as the part's
+        // outline and fill, and is two triangles instead of dozens.
+        let tiny =
+            (layers.part_outline || layers.part_fill) && !(selected || extra || hovered) && {
+                let (a, b) = (xf.to_screen(info.bounds.min), xf.to_screen(info.bounds.max));
+                (a.x - b.x).abs().max((a.y - b.y).abs()) < TINY_PART_PX
+            };
+        if layers.part_fill && info.hull.len() >= 3 && !tiny {
+            let pts = screen_path(xf, &info.hull);
             let fill = if selected {
                 fade(pal.part_selected, 0.25)
             } else {
@@ -344,8 +353,18 @@ pub fn draw_board(
             };
             painter.add(Shape::convex_polygon(pts, fade(fill, alpha), Stroke::NONE));
         }
-        if layers.part_outline || selected || extra || hovered {
-            let pts: Vec<Pos2> = info.outline.iter().map(|p| xf.to_screen(*p)).collect();
+        if tiny {
+            let (a, b) = (xf.to_screen(info.bounds.min), xf.to_screen(info.bounds.max));
+            let r = egui::Rect::from_two_pos(a, b);
+            let r = egui::Rect::from_center_size(r.center(), r.size().max(egui::vec2(1.0, 1.0)));
+            let color = if layers.part_outline {
+                outline_color
+            } else {
+                pal.part_fill
+            };
+            tiny_parts.add_colored_rect(r, fade(color, alpha));
+        } else if layers.part_outline || selected || extra || hovered {
+            let pts = screen_path(xf, &info.outline);
             if pts.len() >= 2 {
                 painter.add(Shape::closed_line(
                     pts,
@@ -354,7 +373,7 @@ pub fn draw_board(
             }
         }
         if layers.part_hull && info.outline_from_file && info.hull.len() >= 3 {
-            let pts: Vec<Pos2> = info.hull.iter().map(|p| xf.to_screen(*p)).collect();
+            let pts = screen_path(xf, &info.hull);
             painter.add(Shape::closed_line(
                 pts,
                 Stroke::new(1.0, fade(pal.part_hull, alpha)),
@@ -364,10 +383,14 @@ pub fn draw_board(
             label_parts.push((id, alpha));
         }
     }
+    if !tiny_parts.is_empty() {
+        painter.add(Shape::mesh(tiny_parts));
+    }
 
     if layers.silkscreen {
         draw_silkscreen(
             &painter,
+            &mut text,
             xf,
             scene,
             pal,
@@ -375,6 +398,7 @@ pub fn draw_board(
             layers.silk_values,
             &part_state,
         );
+        text.flush(&painter);
     }
     if layers.vias {
         draw_vias(&painter, xf, scene, settings, hl, pal, visible);
@@ -386,6 +410,7 @@ pub fn draw_board(
         // board has tens of thousands of them.
         let mut dots = Mesh::default();
         let mut reading_labels: Vec<(Pos2, &str, Color32)> = Vec::new();
+        let mut pending_labels: Vec<egui::Rect> = Vec::new();
         scene.pins_in(visible, &mut ids);
         for &i in &ids {
             let id = PinId(i);
@@ -426,6 +451,18 @@ pub fn draw_board(
                 .filter(|_| layers.pad_shapes);
             let hovered = hl.hover == Some(Item::Pin(id));
             let ring = hovered || hl.pin == Some(id);
+            // Pin labels are batched, but a pad drawn over an earlier
+            // pin's label must still hide it, as when each label was drawn
+            // right after its pin: paint the pending labels first.
+            let pad_px = rp.max(xf.px(scene.pin_extent[id.index()]));
+            let pad_box = egui::Rect::from_center_size(c, egui::Vec2::splat(pad_px * 2.0));
+            if pending_labels
+                .iter()
+                .any(|r: &egui::Rect| r.intersects(pad_box))
+            {
+                text.flush(&painter);
+                pending_labels.clear();
+            }
             if let (Some(g), true) = (geom, xf.px(scene.pin_extent[id.index()]) >= 1.5) {
                 draw_pad(&painter, xf, g, color, layers.pin_fill);
                 if ring {
@@ -464,7 +501,8 @@ pub fn draw_board(
                 painter.circle_filled(dot, dr, fade(pal.pin1, alpha));
             }
             if rp >= settings.pin_label_px {
-                draw_pin_labels(&painter, xf, scene, settings, pal, id, geom, c, rp, alpha);
+                draw_pin_labels(&mut text, xf, scene, settings, pal, id, geom, c, rp, alpha);
+                pending_labels.push(pad_box);
             }
             if let (true, Some(mark)) = (
                 layers.readings,
@@ -487,6 +525,7 @@ pub fn draw_board(
         if !dots.is_empty() {
             painter.add(Shape::mesh(dots));
         }
+        text.flush(&painter);
         // Readings go on top of every pad, under the pin, on a dark plate.
         for (at, label, col) in reading_labels {
             let (mut shape, on_screen) = text_shape(&painter, label, 11.0, col);
@@ -537,8 +576,9 @@ pub fn draw_board(
 
     // Part labels last so they sit on top of the pins.
     for (id, alpha) in label_parts {
-        draw_part_label(&painter, xf, scene, settings, pal, id, alpha);
+        draw_part_label(&mut text, xf, scene, settings, pal, id, alpha);
     }
+    text.flush(&painter);
 }
 
 /// Lines joining the pads of the selected net and of the nets traced from
@@ -716,13 +756,43 @@ pub fn note_glyph(painter: &Painter, at: Pos2, pal: &Palette) {
     }
 }
 
+/// Board points to screen points, dropping points less than
+/// [`MIN_PATH_STEP`] pixels from the last one kept (the last point is
+/// always kept). Zoomed out, outlines and silkscreen curves have many
+/// points per pixel; tessellating them all was most of a big board's
+/// triangles. Dropping points of a convex polygon keeps it convex.
+pub fn screen_path(xf: &Xf, pts: &[Point]) -> Vec<Pos2> {
+    let mut out: Vec<Pos2> = Vec::with_capacity(pts.len());
+    let n = pts.len();
+    for (i, p) in pts.iter().enumerate() {
+        let q = xf.to_screen(*p);
+        match out.last() {
+            Some(l) if i + 1 < n && l.distance_sq(q) < MIN_PATH_STEP * MIN_PATH_STEP => {}
+            _ => out.push(q),
+        }
+    }
+    out
+}
+
+/// Parts smaller than this on screen, in pixels, are drawn as a box.
+const TINY_PART_PX: f32 = 4.0;
+
+/// See [`screen_path`].
+const MIN_PATH_STEP: f32 = 1.0;
+
 /// Fills (or outlines) a pad shape.
 fn draw_pad(painter: &Painter, xf: &Xf, g: &PadGeom, color: Color32, fill: bool) {
-    let pts: Vec<Pos2> = g.outline.iter().map(|p| xf.to_screen(*p)).collect();
     if !fill {
-        painter.add(Shape::closed_line(pts, Stroke::new(1.0, color)));
+        painter.add(Shape::closed_line(
+            screen_path(xf, &g.outline),
+            Stroke::new(1.0, color),
+        ));
     } else if g.convex {
-        painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+        painter.add(Shape::convex_polygon(
+            screen_path(xf, &g.outline),
+            color,
+            Stroke::NONE,
+        ));
     } else {
         let mut mesh = Mesh::default();
         for tri in &g.triangles {
@@ -786,8 +856,10 @@ fn draw_vias(
 
 /// Silkscreen artwork of the side being viewed. Lines are drawn at least one
 /// pixel wide; text is kept readable (never upside down or mirrored).
+#[allow(clippy::too_many_arguments)]
 fn draw_silkscreen(
     painter: &Painter,
+    text: &mut crate::glyphs::TextBatch,
     xf: &Xf,
     scene: &Scene,
     pal: &Palette,
@@ -822,8 +894,10 @@ fn draw_silkscreen(
         let stroke = Stroke::new(xf.px(silk.width).max(1.0), color);
         match &silk.kind {
             SilkKind::Path(pts) => {
-                let pts: Vec<Pos2> = pts.iter().map(|p| xf.to_screen(*p)).collect();
-                painter.add(Shape::line(pts, stroke));
+                let pts = screen_path(xf, pts);
+                if pts.len() >= 2 {
+                    painter.add(Shape::line(pts, stroke));
+                }
             }
             SilkKind::Circle { center, radius } => {
                 painter.circle_stroke(xf.to_screen(*center), xf.px(*radius), stroke);
@@ -843,11 +917,8 @@ fn draw_silkscreen(
                 } else if angle < -std::f32::consts::FRAC_PI_2 - 0.01 {
                     angle += std::f32::consts::PI;
                 }
-                let (mut shape, size) = text_shape(painter, &t.text, size, color);
-                // Centre the rotated galley on the anchor.
-                let rot = egui::emath::Rot2::from_angle(angle);
-                shape.pos = a - rot * (size / 2.0);
-                painter.add(shape.with_angle(angle));
+                // Centred on the anchor, turned about it.
+                text.add(&t.text, a, Align2::CENTER_CENTER, size, angle, color);
             }
         }
     }
@@ -924,7 +995,7 @@ pub fn fit_pin_lines(widths: &[f32], bx: egui::Vec2, scale: f32) -> Vec<f32> {
 
 #[allow(clippy::too_many_arguments)]
 fn draw_pin_labels(
-    painter: &Painter,
+    text: &mut crate::glyphs::TextBatch,
     xf: &Xf,
     scene: &Scene,
     settings: &Settings,
@@ -960,14 +1031,7 @@ fn draw_pin_labels(
     const MEASURE: f32 = 16.0;
     let widths: Vec<f32> = lines
         .iter()
-        .map(|(l, _)| {
-            let g = painter.layout_no_wrap(
-                (*l).to_owned(),
-                FontId::proportional(MEASURE),
-                Color32::WHITE,
-            );
-            g.size().x / MEASURE
-        })
+        .map(|(l, _)| text.measure(l, MEASURE).x / MEASURE)
         .collect();
     let bx = pin_label_box(xf, geom, c, rp);
     let scale = settings.pin_text_scale;
@@ -1002,7 +1066,7 @@ fn draw_pin_labels(
     for (line, size) in shown {
         let h = size * PIN_LINE_HEIGHT;
         board_text(
-            painter,
+            text,
             Pos2::new(c.x, y + h / 2.0),
             Align2::CENTER_CENTER,
             line,
@@ -1014,7 +1078,7 @@ fn draw_pin_labels(
 }
 
 fn draw_part_label(
-    painter: &Painter,
+    text: &mut crate::glyphs::TextBatch,
     xf: &Xf,
     scene: &Scene,
     settings: &Settings,
@@ -1047,7 +1111,7 @@ fn draw_part_label(
     let halo = fade(pal.background, 0.8 * alpha);
     for d in [egui::vec2(1.0, 1.0), egui::vec2(-1.0, -1.0)] {
         board_text(
-            painter,
+            text,
             name_pos + d,
             Align2::CENTER_CENTER,
             &part.name,
@@ -1056,7 +1120,7 @@ fn draw_part_label(
         );
     }
     board_text(
-        painter,
+        text,
         name_pos,
         Align2::CENTER_CENTER,
         &part.name,
@@ -1067,7 +1131,7 @@ fn draw_part_label(
         let vs = (size * 0.75).min(w / (v.chars().count().max(2) as f32 * 0.6));
         if vs >= 6.0 {
             board_text(
-                painter,
+                text,
                 c + egui::vec2(0.0, size * 0.6),
                 Align2::CENTER_CENTER,
                 v,
@@ -1105,6 +1169,65 @@ pub fn text_step(size: f32) -> f32 {
     (FINE_TEXT_STEPS_TO * 2f32.powf(k / 2.0)).min(MAX_TEXT_STEP)
 }
 
+/// The font family board text uses: the proportional fonts without
+/// sub-pixel binning. Binning rasterises every glyph at up to four
+/// horizontal offsets, which buys nothing for text that is scaled anyway
+/// and filled the font atlas four times as fast while zooming.
+pub fn board_family() -> egui::FontFamily {
+    egui::FontFamily::Name("board".into())
+}
+
+/// Adds [`board_family`] to `ctx`'s fonts. Call it before any text is
+/// laid out in a frame, so it takes effect at once.
+pub fn install_board_font(ctx: &egui::Context) {
+    let mut defs = ctx.fonts(|f| f.definitions().clone());
+    if defs.families.contains_key(&board_family()) {
+        return;
+    }
+    let mut names = Vec::new();
+    let prop = defs
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for name in prop {
+        let Some(data) = defs.font_data.get(&name) else {
+            continue;
+        };
+        let mut d = (**data).clone();
+        d.tweak.subpixel_binning = Some(false);
+        let key = format!("{name} (board)");
+        defs.font_data.insert(key.clone(), std::sync::Arc::new(d));
+        names.push(key);
+    }
+    defs.families.insert(board_family(), names);
+    ctx.set_fonts(defs);
+}
+
+/// Every size [`text_step`] lays board text out at, smallest first.
+/// Board text under 5 points isn't drawn.
+pub fn text_steps() -> Vec<f32> {
+    let mut v = vec![text_step(5.0)];
+    loop {
+        let last = *v.last().expect("not empty");
+        if last >= MAX_TEXT_STEP {
+            return v;
+        }
+        // The next step up: a size just above this one rounds to it.
+        let mut s = last * 1.06;
+        while text_step(s) <= last {
+            s *= 1.06;
+        }
+        v.push(text_step(s));
+    }
+}
+
+/// Lays out `chars` at one text step so their glyphs are rasterised and
+/// cached before a zoom reaches that size (see [`crate::glyphs`]).
+pub fn warm_text_step(ctx: &egui::Context, chars: &str, step: f32) {
+    crate::glyphs::TextBatch::new(ctx).measure(chars, step);
+}
+
 /// A text shape at the origin that is `size` points tall on screen, laid
 /// out at [`text_step`] and scaled. Returns it with its on-screen size.
 fn text_shape(
@@ -1114,7 +1237,7 @@ fn text_shape(
     color: Color32,
 ) -> (egui::epaint::TextShape, egui::Vec2) {
     let step = text_step(size);
-    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(step), color);
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::new(step, board_family()), color);
     let scale = size / step;
     let mut shape = egui::epaint::TextShape::new(Pos2::ZERO, galley, color);
     if (scale - 1.0).abs() > 1e-3 {
@@ -1126,10 +1249,15 @@ fn text_shape(
 
 /// Board text (labels that scale with the zoom), placed like
 /// [`Painter::text`].
-fn board_text(painter: &Painter, pos: Pos2, anchor: Align2, text: &str, size: f32, color: Color32) {
-    let (mut shape, on_screen) = text_shape(painter, text, size, color);
-    shape.pos = anchor.anchor_size(pos, on_screen).min;
-    painter.add(shape);
+fn board_text(
+    text: &mut crate::glyphs::TextBatch,
+    pos: Pos2,
+    anchor: Align2,
+    label: &str,
+    size: f32,
+    color: Color32,
+) {
+    text.add(label, pos, anchor, size, 0.0, color);
 }
 
 fn draw_grid(painter: &Painter, xf: &Xf, pal: &Palette) {

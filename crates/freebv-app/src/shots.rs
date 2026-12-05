@@ -18,6 +18,8 @@ struct Shooter {
     out: PathBuf,
     /// Texture pixels the last frame uploaded.
     tex_px: usize,
+    /// Whole-texture uploads the last frame made.
+    last_full: usize,
     /// Files being dragged over the window.
     hovered: Vec<egui::HoveredFile>,
 }
@@ -32,6 +34,7 @@ impl Shooter {
             time: 0.0,
             out,
             tex_px: 0,
+            last_full: 0,
             hovered: Vec::new(),
         }
     }
@@ -51,6 +54,10 @@ impl Shooter {
             .flat_map(|ds| ds.iter())
             .map(|d| d.image.width() * d.image.height())
             .sum();
+        self.last_full = (out.textures_delta.set.values())
+            .flat_map(|ds| ds.iter())
+            .filter(|d| d.pos.is_none())
+            .count();
         out.textures_delta.clear();
         out
     }
@@ -760,33 +767,10 @@ fn interaction_frame_times() {
     let mut boards: Vec<(String, Option<Scene>)> = vec![
         ("bvr/whitequark-example.bvr".into(), None),
         ("gencad/meadow-f7-micro.cad".into(), None),
+        ("external/BeagleBone-AI.brd.alg".into(), None),
+        ("external/CutiePi_V2_3.brd.alg".into(), None),
     ];
-    {
-        use freebv_core::{BoardBuilder, PartSpec, PinSpec};
-        let mut b = BoardBuilder::new();
-        for i in 0..4000u32 {
-            let side = if i % 3 == 0 { Side::Bottom } else { Side::Top };
-            let p = b.add_part(PartSpec::new(format!("U{i}"), side));
-            let (x0, y0) = ((i % 80) as f64 * 300.0, (i / 80) as f64 * 300.0);
-            for k in 0..25u32 {
-                let net = if k == 0 {
-                    "GND".to_string()
-                } else {
-                    format!("N{}", (i * 7 + k * 13) % 9000)
-                };
-                b.add_pin(
-                    p,
-                    PinSpec::at(Point::new(
-                        x0 + (k % 5) as f64 * 40.0,
-                        y0 + (k / 5) as f64 * 40.0,
-                    ))
-                    .net(net),
-                );
-            }
-        }
-        let scene = Scene::new(b.finish(), "big.brd".into(), freebv_formats::Format::Brd);
-        boards.push(("synthetic 100k pins".into(), Some(scene)));
-    }
+    boards.push(("synthetic 100k pins".into(), Some(synthetic_scene())));
     for (name, scene) in boards {
         eprintln!("== {name}");
         let mut s = Shooter::new(std::env::temp_dir());
@@ -1009,4 +993,482 @@ fn ui_symbols_have_glyphs() {
         .filter(|&c| !ctx.fonts_mut(|f| f.has_glyphs(&font, &c.to_string())))
         .collect();
     assert!(missing.is_empty(), "no glyph for {missing:?}");
+}
+
+/// Frame-by-frame trace of a long wheel zoom in and back out: worst
+/// frames, full texture re-uploads and the font atlas size.
+#[test]
+#[ignore = "timing; run by hand in release"]
+fn zoom_trace() {
+    let names = std::env::var("FREEBV_TRACE_BOARDS")
+        .unwrap_or_else(|_| "gencad/meadow-f7-micro.cad,external/BeagleBone-AI.brd.alg".into());
+    let ppp: f32 = std::env::var("FREEBV_TRACE_PPP")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2.0);
+    for name in names.split(',') {
+        let p = fixture(name);
+        if !p.is_file() {
+            eprintln!("{name}: missing");
+            continue;
+        }
+        let mut s = Shooter::new(std::env::temp_dir());
+        s.ctx.set_pixels_per_point(ppp);
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.open(p);
+        s.wait_loaded(&mut app);
+        if let Ok(pdf) = std::env::var("FREEBV_TRACE_PDF") {
+            app.open(fixture(&pdf));
+            for _ in 0..200 {
+                s.frame(&mut app, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let c = app.main_vp.0.center() + Vec2::new(37.0, 21.0);
+        s.frame(&mut app, vec![Event::PointerMoved(c)]);
+        let mut warm = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0);
+        while !app.text_warm.is_empty() {
+            let t = std::time::Instant::now();
+            s.frame(&mut app, vec![]);
+            let e = t.elapsed();
+            warm = (warm.0 + e, warm.1.max(e), warm.2 + 1);
+        }
+        eprintln!(
+            "== {name} @ ppp {ppp}: {} chars, warm-up {} frames, {:?} total, {:?} max, fill {:.2}",
+            app.scene.as_ref().unwrap().label_chars.chars().count(),
+            warm.2,
+            warm.0,
+            warm.1,
+            s.ctx.fonts(|f| f.font_atlas_fill_ratio())
+        );
+        for pass in 0..2 {
+            let mut times = Vec::new();
+            let (mut full, mut px) = (0, 0usize);
+            for dy in [1.0f32, -1.0] {
+                for _ in 0..60 {
+                    let ev = vec![Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: Vec2::new(0.0, dy),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                    }];
+                    let t = std::time::Instant::now();
+                    let out = s.frame(&mut app, ev);
+                    let _ = s.ctx.tessellate(out.shapes, out.pixels_per_point);
+                    times.push(t.elapsed());
+                    px += s.tex_px;
+                    full += out_full(&s);
+                }
+            }
+            times.sort();
+            let n = times.len();
+            eprintln!(
+                "pass {pass}: median {:?} p95 {:?} max {:?}  tex px {px}  full uploads {full}  atlas {:?} fill {:.2}  scale {:.3}",
+                times[n / 2],
+                times[n * 95 / 100],
+                times[n - 1],
+                s.ctx.fonts(|f| f.font_image_size()),
+                s.ctx.fonts(|f| f.font_atlas_fill_ratio()),
+                app.cam.scale,
+            );
+        }
+    }
+    fn out_full(s: &Shooter) -> usize {
+        s.last_full
+    }
+}
+
+/// 4000 parts of 25 pins on a grid, pin 1 of each on GND.
+fn synthetic_scene() -> Scene {
+    use freebv_core::{BoardBuilder, PartSpec, PinSpec};
+    let mut b = BoardBuilder::new();
+    for i in 0..4000u32 {
+        let side = if i % 3 == 0 { Side::Bottom } else { Side::Top };
+        let p = b.add_part(PartSpec::new(format!("U{i}"), side));
+        let (x0, y0) = ((i % 80) as f64 * 300.0, (i / 80) as f64 * 300.0);
+        for k in 0..25u32 {
+            let net = if k == 0 {
+                "GND".to_string()
+            } else {
+                format!("N{}", (i * 7 + k * 13) % 9000)
+            };
+            b.add_pin(
+                p,
+                PinSpec::at(Point::new(
+                    x0 + (k % 5) as f64 * 40.0,
+                    y0 + (k / 5) as f64 * 40.0,
+                ))
+                .net(net),
+            );
+        }
+    }
+    Scene::new(b.finish(), "big.brd".into(), freebv_formats::Format::Brd)
+}
+
+/// Load time of every fixture board: parsing, then building the scene
+/// (spatial grids, pad geometry).
+#[test]
+#[ignore = "timing; run by hand in release"]
+fn load_times() {
+    let root = fixture("");
+    let mut files: Vec<PathBuf> = Vec::new();
+    for d in std::fs::read_dir(&root).unwrap().flatten() {
+        if d.path().is_dir() {
+            for f in std::fs::read_dir(d.path()).unwrap().flatten() {
+                let p = f.path();
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if !matches!(ext, "pdf" | "md" | "sh" | "txt") && p.is_file() {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    files.sort();
+    let options = freebv_formats::LoadOptions::default();
+    for p in files {
+        let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        let t = std::time::Instant::now();
+        let loaded = match freebv_formats::load_path_with(&p, &options) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!(
+                    "{:<48} error: {e}",
+                    p.strip_prefix(&root).unwrap().display()
+                );
+                continue;
+            }
+        };
+        let parse = t.elapsed();
+        let pins = loaded.board.pins.len();
+        let t = std::time::Instant::now();
+        let _scene = Scene::new(loaded.board, p.clone(), loaded.format);
+        let scene = t.elapsed();
+        eprintln!(
+            "{:<48} {:>8} KB {:>7} pins  parse {:>9.2?}  scene {:>9.2?}",
+            p.strip_prefix(&root).unwrap().display(),
+            size / 1024,
+            pins,
+            parse,
+            scene
+        );
+    }
+}
+
+/// What the board view is made of on a big board, fitted: shape counts by
+/// kind and their triangles.
+#[test]
+#[ignore = "diagnostic; run by hand"]
+fn shape_census() {
+    let name =
+        std::env::var("FREEBV_TRACE_BOARDS").unwrap_or("external/BeagleBone-AI.brd.alg".into());
+    let mut s = Shooter::new(std::env::temp_dir());
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    if name == "synthetic" {
+        app.install(synthetic_scene(), [None, None]);
+        s.idle(&mut app, 3);
+    } else {
+        app.open(fixture(&name));
+        s.wait_loaded(&mut app);
+    }
+    if std::env::var_os("FREEBV_CENSUS_ZOOM").is_some() {
+        app.actions.push(Action::Fit);
+        s.idle(&mut app, 3);
+        let c = app.main_vp.0.center();
+        for dy in [1.0f32, -1.0] {
+            for _ in 0..30 {
+                s.frame(
+                    &mut app,
+                    vec![
+                        Event::PointerMoved(c),
+                        Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Line,
+                            delta: Vec2::new(0.0, dy),
+                            modifiers: Modifiers::NONE,
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                        },
+                    ],
+                );
+            }
+        }
+        eprintln!("scale after zooming {}", app.cam.scale);
+    }
+    app.actions.push(Action::Fit);
+    if let Some(n) = std::env::var("FREEBV_CENSUS_NET")
+        .ok()
+        .and_then(|n| n.parse().ok())
+    {
+        app.actions.push(Action::SelectNet(NetId(n)));
+    }
+    s.idle(&mut app, 3);
+    if std::env::var_os("FREEBV_CENSUS_HOVER").is_some() {
+        let c = app.main_vp.0.center();
+        s.frame(&mut app, vec![Event::PointerMoved(c)]);
+        s.idle(&mut app, 30);
+    }
+    let t = std::time::Instant::now();
+    let out = s.frame(&mut app, vec![]);
+    eprintln!(
+        "scale {}  frame {:?}  board draw {:?}",
+        app.cam.scale,
+        t.elapsed(),
+        app.last_board_draw
+    );
+    let mut counts: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    let mut paths: Vec<(usize, usize, f32, bool, bool)> = Vec::new();
+    for cs in out.shapes {
+        if let egui::Shape::Path(p) = &cs.shape {
+            let prims = s.ctx.tessellate(vec![cs.clone()], 2.0);
+            let tris: usize = prims
+                .iter()
+                .map(|p| match &p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => m.indices.len() / 3,
+                    _ => 0,
+                })
+                .sum();
+            paths.push((
+                tris,
+                p.points.len(),
+                p.stroke.width,
+                p.closed,
+                p.fill != Color32::TRANSPARENT,
+            ));
+        }
+        let kind = format!("{:?}", cs.shape)
+            .split(['(', ' ', '{'])
+            .next()
+            .unwrap()
+            .to_string();
+        let prims = s.ctx.tessellate(vec![cs], 2.0);
+        let tris: usize = prims
+            .iter()
+            .map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) => m.indices.len() / 3,
+                _ => 0,
+            })
+            .sum();
+        let e = counts.entry(kind).or_default();
+        e.0 += 1;
+        e.1 += tris;
+    }
+    for (k, (n, t)) in counts {
+        eprintln!("{k:<16} {n:>8} shapes {t:>9} tris");
+    }
+    paths.sort_by_key(|p| std::cmp::Reverse(p.0));
+    for p in paths.iter().take(8) {
+        eprintln!(
+            "path tris {} points {} width {} closed {} filled {}",
+            p.0, p.1, p.2, p.3, p.4
+        );
+    }
+    let pts: usize = paths.iter().map(|p| p.1).sum();
+    eprintln!("paths: {} points total", pts);
+}
+
+/// Performance budgets, run by CI in release (`cargo test -p freebv-app
+/// --release perf_budgets -- --ignored --nocapture`). Counts (triangles,
+/// texture uploads) have tight budgets: they don't depend on the machine.
+/// Times have loose ones, several times what a CI runner needs, so only a
+/// real regression trips them. Boards under `external/` are skipped when
+/// missing unless `FREEBV_REQUIRE_EXTERNAL` is set.
+#[test]
+#[ignore = "performance; run in release"]
+fn perf_budgets() {
+    use std::time::{Duration, Instant};
+    struct Budget {
+        board: &'static str,
+        load: Duration,
+        fit_tris: usize,
+        draw: Duration,
+    }
+    let ms = Duration::from_millis;
+    let budgets = [
+        Budget {
+            board: "bvr/whitequark-example.bvr",
+            load: ms(150),
+            fit_tris: 70_000,
+            draw: ms(15),
+        },
+        Budget {
+            board: "gencad/meadow-f7-micro.cad",
+            load: ms(150),
+            fit_tris: 65_000,
+            draw: ms(15),
+        },
+        Budget {
+            board: "kicad/whitequark-example.kicad_pcb",
+            load: ms(600),
+            fit_tris: 100_000,
+            draw: ms(20),
+        },
+        Budget {
+            board: "external/BeagleBone-AI.brd.alg",
+            load: ms(1500),
+            fit_tris: 115_000,
+            draw: ms(20),
+        },
+        Budget {
+            board: "external/CutiePi_V2_3.brd.alg",
+            load: ms(600),
+            fit_tris: 105_000,
+            draw: ms(20),
+        },
+        Budget {
+            board: "synthetic",
+            load: ms(1000),
+            fit_tris: 320_000,
+            draw: ms(40),
+        },
+    ];
+    let require_external = std::env::var_os("FREEBV_REQUIRE_EXTERNAL").is_some();
+    let mut failures = Vec::new();
+    let mut report = String::from(
+        "| board | load | fit triangles | idle frame | zoom median | zoom p95 | zoom worst | glyph upload px | atlas fill |\n|---|---|---|---|---|---|---|---|---|\n",
+    );
+    let wheel = |dy: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, dy),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    for b in &budgets {
+        let mut check = |ok: bool, what: String| {
+            if !ok {
+                failures.push(format!("{}: {what}", b.board));
+            }
+        };
+        // Load: parse and build the scene, as the loading thread does.
+        let t = Instant::now();
+        let scene = if b.board == "synthetic" {
+            synthetic_scene()
+        } else {
+            let p = fixture(b.board);
+            if !p.is_file() {
+                assert!(!require_external, "{} missing", p.display());
+                eprintln!("{}: missing, skipped", b.board);
+                continue;
+            }
+            let (scene, _) = load_scene(&p, &freebv_formats::LoadOptions::default())
+                .unwrap_or_else(|_| panic!("{} failed to load", b.board));
+            scene
+        };
+        let load = t.elapsed();
+        check(
+            load <= b.load,
+            format!("load took {load:?}, budget {:?}", b.load),
+        );
+
+        let mut s = Shooter::new(std::env::temp_dir());
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        s.idle(&mut app, 2);
+        app.install(scene, [None, None]);
+        s.idle(&mut app, 2);
+        app.actions.push(Action::Fit);
+        // Let the text sizes warm up.
+        for _ in 0..40 {
+            s.frame(&mut app, vec![]);
+        }
+        assert!(app.text_warm.is_empty());
+        let c = app.main_vp.0.center() + Vec2::new(37.0, 21.0);
+        s.frame(&mut app, vec![Event::PointerMoved(c)]);
+
+        // Idle frame at fit: triangles and board drawing time.
+        let mut draws = Vec::new();
+        let mut tris = 0;
+        for _ in 0..10 {
+            let out = s.frame(&mut app, vec![]);
+            draws.push(app.last_board_draw);
+            let prims = s.ctx.tessellate(out.shapes, out.pixels_per_point);
+            tris = prims
+                .iter()
+                .map(|p| match &p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => m.indices.len() / 3,
+                    _ => 0,
+                })
+                .sum::<usize>();
+        }
+        draws.sort();
+        let draw = draws[draws.len() / 2];
+        check(
+            tris <= b.fit_tris,
+            format!("{tris} triangles at fit, budget {}", b.fit_tris),
+        );
+        check(
+            draw <= b.draw,
+            format!("board view took {draw:?} at fit, budget {:?}", b.draw),
+        );
+
+        // Wheel zoom all the way in and back out, twice: frame times,
+        // glyph uploads and whole-atlas re-uploads.
+        let mut times = Vec::new();
+        let (mut px, mut full) = (0usize, 0usize);
+        for _ in 0..2 {
+            for dy in [1.0f32, -1.0] {
+                for _ in 0..40 {
+                    let t = Instant::now();
+                    let out = s.frame(&mut app, wheel(dy));
+                    let _ = s.ctx.tessellate(out.shapes, out.pixels_per_point);
+                    times.push(t.elapsed());
+                    px += s.tex_px;
+                    full += s.last_full;
+                }
+            }
+        }
+        times.sort();
+        let n = times.len();
+        let (median, p95, worst) = (times[n / 2], times[n * 95 / 100], times[n - 1]);
+        let fill = s.ctx.fonts(|f| f.font_atlas_fill_ratio());
+        check(
+            median <= ms(10),
+            format!("zoom median frame {median:?}, budget 10ms"),
+        );
+        check(
+            p95 <= ms(30),
+            format!("zoom p95 frame {p95:?}, budget 30ms"),
+        );
+        check(
+            worst <= ms(60),
+            format!("zoom worst frame {worst:?}, budget 60ms"),
+        );
+        check(
+            px <= 200_000,
+            format!("zooming uploaded {px} glyph px, budget 200000"),
+        );
+        check(
+            full == 0,
+            format!("zooming re-uploaded the whole font atlas {full} times"),
+        );
+        check(
+            fill <= 0.5,
+            format!("font atlas {:.0}% full after zooming", fill * 100.0),
+        );
+
+        let line = format!(
+            "| {} | {load:.1?} | {tris} | {draw:.2?} | {median:.2?} | {p95:.2?} | {worst:.2?} | {px} | {:.0}% |\n",
+            b.board,
+            fill * 100.0
+        );
+        eprint!("{line}");
+        report.push_str(&line);
+    }
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
+            let _ = writeln!(f, "### Performance budgets\n\n{report}");
+        }
+    }
+    assert!(failures.is_empty(), "over budget:\n{}", failures.join("\n"));
 }
