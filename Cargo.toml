@@ -20,7 +20,8 @@ thiserror = "2"
 flate2 = "1"
 roxmltree = "0.20"
 des = "0.8"
-encoding_rs = "0.8"
+# 0.8.36+ needs Rust 1.85 (edition 2024); the libraries keep MSRV 1.80.
+encoding_rs = ">=0.8.33, <0.8.36"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
