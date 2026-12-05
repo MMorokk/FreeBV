@@ -122,6 +122,8 @@ pub fn is_pdf(path: &Path) -> bool {
 pub struct OpenRequest {
     pub board: Option<PathBuf>,
     pub pdf: Option<PathBuf>,
+    /// A `.fbvpack` to import.
+    pub pack: Option<PathBuf>,
 }
 
 impl OpenRequest {
@@ -131,7 +133,9 @@ impl OpenRequest {
             if p.as_os_str().is_empty() || p.is_dir() {
                 continue;
             }
-            if is_pdf(&p) {
+            if is_pack(&p) {
+                r.pack.get_or_insert(p);
+            } else if is_pdf(&p) {
                 r.pdf.get_or_insert(p);
             } else {
                 r.board.get_or_insert(p);
@@ -141,8 +145,15 @@ impl OpenRequest {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.board.is_none() && self.pdf.is_none()
+        self.board.is_none() && self.pdf.is_none() && self.pack.is_none()
     }
+}
+
+/// True for `.fbvpack` files.
+pub fn is_pack(p: &std::path::Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(freebv_store::proto::pack::EXTENSION))
 }
 
 /// What to register in [`register`].

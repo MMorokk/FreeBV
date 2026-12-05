@@ -100,6 +100,18 @@ pub enum Action {
     RecordMeter,
     ShowLibrary,
     ShowJobs,
+    /// The open board's device window.
+    ShowDevice,
+    CreateDevice,
+    /// Pick files to add to the device.
+    AddDeviceFiles(freebv_store::FileKind),
+    AddDeviceFile(PathBuf, freebv_store::FileKind),
+    OpenDeviceFile(freebv_store::DeviceFile),
+    DeleteDevice,
+    ExportPack,
+    ImportPackDialog,
+    ImportPack(PathBuf),
+    ExportCsv,
     ShowGuides,
     /// Move through the open guide's steps.
     GuideStep(i32),
@@ -246,6 +258,7 @@ pub struct FreeBv {
     meter: Meter,
     pub library: crate::library_ui::LibraryUi,
     pub jobs: crate::jobs_ui::JobsUi,
+    pub device: crate::device_ui::DeviceUi,
     pub guides: crate::guides_ui::GuidesUi,
     /// Text typed into the reading boxes, per quantity.
     reading_input: [String; 7],
@@ -332,6 +345,7 @@ impl Default for FreeBv {
             meter: Meter::default(),
             library: Default::default(),
             jobs: Default::default(),
+            device: Default::default(),
             guides: Default::default(),
             reading_input: Default::default(),
             title: String::new(),
@@ -451,6 +465,9 @@ impl FreeBv {
     /// Opens files given together (command line, drop, Finder): a board,
     /// a PDF, or a board with its schematic.
     pub fn open_request(&mut self, req: crate::assoc::OpenRequest) {
+        if let Some(pack) = req.pack {
+            self.actions.push(Action::ImportPack(pack));
+        }
         match (req.board, req.pdf) {
             (Some(board), Some(pdf)) => {
                 self.open(board);
@@ -525,6 +542,8 @@ impl FreeBv {
         // Remember how the previous board was left.
         self.save_board_state();
         self.notes.load(&scene);
+        self.device
+            .load_for(self.notes.store.as_ref(), &self.notes.state);
         let path = scene.path.clone();
         let path_for_schematic = path.clone();
         self.recent.retain(|p| p != &path);
@@ -587,7 +606,18 @@ impl FreeBv {
             .get(&board.to_string_lossy().into_owned())
             .filter(|p| p.is_file())
             .cloned();
-        let pick = remembered.or_else(|| {
+        // The device's first schematic (an imported pack has no PDF next
+        // to the board).
+        let from_device = || {
+            let store = self.notes.store.as_ref()?;
+            let d = self.device.device.as_ref()?;
+            let f = d
+                .pdfs()
+                .find(|f| f.kind == freebv_store::FileKind::Schematic)
+                .or_else(|| d.pdfs().next())?;
+            store.locate(f)
+        };
+        let pick = remembered.or_else(from_device).or_else(|| {
             if s.auto_load {
                 freebv_pdf::auto_schematic(board)
             } else {
@@ -647,10 +677,12 @@ impl FreeBv {
                 exts.dedup();
                 let mut all = exts.clone();
                 all.push("pdf");
+                all.push("fbvpack");
                 dlg = dlg
-                    .add_filter("Boards and PDFs", &all)
+                    .add_filter("Boards, PDFs and packs", &all)
                     .add_filter("Boardview files", &exts)
                     .add_filter("PDF documents", &["pdf"])
+                    .add_filter("FreeBV packs", &["fbvpack"])
                     .add_filter("All files", &["*"]);
                 if let Some(dir) = self.recent.first().and_then(|p| p.parent()) {
                     dlg = dlg.set_directory(dir);
@@ -1027,6 +1059,157 @@ impl FreeBv {
             Action::ShowShortcuts => self.show_shortcuts = !self.show_shortcuts,
             Action::ShowLibrary => self.library.show(),
             Action::ShowJobs => self.jobs.show(),
+            Action::ShowDevice => self.device.open = !self.device.open,
+            Action::CreateDevice => {
+                let Some(scene) = &self.scene else { return };
+                let sch = self.sch.path.clone();
+                self.device.create(
+                    self.notes.store.as_ref(),
+                    &scene.path,
+                    &mut self.notes.state,
+                    sch.as_deref(),
+                );
+                self.notes.save();
+            }
+            Action::AddDeviceFiles(kind) => {
+                if self.headless {
+                    return;
+                }
+                let mut dlg = rfd::FileDialog::new().set_title("Add to the device");
+                dlg = if kind.is_pdf() {
+                    dlg.add_filter("PDF documents", &["pdf"])
+                } else {
+                    let exts: Vec<&str> = freebv_formats::Format::ALL
+                        .iter()
+                        .flat_map(|f| f.extensions().iter().copied())
+                        .collect();
+                    dlg.add_filter("Boardview files", &exts)
+                };
+                if let Some(dir) = self.scene.as_ref().and_then(|s| s.path.parent()) {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(files) = dlg.pick_files() {
+                    self.device
+                        .add_files(self.notes.store.as_ref(), &files, kind);
+                }
+            }
+            Action::AddDeviceFile(p, kind) => {
+                self.device.add_files(self.notes.store.as_ref(), &[p], kind);
+            }
+            Action::OpenDeviceFile(f) => {
+                let Some(p) = self.notes.store.as_ref().and_then(|s| s.locate(&f)) else {
+                    self.toast(ctx, format!("{} is not on this computer", f.name));
+                    return;
+                };
+                if f.kind.is_pdf() || crate::assoc::is_pdf(&p) {
+                    self.apply(ctx, Action::OpenSchematic(p));
+                } else if f.kind == freebv_store::FileKind::Boardview {
+                    self.open(p);
+                } else if let Some(dir) = p.parent() {
+                    if let Err(e) = open_in_file_manager(dir) {
+                        self.toast(ctx, format!("Could not open folder: {e}"));
+                    }
+                }
+            }
+            Action::DeleteDevice => {
+                if let (Some(store), Some(mut d)) =
+                    (self.notes.store.as_ref(), self.device.device.take())
+                {
+                    d.meta.delete();
+                    if let Err(e) = store.save_device(&d) {
+                        self.toast(ctx, format!("Could not delete the device: {e}"));
+                    }
+                }
+                self.notes.state.device = None;
+                self.notes.save();
+            }
+            Action::ExportPack => {
+                let (Some(scene), Some(store)) = (&self.scene, &self.notes.store) else {
+                    return;
+                };
+                if self.headless || self.device.busy().is_some() {
+                    return;
+                }
+                let (spec, missing) = crate::device_ui::export_spec(
+                    store,
+                    self.device.device.as_ref(),
+                    &scene.path,
+                    &self.notes.state,
+                    self.sch.path.as_deref(),
+                );
+                let stem = match &self.device.device {
+                    Some(d) => freebv_store::proto::safe_file_name(&d.name),
+                    None => scene
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                };
+                let Some(dest) = rfd::FileDialog::new()
+                    .set_file_name(format!("{stem}.fbvpack"))
+                    .add_filter("FreeBV pack", &["fbvpack"])
+                    .save_file()
+                else {
+                    return;
+                };
+                if !missing.is_empty() {
+                    self.toast(
+                        ctx,
+                        format!("Not on this computer, left out: {}", missing.join(", ")),
+                    );
+                }
+                self.device
+                    .spawn("Exporting pack…", crate::device_ui::export_job(spec, dest));
+            }
+            Action::ImportPackDialog => {
+                if self.headless {
+                    return;
+                }
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_title("Import a FreeBV pack")
+                    .add_filter("FreeBV pack", &["fbvpack"])
+                    .pick_file()
+                {
+                    self.apply(ctx, Action::ImportPack(p));
+                }
+            }
+            Action::ImportPack(p) => {
+                let Some(store) = self.notes.store.clone() else {
+                    self.toast(ctx, "FreeBV has no data folder to import into");
+                    return;
+                };
+                if self.device.busy().is_some() {
+                    self.toast(ctx, "Wait for the current import or export to finish");
+                    return;
+                }
+                // Save first so the import merges with the latest state.
+                self.notes.save();
+                self.device
+                    .spawn("Importing pack…", crate::device_ui::import_job(store, p));
+            }
+            Action::ExportCsv => {
+                let Some(scene) = &self.scene else { return };
+                if self.headless {
+                    return;
+                }
+                let name = format!(
+                    "{}-readings.csv",
+                    scene.path.file_stem().unwrap_or_default().to_string_lossy()
+                );
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_file_name(&name)
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+                {
+                    let csv = self.notes.state.records.readings_csv(None);
+                    let msg = match std::fs::write(&p, csv) {
+                        Ok(()) => format!("Saved {}", p.display()),
+                        Err(e) => format!("Could not save {}: {e}", p.display()),
+                    };
+                    self.toast(ctx, msg);
+                }
+            }
             Action::ShowGuides => self.guides.show(),
             Action::GuideStep(d) => {
                 let mut acts = Vec::new();
@@ -1183,6 +1366,17 @@ impl FreeBv {
             &mut job_acts,
         );
         self.actions.extend(job_acts);
+        let mut dev_acts = Vec::new();
+        let sch_path = self.sch.path.clone();
+        self.device.window(
+            &ctx,
+            self.notes.store.as_ref(),
+            board_path.as_deref(),
+            sch_path.as_deref(),
+            &mut dev_acts,
+        );
+        self.actions.extend(dev_acts);
+        self.device_task(&ctx);
         let mut guide_acts = Vec::new();
         let board_name = self.scene.as_ref().map(|s| s.file_name());
         self.guides
@@ -1496,6 +1690,46 @@ impl FreeBv {
         }
     }
 
+    /// Handles a finished pack import or export.
+    fn device_task(&mut self, ctx: &egui::Context) {
+        if self.device.busy().is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        let Some(r) = self.device.poll() else { return };
+        match r {
+            crate::device_ui::TaskResult::Exported(p) => {
+                self.toast(ctx, format!("Saved {}", p.display()));
+            }
+            crate::device_ui::TaskResult::Failed(e) => self.toast(ctx, e),
+            crate::device_ui::TaskResult::Imported(i) => {
+                let what = match &i.device {
+                    Some(d) => format!("Imported {}", d.name),
+                    None => "Imported the pack".to_string(),
+                };
+                self.toast(
+                    ctx,
+                    format!(
+                        "{what}: {} files, {} notes and readings new or changed",
+                        i.files.len(),
+                        i.changed
+                    ),
+                );
+                if let Some(b) = i.first_board() {
+                    self.open(b.clone());
+                } else if let Some(scene) = &self.scene {
+                    // Records for the open board: reload them.
+                    let scene_path = scene.path.clone();
+                    if let Some(st) = self.notes.store.as_ref().map(|s| s.load(&scene_path)) {
+                        self.notes.state = st;
+                        if let Some(scene) = &self.scene {
+                            self.notes.rebuild_marks(scene);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn save_screenshot(&mut self, ctx: &egui::Context, img: &ColorImage) {
         let bytes = match crate::export::png(img) {
             Ok(b) => b,
@@ -1696,8 +1930,21 @@ impl FreeBv {
                             }
                         }
                     });
+                    if ui.button("Import pack…").on_hover_text("Open a .fbvpack: a device, its files, notes and readings").clicked() {
+                        self.actions.push(Action::ImportPackDialog);
+                    }
                     ui.separator();
                     let loaded = self.scene.is_some();
+                    if ui.add_enabled(loaded, egui::Button::new("Device…")).on_hover_text("Every boardview and PDF of this product").clicked() {
+                        self.actions.push(Action::ShowDevice);
+                    }
+                    if ui.add_enabled(loaded && self.device.busy().is_none(), egui::Button::new("Export pack…")).on_hover_text("Save this board (or its whole device) with notes and readings as one .fbvpack file").clicked() {
+                        self.actions.push(Action::ExportPack);
+                    }
+                    let has_readings = self.notes.state.records.live_readings().next().is_some();
+                    if ui.add_enabled(loaded && has_readings, egui::Button::new("Export readings (CSV)…")).clicked() {
+                        self.actions.push(Action::ExportCsv);
+                    }
                     if ui
                         .add_enabled(loaded, egui::Button::new("Export SVG…"))
                         .clicked()
@@ -1884,6 +2131,23 @@ impl FreeBv {
                 ui.menu_button("Schematic", |ui| {
                     if ui.button("Open PDF…").clicked() {
                         self.actions.push(Action::OpenSchematicDialog);
+                    }
+                    let dev_pdfs: Vec<freebv_store::DeviceFile> = self
+                        .device
+                        .device
+                        .as_ref()
+                        .map(|d| d.pdfs().cloned().collect())
+                        .unwrap_or_default();
+                    if !dev_pdfs.is_empty() {
+                        ui.menu_button("This device's PDFs", |ui| {
+                            for f in dev_pdfs {
+                                let label = format!("{} ({})", f.name, f.kind.label().to_lowercase());
+                                if ui.button(label).clicked() {
+                                    self.actions.push(Action::OpenDeviceFile(f));
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                     let board = self.scene.as_ref().map(|s| s.path.clone());
                     ui.add_enabled_ui(board.is_some(), |ui| {
@@ -5519,6 +5783,88 @@ mod tests {
         assert_eq!(app.notes.state.live_notes().count(), 1);
         assert!(!app.notes.marks.contains(&Item::Part(u3)));
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn device_pack_round_trip() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let tmp = std::env::temp_dir().join(format!("freebv-pack-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FreeBv| {
+            let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let new = |dir: &str| FreeBv {
+            headless: true,
+            notes: Notes {
+                store: Some(freebv_store::Store::at(tmp.join(dir))),
+                ..Notes::default()
+            },
+            ..FreeBv::default()
+        };
+
+        // Computer A: a device with a note and a reading.
+        let mut app = new("a");
+        app.open(path.clone());
+        run_until_loaded(&mut app, &ctx);
+        app.actions.push(Action::CreateDevice);
+        frame(&mut app);
+        let dev = app.device.device.clone().expect("device made");
+        assert_eq!(dev.boardviews().count(), 1);
+        assert_eq!(app.notes.state.device, Some(dev.id));
+        app.notes
+            .state
+            .add_note(Target::part("U3"), "swapped #replaced");
+        app.notes.state.measure(
+            Target::net("/EN_3V3"),
+            Quantity::Diode,
+            0.55,
+            Source::Manual,
+        );
+        app.notes.save();
+        let store = app.notes.store.clone().unwrap();
+        let scene = app.scene.as_ref().unwrap();
+        let (spec, missing) = crate::device_ui::export_spec(
+            &store,
+            app.device.device.as_ref(),
+            &scene.path,
+            &app.notes.state,
+            None,
+        );
+        assert!(missing.is_empty());
+        let pack = tmp.join("meadow.fbvpack");
+        assert!(matches!(
+            crate::device_ui::export_job(spec, pack.clone())(),
+            crate::device_ui::TaskResult::Exported(_)
+        ));
+
+        // Computer B: dropping the pack imports it and opens the board.
+        let mut app = new("b");
+        app.open_request(crate::assoc::OpenRequest::from_paths([pack]));
+        for _ in 0..400 {
+            frame(&mut app);
+            if app.device.busy().is_none() && app.loading.is_none() && app.scene.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        run_until_loaded(&mut app, &ctx);
+        let scene = app.scene.as_ref().expect("board opened from the pack");
+        assert!(scene.path.starts_with(tmp.join("b")));
+        assert_eq!(app.device.device.as_ref().map(|d| d.id), Some(dev.id));
+        assert!(app.notes.state.has_notes(&Target::part("U3")));
+        assert_eq!(
+            app.notes.state.latest(&Target::net("/EN_3V3"))[0].value,
+            0.55
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
