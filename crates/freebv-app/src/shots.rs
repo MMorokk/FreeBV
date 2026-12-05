@@ -951,6 +951,48 @@ fn pin_label_shots() {
     }
 }
 
+/// Pad shapes around one part of any board, at a few zoom levels.
+///
+/// ```text
+/// FREEBV_SHOT_DIR=/tmp/shots FREEBV_SHOT_BOARD=board.bvr FREEBV_SHOT_PART=U1 \
+///     FREEBV_SHOT_SCALES=0.6,2 cargo test -p freebv-app --release pad_shape_shots -- --ignored
+/// ```
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn pad_shape_shots() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let board = std::env::var_os("FREEBV_SHOT_BOARD")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| fixture("gencad/meadow-f7-micro.cad"));
+    let part = std::env::var("FREEBV_SHOT_PART").unwrap_or_else(|_| "U3".into());
+    let scales: Vec<f32> = std::env::var("FREEBV_SHOT_SCALES")
+        .unwrap_or_else(|_| "0.6,2".into())
+        .split(',')
+        .filter_map(|v| v.trim().parse().ok())
+        .collect();
+    let mut s = Shooter::new(dir);
+    let mut app = new_app();
+    app.open(board);
+    s.wait_loaded(&mut app);
+    let scene = app.scene.as_ref().unwrap();
+    let id = scene.board.find_part(&part).unwrap();
+    let center = scene.parts[id.index()].bounds.center();
+    let side = scene.board.part(id).side;
+    if !side.visible_from(app.cam.side) {
+        app.cam.side = side;
+    }
+    for (i, scale) in scales.into_iter().enumerate() {
+        app.cam.center = center;
+        app.cam.scale = scale as _;
+        s.idle(&mut app, 3);
+        s.shoot(&mut app, &format!("pads-{}-x{scale}", i + 1));
+    }
+}
+
 /// Every non-ASCII symbol in the app's strings must be in the bundled fonts,
 /// or it shows as an empty box.
 #[test]
