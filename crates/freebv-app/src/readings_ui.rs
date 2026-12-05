@@ -278,19 +278,26 @@ impl ReadingsUi {
             egui::ComboBox::from_id_salt("active-set")
                 .selected_text(cur)
                 .width(130.0)
+                // The popup holds a text field, so a click inside it must not
+                // close it; picking a set or adding one closes it by hand.
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
                     for (id, name, kind, n) in &sets {
                         let label = format!("{name} ({n}){}", if *kind == SetKind::Reference { " · reference" } else { "" });
                         if ui.selectable_label(st.active_set == Some(*id), label).clicked() {
                             acts.push(Action::EditReadings(ReadingsEdit::ActiveSet(*id)));
+                            ui.close();
                         }
                     }
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.new_set).hint_text("New set name").desired_width(120.0));
-                        if ui.button("Add").clicked() {
+                        let field = ui.add(egui::TextEdit::singleline(&mut self.new_set).hint_text("New set name").desired_width(120.0));
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let enter = enter && !self.new_set.trim().is_empty();
+                        if ui.button("Add").clicked() || enter {
                             let name = std::mem::take(&mut self.new_set);
                             acts.push(Action::EditReadings(ReadingsEdit::NewSet(name, SetKind::Repair)));
+                            ui.close();
                         }
                     });
                 })
