@@ -21,13 +21,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub use freebv_proto::{
-    self as proto, deviation, parse_reading, BlobId, BoardRecords, Deviation, Id, Lead, Meta, Note,
-    PowerState, Quantity, Reading, ReadingSet, Record, SetKind, Source, Target,
+    self as proto, deviation, parse_reading, BlobId, BoardRecords, Deviation, Device, DeviceFile,
+    FileKind, Id, Lead, Licence, Meta, Note, PowerState, Quantity, Reading, ReadingSet, Record,
+    SetKind, Source, Target,
 };
 
+pub mod devices;
 pub mod guides;
 pub mod jobs;
 pub mod library;
+pub mod packs;
 mod v1;
 
 /// Bumped when the file layout changes incompatibly.
@@ -156,6 +159,29 @@ impl BoardState {
         };
         self.active_set = Some(id);
         id
+    }
+
+    /// After loading (or importing): when the active or reference set is
+    /// gone or unset, picks the newest repair set and the newest
+    /// reference set there are.
+    pub fn pick_sets(&mut self) {
+        if self.active().is_none() {
+            self.active_set = self
+                .records
+                .live_sets()
+                .filter(|s| s.kind == SetKind::Repair)
+                .max_by_key(|s| s.meta.created_ms)
+                .or_else(|| self.records.live_sets().max_by_key(|s| s.meta.created_ms))
+                .map(|s| s.id);
+        }
+        if self.reference().is_none() {
+            self.reference_set = self
+                .records
+                .live_sets()
+                .filter(|s| s.kind == SetKind::Reference)
+                .max_by_key(|s| s.meta.created_ms)
+                .map(|s| s.id);
+        }
     }
 
     /// Adds a reading set and makes it active (or the reference, for a
@@ -376,6 +402,7 @@ impl Store {
             st.file_name = file_name(board);
         }
         st.records.board = id;
+        st.pick_sets();
         st
     }
 

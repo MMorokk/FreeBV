@@ -22,6 +22,7 @@ mod app;
 mod assoc;
 mod camera;
 mod crash;
+mod device_ui;
 mod export;
 mod guides_ui;
 mod icons;
