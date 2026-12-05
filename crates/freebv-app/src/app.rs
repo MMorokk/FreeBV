@@ -99,6 +99,7 @@ pub enum Action {
     /// Record the multimeter's stable reading on the selected net.
     RecordMeter,
     ShowLibrary,
+    ShowServers,
     ShowJobs,
     /// The open board's device window.
     ShowDevice,
@@ -274,6 +275,7 @@ pub struct FreeBv {
     pub notes: Notes,
     meter: Meter,
     pub library: crate::library_ui::LibraryUi,
+    pub servers: crate::servers_ui::ServersUi,
     pub jobs: crate::jobs_ui::JobsUi,
     pub device: crate::device_ui::DeviceUi,
     pub guides: crate::guides_ui::GuidesUi,
@@ -368,6 +370,7 @@ impl Default for FreeBv {
             notes: Notes::default(),
             meter: Meter::default(),
             library: Default::default(),
+            servers: Default::default(),
             jobs: Default::default(),
             device: Default::default(),
             guides: Default::default(),
@@ -445,6 +448,11 @@ impl FreeBv {
         app.prune_recent();
         app.notes.store = freebv_store::Store::open_default();
         app.library.index = app.notes.store.as_ref().map(|s| s.library_path());
+        app.servers.path = app
+            .notes
+            .store
+            .as_ref()
+            .map(|s| s.dir().join("servers.json"));
         app.jobs.path = app.notes.store.as_ref().map(|s| s.jobs_path());
         app.updates.startup(&cc.egui_ctx, &app.settings.updates);
         app.guides.dir = app.notes.store.as_ref().map(|s| s.guides_dir());
@@ -1095,6 +1103,7 @@ impl FreeBv {
             }
             Action::ShowShortcuts => self.show_shortcuts = !self.show_shortcuts,
             Action::ShowLibrary => self.library.show(),
+            Action::ShowServers => self.servers.show(),
             Action::ShowJobs => self.jobs.show(),
             Action::ShowDevice => self.device.open = !self.device.open,
             Action::CreateDevice => {
@@ -1471,6 +1480,7 @@ impl FreeBv {
         self.library
             .window(&ctx, self.headless, board_path.as_deref(), &mut lib_acts);
         self.actions.extend(lib_acts);
+        self.servers.window(&ctx);
         let mut job_acts = Vec::new();
         self.jobs.window(
             &ctx,
@@ -2178,6 +2188,13 @@ impl FreeBv {
                         .clicked()
                     {
                         self.actions.push(Action::ShowJobs);
+                    }
+                    if ui
+                        .button("Servers…")
+                        .on_hover_text("FreeBV servers: sign in, share and administer")
+                        .clicked()
+                    {
+                        self.actions.push(Action::ShowServers);
                     }
                     if ui
                         .add(

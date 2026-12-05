@@ -17,6 +17,9 @@ freebv-formats = { path = "crates/freebv-formats", version = "0.1.0-alpha.4" }
 freebv-pdf = { path = "crates/freebv-pdf", version = "0.1.0-alpha.4" }
 freebv-proto = { path = "crates/freebv-proto", version = "0.1.0-alpha.4" }
 freebv-store = { path = "crates/freebv-store", version = "0.1.0-alpha.4" }
+# FreeBV_SRV's client (and its wire protocol crate, freebv-api). Pinned by
+# commit; bump together with the server.
+freebv-client = { git = "https://github.com/MMorokk/FreeBV_SRV", rev = "b3a5c509420b73d5c907d78f5eaa769c075e9f08", version = "0.1.0-alpha.1" }
 thiserror = "2"
 flate2 = "1"
 roxmltree = "0.20"
@@ -36,3 +39,8 @@ todo = "warn"
 # in dev builds too; the workspace's own crates stay quick to rebuild.
 [profile.dev.package."*"]
 opt-level = 2
+
+# freebv-api depends on freebv-proto from this repository by git; use the
+# copy in this workspace so both sides share one set of types.
+[patch."https://github.com/MMorokk/FreeBV"]
+freebv-proto = { path = "crates/freebv-proto" }

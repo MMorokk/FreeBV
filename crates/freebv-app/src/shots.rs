@@ -956,6 +956,7 @@ fn pin_label_shots() {
 #[test]
 fn ui_symbols_have_glyphs() {
     let sources = [
+        include_str!("admin_ui.rs"),
         include_str!("app.rs"),
         include_str!("device_ui.rs"),
         include_str!("guides_ui.rs"),
@@ -969,6 +970,7 @@ fn ui_symbols_have_glyphs() {
         include_str!("render.rs"),
         include_str!("schematic.rs"),
         include_str!("search.rs"),
+        include_str!("servers_ui.rs"),
         include_str!("update.rs"),
     ];
     let mut used: Vec<char> = Vec::new();
@@ -1471,4 +1473,176 @@ fn perf_budgets() {
         }
     }
     assert!(failures.is_empty(), "over budget:\n{}", failures.join("\n"));
+}
+
+/// An authenticator code (RFC 6238, SHA-1, 30 s, 6 digits).
+fn totp(base32: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let mut bits = 0u64;
+    let mut n = 0;
+    let mut key = Vec::new();
+    for c in base32.chars().filter(|c| *c != '=') {
+        let v = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+            .find(c.to_ascii_uppercase())
+            .unwrap() as u64;
+        bits = (bits << 5) | v;
+        n += 5;
+        if n >= 8 {
+            n -= 8;
+            key.push((bits >> n) as u8);
+        }
+    }
+    let step = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 30;
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&key).unwrap();
+    mac.update(&step.to_be_bytes());
+    let h = mac.finalize().into_bytes();
+    let o = (h[19] & 0xf) as usize;
+    let v = u32::from_be_bytes([h[o] & 0x7f, h[o + 1], h[o + 2], h[o + 3]]);
+    format!("{:06}", v % 1_000_000)
+}
+
+/// The Servers and Admin windows against a real FreeBV_SRV that has no admin
+/// yet. Start one, then:
+///
+/// ```text
+/// FREEBV_TEST_SERVER=127.0.0.1:8443 FREEBV_TEST_SETUP_TOKEN=... FREEBV_SHOT_DIR=/tmp/shots \
+///     cargo test -p freebv-app --release servers_live -- --ignored
+/// ```
+#[test]
+#[ignore]
+fn servers_live() {
+    use crate::admin_ui::Tab;
+    use crate::servers_ui::Act;
+    use freebv_client::api::join::{CreateInvite, SignupRequest};
+    use freebv_client::api::settings::{JoinMode, JoinQuestion};
+    let (Ok(addr), Ok(token)) = (
+        std::env::var("FREEBV_TEST_SERVER"),
+        std::env::var("FREEBV_TEST_SETUP_TOKEN"),
+    ) else {
+        eprintln!("FREEBV_TEST_SERVER / FREEBV_TEST_SETUP_TOKEN not set; skipped");
+        return;
+    };
+    let out =
+        PathBuf::from(std::env::var("FREEBV_SHOT_DIR").unwrap_or_else(|_| "/tmp/shots".into()));
+    std::fs::create_dir_all(&out).unwrap();
+    let data = std::env::temp_dir().join(format!("freebv-servers-live-{}", std::process::id()));
+    let mut app = new_app();
+    app.servers.path = Some(data.join("servers.json"));
+    let mut s = Shooter::new(out);
+    let wait = |s: &mut Shooter, app: &mut FreeBv| {
+        for _ in 0..1500 {
+            s.frame(app, vec![]);
+            if !app.servers.test_busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        s.idle(app, 3);
+        if let Some(e) = app.servers.test_error() {
+            panic!("{e}");
+        }
+    };
+    let ctx = s.ctx.clone();
+
+    app.servers.test_address(&addr);
+    s.idle(&mut app, 2);
+    s.shoot(&mut app, "servers-1-add");
+    app.servers.act(&ctx, Act::Probe);
+    wait(&mut s, &mut app);
+    s.shoot(&mut app, "servers-2-fingerprint");
+    app.servers.test_confirm();
+    app.servers.act(&ctx, Act::AddServer);
+    wait(&mut s, &mut app);
+    let pw = "correct horse battery staple";
+    app.servers.test_auth("morok", pw, &token);
+    s.shoot(&mut app, "servers-3-setup");
+    app.servers.act(&ctx, Act::Setup);
+    wait(&mut s, &mut app);
+    assert_eq!(app.servers.test_me().unwrap().role, "admin");
+    app.servers.test_two_factor(pw, "");
+    app.servers.act(&ctx, Act::TwoFactorBegin);
+    wait(&mut s, &mut app);
+    s.shoot(&mut app, "servers-4-two-factor");
+    let secret = app.servers.test_secret().unwrap();
+    app.servers.test_two_factor("", &totp(&secret));
+    app.servers.act(&ctx, Act::TwoFactorEnable);
+    wait(&mut s, &mut app);
+    assert!(app.servers.test_me().unwrap().two_factor);
+    s.shoot(&mut app, "servers-5-account");
+    // The saved list keeps the session, readable only by this user.
+    let saved = crate::servers_ui::ServerList::load(&data.join("servers.json"));
+    assert!(saved.servers[0].token.is_some());
+    assert!(saved.servers[0].fingerprint.is_some());
+
+    // Some people and requests to look at.
+    let c = saved.servers[0].client().unwrap();
+    let mut st = c.settings().unwrap();
+    st.name = "Morok's repair bench".into();
+    st.description = "Boards, schematics and notes for the shop.".into();
+    st.join_mode = JoinMode::PublicWithApproval;
+    st.join_questions = vec![JoinQuestion {
+        id: "work".into(),
+        text: "What do you repair?".into(),
+        required: true,
+        choices: Vec::new(),
+    }];
+    c.set_settings(&st).unwrap();
+    for (u, r) in [
+        ("ana_tech", Some("uploader")),
+        ("ben", Some("moderator")),
+        ("carla", None),
+    ] {
+        c.create_user(&freebv_client::api::admin::CreateUser {
+            username: u.into(),
+            password: "a long enough password".into(),
+            role: r.map(str::to_owned),
+        })
+        .unwrap();
+    }
+    c.create_invite(&CreateInvite {
+        uses: Some(3),
+        note: "Weekend course".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut stranger = freebv_client::Client::new(&addr, saved.servers[0].trust()).unwrap();
+    stranger
+        .signup(&SignupRequest {
+            username: "dmitri".into(),
+            password: "a long enough password".into(),
+            answers: [(
+                "work".to_owned(),
+                "MacBook logic boards, mostly A2338".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            note: "Found you through the forum.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    for (i, tab) in [
+        Tab::Settings,
+        Tab::People,
+        Tab::Roles,
+        Tab::Invites,
+        Tab::Joins,
+        Tab::Audit,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        app.servers.test_open_admin(tab);
+        s.idle(&mut app, 2);
+        wait(&mut s, &mut app);
+        if let Some(e) = app.servers.admin.test_error() {
+            panic!("{tab:?}: {e}");
+        }
+        s.shoot(&mut app, &format!("admin-{}-{tab:?}", i + 1).to_lowercase());
+    }
+    let _ = std::fs::remove_dir_all(data);
 }

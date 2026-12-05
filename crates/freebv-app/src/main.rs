@@ -18,6 +18,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod admin_ui;
 mod app;
 mod assoc;
 mod camera;
@@ -41,6 +42,7 @@ mod render;
 mod scene;
 mod schematic;
 mod search;
+mod servers_ui;
 mod settings;
 #[cfg(test)]
 mod softshot;

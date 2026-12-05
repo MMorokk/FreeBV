@@ -136,6 +136,10 @@ them:
 | Linux | `~/.local/share/freebv` |
 | Mac | `~/Library/Application Support/FreeBV` |
 
+The list of servers you added is in `servers.json` in the same folder. It
+holds your sign-in sessions (never passwords), so keep it private; on Linux
+and Mac only your user can read it.
+
 To keep them somewhere else (a synced folder, a USB stick), set the
 environment variable `FREEBV_DATA_DIR` to that folder before starting
 FreeBV.
