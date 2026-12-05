@@ -1346,7 +1346,7 @@ dependencies = [
 [[package]]
 name = "freebv-api"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=b3a5c509420b73d5c907d78f5eaa769c075e9f08#b3a5c509420b73d5c907d78f5eaa769c075e9f08"
+source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=492147053771acf4abe12eb48f7eafd2f0fbad81#492147053771acf4abe12eb48f7eafd2f0fbad81"
 dependencies = [
  "freebv-proto",
  "serde",
@@ -1382,7 +1382,7 @@ dependencies = [
 [[package]]
 name = "freebv-client"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=b3a5c509420b73d5c907d78f5eaa769c075e9f08#b3a5c509420b73d5c907d78f5eaa769c075e9f08"
+source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=492147053771acf4abe12eb48f7eafd2f0fbad81#492147053771acf4abe12eb48f7eafd2f0fbad81"
 dependencies = [
  "blake3",
  "freebv-api",

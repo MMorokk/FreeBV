@@ -15,6 +15,7 @@ use freebv_client::api::perm::{builtin, roles, Role};
 use freebv_client::api::settings::{
     AllowedContent, CommunityLink, JoinMode, JoinQuestion, Settings, MIB,
 };
+use freebv_client::api::storage::{MoveState, StorageStatus, StorageTarget};
 use freebv_client::api::ErrorCode;
 use freebv_client::{Client, ClientError};
 
@@ -28,6 +29,7 @@ pub enum Tab {
     Roles,
     Invites,
     Joins,
+    Storage,
     Audit,
 }
 
@@ -39,6 +41,7 @@ impl Tab {
             Tab::Roles => "Roles",
             Tab::Invites => "Invites",
             Tab::Joins => "Join requests",
+            Tab::Storage => "Storage",
             Tab::Audit => "Audit log",
         }
     }
@@ -55,6 +58,8 @@ enum Reply {
     Joins(Result<(Vec<JoinRequest>, Vec<JoinQuestion>), ClientError>),
     Audit(Result<(Vec<AuditEntry>, bool), ClientError>),
     Checked(Result<(), ClientError>),
+    Storage(Result<StorageStatus, ClientError>),
+    StorageWorks(Result<(), ClientError>),
     Done(Result<(), ClientError>, Tab),
 }
 
@@ -108,6 +113,45 @@ pub struct AdminUi {
     join_msgs: BTreeMap<String, String>,
     audit: Vec<AuditEntry>,
     audit_more: bool,
+    storage: Option<StorageStatus>,
+    storage_form: StorageForm,
+    /// The form's target passed a check and hasn't changed since.
+    storage_checked: bool,
+    storage_confirm: bool,
+    storage_polled: f64,
+}
+
+#[derive(Default)]
+struct StorageForm {
+    s3: bool,
+    folder: String,
+    endpoint: String,
+    bucket: String,
+    region: String,
+    key_id: String,
+    secret: String,
+    allow_http: bool,
+    virtual_hosted: bool,
+}
+
+impl StorageForm {
+    fn target(&self) -> StorageTarget {
+        if self.s3 {
+            StorageTarget::S3 {
+                endpoint: self.endpoint.trim().to_owned(),
+                bucket: self.bucket.trim().to_owned(),
+                region: self.region.trim().to_owned(),
+                access_key_id: self.key_id.trim().to_owned(),
+                secret_access_key: self.secret.trim().to_owned(),
+                allow_http: self.allow_http,
+                virtual_hosted_style: self.virtual_hosted,
+            }
+        } else {
+            StorageTarget::Local {
+                folder: self.folder.trim().to_owned(),
+            }
+        }
+    }
 }
 
 impl AdminUi {
@@ -163,6 +207,9 @@ impl AdminUi {
         if has(builtin::REVIEW) {
             v.push(Tab::Joins);
         }
+        if has(builtin::MANAGE_STORAGE) {
+            v.push(Tab::Storage);
+        }
         if has(builtin::AUDIT) {
             v.push(Tab::Audit);
         }
@@ -217,6 +264,7 @@ impl AdminUi {
                         .map(|j| (j, c.info().map(|i| i.join_questions).unwrap_or_default())),
                 )
             }),
+            Tab::Storage => self.run(ctx, server, |c| Reply::Storage(c.storage())),
             Tab::Audit => self.run(ctx, server, |c| {
                 Reply::Audit(c.audit(None, AUDIT_PAGE).map(|v| (v, false)))
             }),
@@ -298,6 +346,15 @@ impl AdminUi {
                 self.load(ctx, server, tab);
             }
             Reply::Done(Ok(()), tab) => self.load(ctx, server, tab),
+            Reply::Storage(Ok(s)) => {
+                self.storage_polled = ctx.input(|i| i.time);
+                self.storage = Some(s);
+            }
+            Reply::StorageWorks(Ok(())) => {
+                self.storage_checked = true;
+                self.notice =
+                    Some("It works: FreeBV could write, read and delete a file there.".into());
+            }
             Reply::Checked(Err(e)) => {
                 self.error = Some(if e.code() == Some(ErrorCode::Unauthenticated) {
                     describe(&e)
@@ -314,6 +371,8 @@ impl AdminUi {
             | Reply::InviteCreated(Err(e))
             | Reply::Joins(Err(e))
             | Reply::Audit(Err(e))
+            | Reply::Storage(Err(e))
+            | Reply::StorageWorks(Err(e))
             | Reply::Done(Err(e), _) => self.fail(&e),
         }
     }
@@ -392,6 +451,7 @@ impl AdminUi {
                     Tab::Roles => self.roles_ui(ui, server),
                     Tab::Invites => self.invites_ui(ui, server),
                     Tab::Joins => self.joins_ui(ui, server),
+                    Tab::Storage => self.storage_ui(ui, server),
                     Tab::Audit => self.audit_ui(ui, server),
                 });
             });
@@ -1170,6 +1230,225 @@ impl AdminUi {
         }
     }
 
+    // ------------------------------------------------------------- storage
+
+    fn storage_ui(&mut self, ui: &mut egui::Ui, server: &SavedServer) {
+        let Some(st) = self.storage.clone() else {
+            ui.label("Loading…");
+            return;
+        };
+        let copying = st
+            .last_move
+            .as_ref()
+            .is_some_and(|m| m.state == MoveState::Copying);
+        if copying {
+            // Follow the progress.
+            let now = ui.input(|i| i.time);
+            if self.task.is_none() && now - self.storage_polled > 1.0 {
+                self.loaded = None;
+            }
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        ui.label(RichText::new("Files are kept in").strong());
+        ui.label(format!(
+            "{}: {}",
+            if st.current.kind == "s3" {
+                "S3 bucket"
+            } else {
+                "Folder on the server"
+            },
+            st.current.location
+        ));
+        ui.label(format!(
+            "{} files, {} stored{}",
+            st.blobs,
+            crate::device_ui::human_size(st.stored_bytes),
+            if st.chosen_in_app {
+                " · chosen here (overrides the config file)"
+            } else {
+                ""
+            }
+        ));
+
+        if let Some(m) = &st.last_move {
+            ui.add_space(8.0);
+            let head = if m.state == MoveState::Copying {
+                "Moving files to"
+            } else {
+                "Last move, to"
+            };
+            ui.label(RichText::new(format!("{head} {}", m.target.location)).strong());
+            let frac = if m.total == 0 {
+                if m.state == MoveState::Copying {
+                    0.0
+                } else {
+                    1.0
+                }
+            } else {
+                m.copied as f32 / m.total as f32
+            };
+            ui.add(egui::ProgressBar::new(frac).text(format!(
+                "{} of {} files, {}",
+                m.copied,
+                m.total,
+                crate::device_ui::human_size(m.bytes_copied)
+            )));
+            match m.state {
+                MoveState::Copying => {
+                    ui.label(
+                        "Copying and checking every file. The server keeps working meanwhile.",
+                    );
+                    if ui.button("Cancel").clicked() {
+                        self.run(ui.ctx(), server, |c| {
+                            Reply::Done(c.storage_cancel(), Tab::Storage)
+                        });
+                    }
+                }
+                MoveState::Done => {
+                    ui.label(
+                        "Done: every file was copied and checked, and the server now uses the \
+                         new place. The old copies are still there; delete them when you are \
+                         happy.",
+                    );
+                }
+                MoveState::Cancelled => {
+                    ui.label("Cancelled. The server still uses the old place.");
+                }
+                MoveState::Failed => {
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("Failed: {}. The server still uses the old place.", m.error),
+                    );
+                }
+            }
+        }
+        if copying {
+            return;
+        }
+
+        ui.add_space(12.0);
+        ui.label(RichText::new("Move files to another place").strong());
+        let f = &mut self.storage_form;
+        let before = (f.s3, f.target());
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut f.s3, false, "A folder on the server");
+            ui.radio_value(&mut f.s3, true, "An S3-compatible bucket");
+        });
+        if f.s3 {
+            egui::Grid::new("s3_form").num_columns(2).show(ui, |ui| {
+                ui.label("Endpoint");
+                ui.add(
+                    egui::TextEdit::singleline(&mut f.endpoint)
+                        .hint_text("https://fsn1.your-objectstorage.com (empty for AWS)")
+                        .desired_width(340.0),
+                );
+                ui.end_row();
+                ui.label("Bucket");
+                ui.text_edit_singleline(&mut f.bucket);
+                ui.end_row();
+                ui.label("Region");
+                ui.add(
+                    egui::TextEdit::singleline(&mut f.region)
+                        .hint_text("fsn1, auto, eu-central-1…"),
+                );
+                ui.end_row();
+                ui.label("Access key id");
+                ui.text_edit_singleline(&mut f.key_id);
+                ui.end_row();
+                ui.label("Secret key");
+                ui.add(egui::TextEdit::singleline(&mut f.secret).password(true));
+                ui.end_row();
+            });
+            ui.checkbox(
+                &mut f.virtual_hosted,
+                "Bucket in the host name (some providers need it)",
+            );
+            ui.checkbox(
+                &mut f.allow_http,
+                "Allow plain http (only for a bucket on the server's own network)",
+            );
+            ui.label(
+                RichText::new(
+                    "Use a private bucket. The key is sent to the server over its encrypted \
+                     connection and stored there; FreeBV never shows it again.",
+                )
+                .small()
+                .weak(),
+            );
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Folder name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut f.folder)
+                        .hint_text("blobs-2027")
+                        .desired_width(200.0),
+                );
+            });
+            ui.label(
+                RichText::new("Inside the server's data folder. Letters, digits, - and _ only.")
+                    .small()
+                    .weak(),
+            );
+        }
+        let target = f.target();
+        if (f.s3, target.clone()) != before {
+            self.storage_checked = false;
+            self.storage_confirm = false;
+        }
+        let invalid = target.validate().err();
+        let untouched = if f.s3 {
+            f.bucket.is_empty() && f.key_id.is_empty() && f.secret.is_empty()
+        } else {
+            f.folder.is_empty()
+        };
+        if let (Some(e), false) = (invalid, untouched) {
+            ui.label(RichText::new(e).small().color(ui.visuals().warn_fg_color));
+        }
+        let busy = self.task.is_some();
+        let mut check = false;
+        let mut go = false;
+        ui.horizontal(|ui| {
+            check = ui
+                .add_enabled(invalid.is_none() && !busy, egui::Button::new("Check"))
+                .on_hover_text("Write, read back and delete a small test file there")
+                .clicked();
+            if self.storage_confirm {
+                ui.label(format!(
+                    "Copy {} files ({}) there and switch?",
+                    st.blobs,
+                    crate::device_ui::human_size(st.stored_bytes)
+                ));
+                go = ui.add_enabled(!busy, egui::Button::new("Move")).clicked();
+                if ui.button("Not now").clicked() {
+                    self.storage_confirm = false;
+                }
+            } else if ui
+                .add_enabled(
+                    invalid.is_none() && self.storage_checked && !busy,
+                    egui::Button::new("Move files…"),
+                )
+                .on_disabled_hover_text("Check the place first")
+                .clicked()
+            {
+                self.storage_confirm = true;
+            }
+        });
+        if check {
+            let t = target.clone();
+            self.run(ui.ctx(), server, move |c| {
+                Reply::StorageWorks(c.storage_test(&t))
+            });
+        }
+        if go {
+            self.storage_confirm = false;
+            self.storage_checked = false;
+            self.run(ui.ctx(), server, move |c| {
+                Reply::Done(c.storage_move(&target).map(drop), Tab::Storage)
+            });
+        }
+    }
+
     // --------------------------------------------------------------- audit
 
     fn audit_ui(&mut self, ui: &mut egui::Ui, server: &SavedServer) {
@@ -1266,7 +1545,7 @@ fn permission_text(p: &str) -> String {
         builtin::MANAGE_USERS => "Manage people and their roles",
         builtin::MANAGE_ROLES => "Create and change roles",
         builtin::MANAGE_SETTINGS => "Change server settings",
-        builtin::MANAGE_STORAGE => "Manage storage",
+        builtin::MANAGE_STORAGE => "Move stored files to another place",
         builtin::AUDIT => "Read the audit log",
         other => return other.to_owned(),
     };
@@ -1300,6 +1579,7 @@ mod tests {
                 Tab::Roles,
                 Tab::Invites,
                 Tab::Joins,
+                Tab::Storage,
                 Tab::Audit
             ]
         );
