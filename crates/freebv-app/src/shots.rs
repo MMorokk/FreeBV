@@ -511,6 +511,144 @@ fn shots() {
     app.actions.push(Action::ShowFileTypes);
     s.idle(&mut app, 5);
     s.shoot(&mut app, "19-file-types");
+
+    readings_v2_shots(&dir);
+    notes_v2_shots(&dir);
+}
+
+/// An app that keeps its notes, photos and devices under `data`.
+fn app_with_store(data: &std::path::Path) -> FreeBv {
+    let _ = std::fs::remove_dir_all(data);
+    FreeBv {
+        notes: crate::notes::Notes {
+            store: Some(freebv_store::Store::at(data.to_path_buf())),
+            ..Default::default()
+        },
+        ..new_app()
+    }
+}
+
+/// 20. Reading sets: a repair compared with known-good values, while walking the power rails.
+fn readings_v2_shots(dir: &std::path::Path) {
+    use crate::notes::ReadingsEdit as E;
+    use freebv_store::{Quantity, SetKind};
+    let mut s = Shooter::new(dir.to_path_buf());
+    let mut app = new_app();
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    let board = &app.scene.as_ref().unwrap().board;
+    let nets: Vec<(NetId, f64, f64)> = [
+        ("+3V3", 0.312, 0.319),
+        ("/EN_3V3", 0.548, 0.702),
+        ("+5V", 0.420, 0.470),
+        ("/SWDIO", 0.610, 0.605),
+        ("/NRST", 0.580, 0.0),
+    ]
+    .iter()
+    .filter_map(|&(n, good, now)| Some((board.find_net(n)?, good, now)))
+    .collect();
+    let set = |name: &str, kind| Action::EditReadings(E::NewSet(name.into(), kind));
+    app.actions
+        .push(set("Known-good board", SetKind::Reference));
+    for &(net, good, _) in &nets {
+        app.actions.push(Action::RecordReading {
+            net,
+            quantity: Quantity::Diode,
+            value: good,
+        });
+    }
+    s.idle(&mut app, 2);
+    app.actions
+        .push(set("Customer repair #1042", SetKind::Repair));
+    for &(net, _, now) in &nets {
+        app.actions.push(Action::RecordReading {
+            net,
+            quantity: Quantity::Diode,
+            value: now,
+        });
+    }
+    s.idle(&mut app, 2);
+    app.actions
+        .push(Action::WalkStart(crate::readings_ui::WalkKind::PowerRails));
+    s.idle(&mut app, 20);
+    s.shoot(&mut app, "20-reference-walk");
+
+    app.actions.push(Action::WalkStop);
+    app.actions.push(Action::ShowReadingSets);
+    s.idle(&mut app, 10);
+    s.shoot(&mut app, "21-reading-sets");
+}
+
+/// 22-24. Board notes with #tags and a photo, the notes list and a device.
+fn notes_v2_shots(dir: &std::path::Path) {
+    let data = std::env::temp_dir().join(format!("freebv-shot-notes2-{}", std::process::id()));
+    let mut s = Shooter::new(dir.to_path_buf());
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    let mut app = app_with_store(&data.join("data"));
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+
+    // A made-up "photo": a green board with a few dark chips.
+    let photo = data.join("u3-closeup.png");
+    let img = image::RgbaImage::from_fn(480, 320, |x, y| {
+        let chip = (x / 60) % 3 == 1 && (y / 60) % 2 == 1;
+        if chip {
+            image::Rgba([30, 30, 34, 255])
+        } else {
+            let g = 90 + ((x + y) % 40) as u8;
+            image::Rgba([20, g, 50, 255])
+        }
+    });
+    img.save(&photo).unwrap();
+    let st = &mut app.notes.state;
+    st.add_note(
+        freebv_store::Target::part("U3"),
+        "Replaced, reflowed twice. #replaced",
+    );
+    st.add_note(
+        freebv_store::Target::net("/EN_3V3"),
+        "0.70 diode, expected 0.55. Check R12. #check",
+    );
+    app.actions
+        .push(Action::AddNote(freebv_store::Target::Board));
+    s.idle(&mut app, 3);
+    type_text(
+        &mut s,
+        &mut app,
+        "No power on arrival. Liquid damage near the USB port. #no-power #liquid",
+    );
+    app.attach_photos(&s.ctx.clone(), std::slice::from_ref(&photo));
+    for _ in 0..40 {
+        s.idle(&mut app, 1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.shoot(&mut app, "22-board-note-photo");
+
+    s.frame(
+        &mut app,
+        vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }],
+    );
+    for _ in 0..30 {
+        s.idle(&mut app, 1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.shoot(&mut app, "23-notes-list");
+
+    app.actions.push(Action::CreateDevice);
+    s.idle(&mut app, 3);
+    if !app.device.open {
+        app.actions.push(Action::ShowDevice);
+    }
+    s.idle(&mut app, 10);
+    s.shoot(&mut app, "24-device");
+    let _ = std::fs::remove_dir_all(&data);
 }
 
 /// Frame time on a made-up board with 100k pins. Prints timings.
@@ -827,4 +965,48 @@ fn pin_label_shots() {
         s.idle(&mut app, 3);
         s.shoot(&mut app, &format!("pins-{}-x{scale}", i + 1));
     }
+}
+
+/// Every non-ASCII symbol in the app's strings must be in the bundled fonts,
+/// or it shows as an empty box.
+#[test]
+fn ui_symbols_have_glyphs() {
+    let sources = [
+        include_str!("app.rs"),
+        include_str!("device_ui.rs"),
+        include_str!("guides_ui.rs"),
+        include_str!("jobs_ui.rs"),
+        include_str!("key_prompt.rs"),
+        include_str!("keys.rs"),
+        include_str!("library_ui.rs"),
+        include_str!("notes.rs"),
+        include_str!("notes_ui.rs"),
+        include_str!("readings_ui.rs"),
+        include_str!("render.rs"),
+        include_str!("schematic.rs"),
+        include_str!("search.rs"),
+        include_str!("update.rs"),
+    ];
+    let mut used: Vec<char> = Vec::new();
+    for src in sources {
+        for line in src.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            // Only text inside string literals is drawn.
+            for (i, part) in line.split('"').enumerate() {
+                if i % 2 == 1 {
+                    used.extend(part.chars().filter(|c| !c.is_ascii()));
+                }
+            }
+        }
+    }
+    used.sort();
+    used.dedup();
+    let ctx = egui::Context::default();
+    let mut out = ctx.run_ui(RawInput::default(), |_| {});
+    out.textures_delta.clear();
+    let font = egui::FontId::proportional(14.0);
+    let missing: Vec<char> = used
+        .into_iter()
+        .filter(|&c| !ctx.fonts_mut(|f| f.has_glyphs(&font, &c.to_string())))
+        .collect();
+    assert!(missing.is_empty(), "no glyph for {missing:?}");
 }

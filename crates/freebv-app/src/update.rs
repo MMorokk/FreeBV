@@ -481,7 +481,7 @@ impl UpdateUi {
                             s.skipped = Some(r.version.to_string());
                             self.notice = false;
                         }
-                        if ui.small_button("✕").on_hover_text("Later").clicked() {
+                        if ui.small_button("×").on_hover_text("Later").clicked() {
                             self.notice = false;
                         }
                     });
