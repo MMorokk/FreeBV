@@ -14,6 +14,7 @@
   libxkbcommon,
   pdfium,
   zstd,
+  aws-lc,
   pkgs,
 }:
 
@@ -65,7 +66,12 @@ rustPlatform.buildRustPackage {
     pkg-config
   ];
   # zstd-sys links the system libzstd under Nix (packs are tar + zstd).
-  buildInputs = runtimeLibs ++ [ zstd ];
+  # aws-lc-sys (TLS for FreeBV servers, through freebv-client) is told by
+  # nixpkgs to use the system AWS-LC instead of building its own.
+  buildInputs = runtimeLibs ++ [
+    zstd
+    aws-lc
+  ];
 
   # Tells the app it is managed by a package manager, so it only notifies
   # about new versions instead of updating itself.
