@@ -951,6 +951,78 @@ fn pin_label_shots() {
     }
 }
 
+/// Net lines on a medium net: the classic solid look, then the dashed,
+/// glowing one with the other pads faded. Also prints the frame time with
+/// the biggest non-ground net of each board selected.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn net_line_shots() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Shooter::new(dir);
+    for (board, tag) in [
+        ("gencad/meadow-f7-micro.cad", "meadow"),
+        ("external/CutiePi_V2_3.brd.alg", "cutiepi"),
+    ] {
+        let path = fixture(board);
+        if !path.exists() {
+            eprintln!("skip {board}");
+            continue;
+        }
+        for (look, dark) in [("classic", true), ("dashed", true), ("dashed-light", false)] {
+            let mut app = new_app();
+            app.settings.dark = dark;
+            let dashed = look != "classic";
+            let t = &mut app.settings.trace;
+            t.dashed = dashed;
+            t.glow = dashed;
+            t.pins_match_lines = dashed;
+            t.dim_others = dashed;
+            app.open(path.clone());
+            s.wait_loaded(&mut app);
+            let net = {
+                let sc = app.scene.as_ref().unwrap();
+                let b = &sc.board;
+                (0..b.nets.len())
+                    .map(|n| freebv_core::NetId(n as u32))
+                    .filter(|&n| {
+                        !sc.ground[n.index()] && !sc.nc[n.index()] && b.net(n).pins.len() <= 30
+                    })
+                    .max_by_key(|&n| b.net(n).pins.len())
+                    .unwrap()
+            };
+            app.actions.push(Action::SelectNet(net));
+            s.idle(&mut app, 4);
+            s.shoot(&mut app, &format!("netlines-{tag}-{look}"));
+        }
+        // Frame time with the largest non-ground net selected.
+        let mut app = new_app();
+        app.open(path.clone());
+        s.wait_loaded(&mut app);
+        let net = {
+            let sc = app.scene.as_ref().unwrap();
+            let b = &sc.board;
+            (0..b.nets.len())
+                .map(|n| freebv_core::NetId(n as u32))
+                .filter(|&n| !sc.ground[n.index()] && !sc.nc[n.index()])
+                .max_by_key(|&n| b.net(n).pins.len())
+                .unwrap()
+        };
+        let pins = app.scene.as_ref().unwrap().board.net(net).pins.len();
+        app.actions.push(Action::SelectNet(net));
+        s.idle(&mut app, 3);
+        let t0 = std::time::Instant::now();
+        s.idle(&mut app, 20);
+        eprintln!(
+            "{tag}: {pins}-pad net selected: {:?}/frame",
+            t0.elapsed() / 20
+        );
+    }
+}
+
 /// Every non-ASCII symbol in the app's strings must be in the bundled fonts,
 /// or it shows as an empty box.
 #[test]

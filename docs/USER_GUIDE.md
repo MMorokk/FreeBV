@@ -125,6 +125,8 @@ appear as you type:
 - Small typos are forgiven; the letters only need to be in order.
 - Type a part and pin number, like `U4.37` or `U4-37`, to go straight to a
   pin.
+- When nothing matches, **Did you mean** offers the closest real names on
+  the board (`U1O` offers `U10`). Click one to jump to it.
 
 Use **Up** and **Down** to pick a result (it is outlined on the board), and
 **Enter** to jump to it.
@@ -148,6 +150,16 @@ coils and ferrite beads, jumpers, and resistors up to a value you set.
 Press `C` to switch the net lines between a **web** (every pin joined to the
 one you clicked) and a **constellation** (the shortest path that visits
 every pin, which is tidier on big nets).
+
+Net lines are dashed, with a soft glow on dark themes, the net's pads take
+the line colour, and the other pads fade back so the net stands out. A
+line to a pad on the other side of the board is fainter and ends in a small
+ring. Each of these can be turned off in **Settings > Net tracing**.
+
+**Where to probe** in the info panel lists the five pads of the selected
+net that are easiest to reach with a meter probe: test points first, then
+resistors, capacitors and coils, top side before bottom, bigger pads before
+smaller ones. Click one to jump to it.
 
 ## PDF schematics
 

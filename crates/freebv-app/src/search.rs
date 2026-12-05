@@ -200,6 +200,69 @@ pub fn search(
     ranked.into_iter().map(|(_, _, h)| h).collect()
 }
 
+/// Edit distance between two short strings (insert, delete, substitute,
+/// and swapping two neighbours counts as one edit).
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let (n, m) = (a.len(), b.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    d[0] = (0..=m).collect();
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    d[n][m]
+}
+
+/// Names close to a query that found nothing, for a "Did you mean"
+/// line: a typo (`U1O`, `PP3V3_S6`) or swapped characters. Never
+/// invents a name: every suggestion is a real part or net on the board.
+pub fn did_you_mean(board: &Board, query: &str, parts: bool, nets: bool, limit: usize) -> Vec<Hit> {
+    let q: Vec<char> = squash(query.trim()).chars().collect();
+    if q.len() < 2 {
+        return Vec::new();
+    }
+    // One edit for short names, two from 6 characters, three from 12.
+    let max = 1 + q.len() / 6;
+    let mut ranked: Vec<((usize, usize, usize), Hit)> = Vec::new();
+    let mut consider = |name: &str, hit: Hit| {
+        let n: Vec<char> = squash(name).chars().collect();
+        if n.len().abs_diff(q.len()) > max {
+            return;
+        }
+        let d = edit_distance(&q, &n);
+        if d <= max {
+            ranked.push(((d, n.len().abs_diff(q.len()), name.len()), hit));
+        }
+    };
+    if parts {
+        for (i, p) in board.parts.iter().enumerate() {
+            consider(&p.name, Hit::Part(PartId(i as u32)));
+        }
+    }
+    if nets {
+        for (i, n) in board.nets.iter().enumerate() {
+            consider(&n.name, Hit::Net(NetId(i as u32)));
+        }
+    }
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.name(board).cmp(&b.1.name(board)))
+    });
+    ranked.truncate(limit);
+    ranked.into_iter().map(|(_, h)| h).collect()
+}
+
 /// Parses a multisearch line: part names separated by spaces or commas.
 /// Unknown names are returned separately.
 pub fn parse_part_list(board: &Board, text: &str) -> (Vec<PartId>, Vec<String>) {
@@ -354,5 +417,29 @@ mod tests {
             .collect();
         assert_eq!(named, [("SDA", 3), ("VCC", 2)]);
         assert_eq!(shared_nets(&b, &parts, true).len(), 3);
+    }
+
+    #[test]
+    fn did_you_mean_finds_typos_only_on_the_board() {
+        let mut b = freebv_core::BoardBuilder::new();
+        for name in ["U10", "U1", "R12", "C7"] {
+            let p = b.add_part(freebv_core::PartSpec::new(name, freebv_core::Side::Top));
+            b.add_pin(
+                p,
+                freebv_core::PinSpec::at(freebv_core::Point::new(0.0, 0.0)).net("PP3V3_S5"),
+            );
+        }
+        let board = b.finish();
+        let names = |q: &str| -> Vec<String> {
+            did_you_mean(&board, q, true, true, 5)
+                .into_iter()
+                .map(|h| h.name(&board))
+                .collect()
+        };
+        assert_eq!(names("U1O")[0], "U10");
+        assert_eq!(names("pp3v3_s6"), ["PP3V3_S5"]);
+        assert_eq!(names("pp3v3s5"), ["PP3V3_S5"]);
+        assert_eq!(names("R21"), ["R12"]);
+        assert!(names("XYZ999").is_empty());
     }
 }

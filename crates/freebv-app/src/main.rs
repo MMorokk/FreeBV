@@ -34,6 +34,7 @@ mod key_prompt;
 mod keys;
 mod library_ui;
 mod meter;
+mod netlines;
 mod notes;
 mod notes_ui;
 mod perf;

@@ -149,6 +149,9 @@ struct Selection {
     parts: Vec<PartId>,
 }
 
+/// A search key, its hits, and "Did you mean" names when there are none.
+type SearchResults = (SearchKey, Vec<Hit>, Vec<Hit>);
+
 struct SearchUi {
     open: bool,
     queries: [String; 3],
@@ -160,7 +163,9 @@ struct SearchUi {
     cursor: usize,
     focus: bool,
     /// Results per column, kept until the query or the options change.
-    cache: [Option<(SearchKey, Vec<Hit>)>; 3],
+    /// Each entry: the key, the hits, and "Did you mean" names when
+    /// there are no hits.
+    cache: [Option<SearchResults>; 3],
 }
 
 type SearchKey = (String, MatchMode, bool, bool);
@@ -2357,6 +2362,8 @@ impl FreeBv {
                         for m in [NetLines::Web, NetLines::Constellation] {
                             ui.radio_value(&mut t.lines, m, m.label());
                         }
+                        ui.checkbox(&mut t.dashed, "Dashed");
+                        ui.checkbox(&mut t.dim_others, "Fade other pads");
                     });
                     ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
@@ -3061,13 +3068,22 @@ impl FreeBv {
             if !scene.ground[net.index()] && !scene.nc[net.index()] {
                 let xt = Xf::new(self.cam, Side::Top, *tv);
                 let xb = Xf::new(self.cam, Side::Bottom, *bv);
-                let stroke = egui::Stroke::new(
-                    (self.settings.trace.line_width * 0.8).clamp(0.5, 4.0),
-                    pal.net_web.gamma_multiply(0.55),
-                );
+                let width = (self.settings.trace.line_width * 0.8).clamp(0.5, 4.0);
+                let color = pal.net_web.gamma_multiply(0.55);
                 let p = painter.with_clip_rect(rect);
-                for (a, b) in crate::tracing::butterfly_pairs(&scene.board, net) {
-                    p.line_segment([xt.to_screen(a), xb.to_screen(b)], stroke);
+                let pairs = crate::tracing::butterfly_pairs(&scene.board, net);
+                if self.settings.trace.dashed {
+                    let style = crate::netlines::DashStyle::for_width(width, false);
+                    let mut batch = crate::netlines::DashBatch::new();
+                    for (a, b) in pairs {
+                        batch.segment(xt.to_screen(a), xb.to_screen(b), color, &style, rect);
+                    }
+                    batch.paint(&p);
+                } else {
+                    let stroke = egui::Stroke::new(width, color);
+                    for (a, b) in pairs {
+                        p.line_segment([xt.to_screen(a), xb.to_screen(b)], stroke);
+                    }
                 }
             }
         }
@@ -3576,6 +3592,41 @@ impl FreeBv {
                             });
                         });
                 }
+                if n.pins.len() > 2 && !scene.ground[net.index()] && !scene.nc[net.index()] {
+                    const PROBES: usize = 5;
+                    egui::CollapsingHeader::new("Where to probe")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for pin in crate::tracing::probe_points(scene, net, PROBES) {
+                                let p = board.pin(pin);
+                                let side = if p.side == Side::Bottom { "Bottom" } else { "Top" };
+                                let txt = format!("{}.{}", board.part(p.part).name, p.number);
+                                let r = ui
+                                    .horizontal(|ui| {
+                                        let r = ui.selectable_label(board_hover == Some(Item::Pin(pin)) || self.sel.pin == Some(pin), txt);
+                                        ui.label(
+                                            RichText::new(format!("{}, {side}", crate::tracing::probe_hint(scene, pin)))
+                                                .small()
+                                                .weak(),
+                                        );
+                                        r
+                                    })
+                                    .inner;
+                                if r.hovered() {
+                                    hover_item = Some(Item::Pin(pin));
+                                }
+                                if r.clicked() {
+                                    acts.push(Action::SelectPin(pin));
+                                    acts.push(Action::CentrePin(pin));
+                                }
+                            }
+                            if n.pins.len() > PROBES {
+                                ui.label(RichText::new(format!("{} more pads in the list below", n.pins.len() - PROBES)).small().weak());
+                            }
+                        })
+                        .header_response
+                        .on_hover_text("Pads of this net ranked by how easy they are to reach with a probe: test points, then passives, top side first, bigger pads first.");
+                }
                 egui::CollapsingHeader::new(format!("Pins on the net ({})", n.pins.len()))
                     .default_open(true)
                     .show(ui, |ui| {
@@ -3840,7 +3891,7 @@ impl FreeBv {
                             st.cursor = 0;
                         }
                         let key = (st.queries[c].clone(), st.mode, st.parts, st.nets);
-                        if st.cache[c].as_ref().is_none_or(|(k, _)| *k != key) {
+                        if st.cache[c].as_ref().is_none_or(|(k, _, _)| *k != key) {
                             let hits = search::search(
                                 board,
                                 &st.queries[c],
@@ -3849,11 +3900,16 @@ impl FreeBv {
                                 st.nets,
                                 300,
                             );
-                            st.cache[c] = Some((key, hits));
+                            let near = if hits.is_empty() {
+                                search::did_you_mean(board, &st.queries[c], st.parts, st.nets, 5)
+                            } else {
+                                Vec::new()
+                            };
+                            st.cache[c] = Some((key, hits, near));
                         }
-                        let hits = st.cache[c]
+                        let (hits, near) = st.cache[c]
                             .as_ref()
-                            .map(|(_, h)| h.clone())
+                            .map(|(_, h, n)| (h.clone(), n.clone()))
                             .unwrap_or_default();
                         if st.active == c && !hits.is_empty() {
                             if down {
@@ -3880,6 +3936,18 @@ impl FreeBv {
                                 .small()
                                 .weak(),
                             );
+                        }
+                        if !near.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Did you mean").small());
+                                for h in &near {
+                                    if ui.small_button(h.name(board)).clicked() {
+                                        st.queries[c] = h.name(board);
+                                        st.cursor = 0;
+                                        pick(*h, &mut acts);
+                                    }
+                                }
+                            });
                         }
                         let mut hovered = None;
                         egui::ScrollArea::vertical()
@@ -4190,6 +4258,11 @@ impl FreeBv {
                             &mut t.butterfly_links,
                             "Butterfly view: join the net's pads across the two halves",
                         );
+                        ui.label("Look:");
+                        ui.checkbox(&mut t.dashed, "Dashed net lines");
+                        ui.add_enabled(t.dashed, egui::Checkbox::new(&mut t.glow, "Glow under the lines (dark themes)"));
+                        ui.checkbox(&mut t.pins_match_lines, "Colour the net's pads like its lines");
+                        ui.checkbox(&mut t.dim_others, "Fade pads that are not on the selected net");
                     });
                 egui::CollapsingHeader::new("Repair jobs")
                     .default_open(false)

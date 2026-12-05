@@ -18,7 +18,7 @@ script) and a synthetic 100,000-pin board it checks:
 | What | Budget |
 |---|---|
 | Load (parse + scene) | 150 ms to 1.5 s, by board |
-| Triangles in the fitted view | about 25% over today's count, by board |
+| Triangles in the fitted view | about 25% over the measured count, by board |
 | Building the board view, fitted | 15 to 40 ms, by board |
 | Wheel zoom in and out, frame time | median 10 ms, p95 30 ms, worst 60 ms |
 | Glyph pixels uploaded while zooming | 200,000 in total |
