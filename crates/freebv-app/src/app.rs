@@ -22,7 +22,7 @@ use crate::settings::{
     TraceSettings,
 };
 use crate::tracing::TraceView;
-use freebv_store::{Quantity, Target, ViewState};
+use freebv_store::{Id, Quantity, Source, Target, ViewState};
 
 const MAX_RECENT: usize = 12;
 const MAX_HISTORY: usize = 50;
@@ -92,8 +92,8 @@ pub enum Action {
     ToggleConstellation,
     /// Write a new note on a part, pin or net.
     AddNote(Target),
-    /// Edit the note with this index.
-    EditNote(usize),
+    /// Edit the note with this id.
+    EditNote(Id),
     /// Select and show the item a note is on.
     GoToTarget(Target),
     /// Record the multimeter's stable reading on the selected net.
@@ -248,7 +248,7 @@ pub struct FreeBv {
     pub jobs: crate::jobs_ui::JobsUi,
     pub guides: crate::guides_ui::GuidesUi,
     /// Text typed into the reading boxes, per quantity.
-    reading_input: [String; 3],
+    reading_input: [String; 7],
     /// A PDF given together with a board that is still loading: it becomes
     /// that board's schematic once the board is in.
     pdf_for_board: Option<PathBuf>,
@@ -903,7 +903,7 @@ impl FreeBv {
                             }
                             _ => self.settings.meter.quantity,
                         };
-                        self.notes.record(scene, net, q, l.value, "meter");
+                        self.notes.record(scene, net, q, l.value, Source::Meter);
                         self.meter.flash_at = Some(now);
                         let msg = format!(
                             "{} {} recorded on {}",
@@ -923,7 +923,8 @@ impl FreeBv {
                 value,
             } => {
                 if let Some(scene) = &self.scene {
-                    self.notes.record(scene, net, quantity, value, "manual");
+                    self.notes
+                        .record(scene, net, quantity, value, Source::Manual);
                 }
             }
             Action::ClearReading { net, quantity } => {
@@ -3083,12 +3084,12 @@ impl FreeBv {
             }
 
             // Every note on the board.
-            if !self.notes.state.notes.is_empty() {
-                let all = &self.notes.state.notes;
+            let all: Vec<&freebv_store::Note> = self.notes.state.live_notes().collect();
+            if !all.is_empty() {
                 egui::CollapsingHeader::new(format!("Notes on this board ({})", all.len()))
                     .default_open(true)
                     .show(ui, |ui| {
-                        for (i, note) in all.iter().enumerate() {
+                        for note in all {
                             let found = crate::notes::resolve(scene, &note.target);
                             ui.horizontal(|ui| {
                                 let label = format!("{} {}", capitalise(note.target.kind()), note.target.label());
@@ -3098,14 +3099,14 @@ impl FreeBv {
                                     match found {
                                         Some(Resolved::Item(it)) => hover_item = Some(it),
                                         Some(Resolved::Net(n)) => hover_net = Some(n),
-                                        None => {}
+                                        Some(Resolved::Board) | None => {}
                                     }
                                 }
                                 if r.clicked() {
                                     acts.push(Action::GoToTarget(note.target.clone()));
                                 }
                                 if ui.small_button("Edit").clicked() {
-                                    acts.push(Action::EditNote(i));
+                                    acts.push(Action::EditNote(note.id));
                                 }
                             });
                             let first = note.text.lines().next().unwrap_or("");
@@ -3765,7 +3766,7 @@ impl FreeBv {
                 ui.horizontal(|ui| {
                     save = ui.button("Save").on_hover_text("Ctrl+Enter").clicked();
                     cancel = ui.button("Cancel").clicked();
-                    if ed.index.is_some() {
+                    if ed.id.is_some() {
                         delete = ui.button("Delete").clicked();
                     }
                 });
@@ -3782,8 +3783,8 @@ impl FreeBv {
         if save || ctrl_enter {
             self.notes.commit(scene);
         } else if delete {
-            if let Some(i) = self.notes.editor.as_ref().and_then(|e| e.index) {
-                self.notes.delete(scene, i);
+            if let Some(id) = self.notes.editor.as_ref().and_then(|e| e.id) {
+                self.notes.delete(scene, id);
             }
         } else if cancel || esc || !open {
             self.notes.editor = None;
@@ -4094,7 +4095,7 @@ fn notes_block(ui: &mut egui::Ui, notes: &Notes, target: Target, acts: &mut Vec<
 fn readings_block(
     ui: &mut egui::Ui,
     notes: &Notes,
-    input: &mut [String; 3],
+    input: &mut [String; 7],
     net: NetId,
     name: &str,
     acts: &mut Vec<Action>,
@@ -4117,7 +4118,7 @@ fn readings_block(
                     match latest.iter().find(|m| m.quantity == q) {
                         Some(m) => {
                             ui.label(RichText::new(q.format(m.value)).monospace().strong())
-                                .on_hover_text(format!("From {}", m.source));
+                                .on_hover_text(format!("From {:?}", m.source).to_lowercase());
                         }
                         None => {
                             ui.label(RichText::new("—").weak());
@@ -4125,17 +4126,11 @@ fn readings_block(
                     }
                     let r = ui.add_sized(
                         [64.0, 20.0],
-                        egui::TextEdit::singleline(&mut input[qi]).hint_text(match q {
-                            Quantity::Diode => "0.45",
-                            Quantity::Voltage => "3.3",
-                            Quantity::Resistance => "1k, OL",
-                        }),
+                        egui::TextEdit::singleline(&mut input[qi]).hint_text(q.hint()),
                     );
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    let parsed = freebv_store::parse_reading(&input[qi]).filter(|(_, u)| match q {
-                        Quantity::Resistance => *u != Some(Quantity::Voltage),
-                        _ => *u != Some(Quantity::Resistance),
-                    });
+                    let parsed =
+                        freebv_store::parse_reading(&input[qi]).filter(|(_, u)| q.accepts(*u));
                     ui.horizontal(|ui| {
                         let save = ui
                             .add_enabled(parsed.is_some(), egui::Button::new("Save").small())
@@ -5479,7 +5474,7 @@ mod tests {
         frame(&mut app, vec![Event::Text("Reflowed, still no 3V3".into())]);
         frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
         assert!(app.notes.editor.is_none());
-        assert_eq!(app.notes.state.notes.len(), 1);
+        assert_eq!(app.notes.state.live_notes().count(), 1);
         assert!(app.notes.marks.contains(&Item::Part(u3)));
         app.notes
             .state
@@ -5497,18 +5492,31 @@ mod tests {
         app.open(path);
         run_until_loaded(&mut app, &ctx);
         frame(&mut app, vec![]);
-        assert_eq!(app.notes.state.notes.len(), 2);
-        assert_eq!(app.notes.state.notes[0].text, "Reflowed, still no 3V3");
+        let texts: Vec<&str> = app
+            .notes
+            .state
+            .live_notes()
+            .map(|n| n.text.as_str())
+            .collect();
+        assert_eq!(texts.len(), 2);
+        assert!(texts.contains(&"Reflowed, still no 3V3"), "{texts:?}");
         assert!(app.notes.marks.contains(&Item::Pin(pin)));
         assert_eq!(app.cam.rotation, cam.rotation);
         assert_eq!(app.cam.side, cam.side);
 
         // Editing to an empty text deletes the note.
-        app.actions.push(Action::EditNote(0));
+        let first = app
+            .notes
+            .state
+            .live_notes()
+            .find(|n| n.text == "Reflowed, still no 3V3")
+            .unwrap()
+            .id;
+        app.actions.push(Action::EditNote(first));
         frame(&mut app, vec![]);
         app.notes.editor.as_mut().unwrap().text.clear();
         frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
-        assert_eq!(app.notes.state.notes.len(), 1);
+        assert_eq!(app.notes.state.live_notes().count(), 1);
         assert!(!app.notes.marks.contains(&Item::Part(u3)));
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -5575,11 +5583,11 @@ mod tests {
             frame(&mut app, vec![]);
         }
         frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
-        assert_eq!(app.notes.state.measurements.len(), 1);
+        assert_eq!(app.notes.state.records.live_readings().count(), 1);
         std::fs::write(&mm, "0.452 V\n").unwrap();
         frame(&mut app, vec![]);
         frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
-        assert_eq!(app.notes.state.measurements.len(), 2);
+        assert_eq!(app.notes.state.records.live_readings().count(), 2);
         let label = app.notes.readings.get(&net).unwrap();
         assert_eq!(label, "D 452 mV  R OL");
 

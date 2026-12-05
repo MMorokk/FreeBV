@@ -330,7 +330,7 @@ fn shots() {
                 freebv_store::Target::net(&board.net(n).name),
                 q,
                 v,
-                "manual",
+                freebv_store::Source::Manual,
             );
         }
     }

@@ -13,6 +13,7 @@
   wayland,
   libxkbcommon,
   pdfium,
+  zstd,
   pkgs,
 }:
 
@@ -58,7 +59,8 @@ rustPlatform.buildRustPackage {
     makeWrapper
     pkg-config
   ];
-  buildInputs = runtimeLibs;
+  # zstd-sys links the system libzstd under Nix (packs are tar + zstd).
+  buildInputs = runtimeLibs ++ [ zstd ];
 
   # Tells the app it is managed by a package manager, so it only notifies
   # about new versions instead of updating itself.
