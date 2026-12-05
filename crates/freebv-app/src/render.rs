@@ -5,6 +5,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke, StrokeKind, Te
 use freebv_core::{NetId, PartId, PinId, Point, Side, SilkKind};
 
 use crate::camera::Xf;
+use crate::netlines::{other_side_marker, DashBatch, DashStyle};
 use crate::scene::{PadGeom, Scene, NAIL_RADIUS};
 use crate::settings::{HiddenMode, NetLines, Settings};
 use crate::tracing::TraceView;
@@ -80,7 +81,7 @@ impl Palette {
             pin1: Color32::from_rgb(240, 240, 240),
             text: Color32::from_rgb(230, 230, 230),
             pin_text: Color32::from_rgb(15, 15, 15),
-            net_web: Color32::from_rgba_unmultiplied(255, 235, 60, 170),
+            net_web: Color32::from_rgba_unmultiplied(40, 215, 255, 235),
             note: Color32::from_rgb(255, 196, 64),
             reading: Color32::from_rgb(80, 220, 200),
             nail: Color32::from_rgb(80, 200, 220),
@@ -113,7 +114,7 @@ impl Palette {
             pin1: Color32::from_rgb(20, 20, 20),
             text: Color32::from_rgb(20, 20, 20),
             pin_text: Color32::WHITE,
-            net_web: Color32::from_rgba_unmultiplied(200, 120, 0, 190),
+            net_web: Color32::from_rgba_unmultiplied(0, 125, 165, 235),
             note: Color32::from_rgb(230, 150, 0),
             reading: Color32::from_rgb(0, 140, 130),
             nail: Color32::from_rgb(0, 130, 160),
@@ -160,6 +161,8 @@ impl Palette {
             pin_ground: Color32::from_rgb(90, 90, 90),
             pin_nc: Color32::from_rgb(70, 70, 70),
             pin_selected: Color32::from_rgb(255, 255, 0),
+            // Pins are already blue here: keep the net lines yellow.
+            net_web: Color32::from_rgba_unmultiplied(255, 255, 0, 220),
             text: Color32::WHITE,
             pin_text: Color32::BLACK,
             silk: Color32::from_rgba_unmultiplied(200, 200, 200, 160),
@@ -211,6 +214,21 @@ pub struct Highlight<'a> {
 
 fn fade(c: Color32, a: f32) -> Color32 {
     c.gamma_multiply(a)
+}
+
+/// How strongly pads off the selected net fade when dimming is on.
+const DIMMED_PIN_ALPHA: f32 = 0.35;
+
+/// Whether a background is dark enough for glowing lines.
+fn is_dark(bg: Color32) -> bool {
+    let [r, g, b, _] = bg.to_array();
+    (r as u32 * 3 + g as u32 * 6 + b as u32) / 10 < 110
+}
+
+/// `c` at full opacity.
+fn opaque(c: Color32) -> Color32 {
+    let [r, g, b, _] = c.to_srgba_unmultiplied();
+    Color32::from_rgb(r, g, b)
 }
 
 /// Draws one side of the board into `xf.viewport`.
@@ -410,6 +428,17 @@ pub fn draw_board(
         // board has tens of thousands of them.
         let mut dots = Mesh::default();
         let mut reading_labels: Vec<(Pos2, &str, Color32)> = Vec::new();
+        // With a net selected, its pads can take the line colour and the
+        // other pads fade back, so the net reads as one family.
+        let net_pin_color = if settings.trace.pins_match_lines && settings.layers.net_web {
+            opaque(pal.net_web)
+        } else {
+            pal.pin_selected
+        };
+        let dim_others = settings.trace.dim_others
+            && hl
+                .net
+                .is_some_and(|n| !scene.ground[n.index()] && !scene.nc[n.index()]);
         let mut pending_labels: Vec<egui::Rect> = Vec::new();
         scene.pins_in(visible, &mut ids);
         for &i in &ids {
@@ -427,7 +456,7 @@ pub fn draw_board(
             let on_net = hl.net.is_some() && pin.net == hl.net;
             let on_hover_net = hl.hover_net.is_some() && pin.net == hl.hover_net;
             let mut color = if on_net {
-                pal.pin_selected
+                net_pin_color
             } else if settings.muted_nc && scene.is_nc(pin.net) {
                 pal.pin_nc
             } else if pin.net.is_none() {
@@ -437,14 +466,21 @@ pub fn draw_board(
             } else {
                 pal.pin
             };
+            let mut traced = false;
             if !on_net {
                 if let Some(tc) = hl.trace.and_then(|t| t.color_of(pin.net)) {
                     color = tc;
+                    traced = true;
                 }
             }
             if on_hover_net && !on_net {
                 color = pal.part_highlight;
             }
+            let alpha = if dim_others && !on_net && !traced && !on_hover_net {
+                alpha * DIMMED_PIN_ALPHA
+            } else {
+                alpha
+            };
             let color = fade(color, alpha);
             let geom = scene.pads[id.index()]
                 .as_ref()
@@ -597,17 +633,39 @@ fn draw_net_lines(
 ) {
     let board = &scene.board;
     let width = settings.trace.line_width.clamp(0.5, 6.0);
-    let seg = |a: Point, a_side: Side, b: Point, b_side: Side, color: Color32| {
+    let dashed = settings.trace.dashed;
+    let glow = settings.trace.glow && is_dark(pal.background);
+    let style = DashStyle::for_width(width, glow);
+    // Lines to pads on the far side: thinner, fainter, short dashes.
+    let hidden_style = DashStyle {
+        dash: 5.0,
+        gap: 4.0,
+        glow_width: 0.0,
+        width: (width - 0.2).max(0.5),
+        ..style
+    };
+    let mut batch = DashBatch::new();
+    let mut solid: Vec<Shape> = Vec::new();
+    let mut far_ends: Vec<(Pos2, Color32)> = Vec::new();
+    let clip = xf.viewport;
+    let mut seg = |a: Point, a_side: Side, b: Point, b_side: Side, color: Color32| {
         let (pa, pb) = (xf.to_screen(a), xf.to_screen(b));
-        if a_side.visible_from(xf.side) && b_side.visible_from(xf.side) {
-            painter.line_segment([pa, pb], Stroke::new(width, color));
+        let (a_vis, b_vis) = (a_side.visible_from(xf.side), b_side.visible_from(xf.side));
+        if a_vis && b_vis {
+            if dashed {
+                batch.segment(pa, pb, color, &style, clip);
+            } else {
+                solid.push(Shape::line_segment([pa, pb], Stroke::new(width, color)));
+            }
         } else {
-            painter.extend(Shape::dashed_line(
-                &[pa, pb],
-                Stroke::new((width - 0.2).max(0.5), fade(color, 0.6)),
-                6.0,
-                5.0,
-            ));
+            batch.segment(pa, pb, fade(color, 0.6), &hidden_style, clip);
+            if dashed {
+                for (p, vis) in [(pa, a_vis), (pb, b_vis)] {
+                    if !vis && clip.contains(p) {
+                        far_ends.push((p, color));
+                    }
+                }
+            }
         }
     };
 
@@ -661,6 +719,12 @@ fn draw_net_lines(
                 seg(a.position, a.side, b.position, b.side, color);
             }
         }
+    }
+
+    painter.extend(solid);
+    batch.paint(painter);
+    for (p, color) in far_ends {
+        other_side_marker(painter, p, color, pal.background);
     }
 
     // Diamonds on the link parts the trace crossed.

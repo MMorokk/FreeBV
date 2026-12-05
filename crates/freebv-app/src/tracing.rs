@@ -135,3 +135,114 @@ pub fn butterfly_pairs(board: &Board, net: NetId) -> Vec<(Point, Point)> {
     }
     out
 }
+
+/// How easy a pad is to reach with a meter probe; lower is easier.
+/// Test points first, then the ends of two-pad parts (resistors,
+/// capacitors, inductors), then connectors and small parts, and IC pins
+/// last. Bigger pads beat smaller ones, the top side beats the bottom.
+fn probe_cost(scene: &Scene, pin: PinId) -> (u8, u8, i64) {
+    let board = &scene.board;
+    let p = board.pin(pin);
+    let info = &scene.parts[p.part.index()];
+    let prefix = info.prefix.as_str();
+    let kind = if matches!(prefix, "TP" | "PP" | "TPT" | "T") && info.pin_count <= 2
+        || info.pin_count == 1
+    {
+        0
+    } else if info.pin_count == 2
+        && matches!(
+            prefix,
+            "R" | "C" | "L" | "FB" | "D" | "F" | "PR" | "PC" | "PL" | "PD"
+        )
+    {
+        1
+    } else if info.pin_count == 2 || prefix.starts_with('J') || prefix.starts_with("CN") {
+        2
+    } else if info.pin_count <= 8 {
+        3
+    } else {
+        4
+    };
+    let side = match p.side {
+        Side::Top | Side::Both => 0,
+        Side::Bottom => 1,
+    };
+    // Bigger pads first: negate the size, in hundredths of a mil.
+    let size = -(scene.pin_extent[pin.index()].max(scene.pin_radius[pin.index()]) * 100.0) as i64;
+    (kind, side, size)
+}
+
+/// The `limit` easiest pads of `net` to probe, easiest first. Linear in
+/// the net's size, so it can run every frame.
+pub fn probe_points(scene: &Scene, net: NetId, limit: usize) -> Vec<PinId> {
+    let mut keyed: Vec<((u8, u8, i64), usize, PinId)> = scene
+        .board
+        .net(net)
+        .pins
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| (probe_cost(scene, p), i, p))
+        .collect();
+    if limit < keyed.len() {
+        keyed.select_nth_unstable(limit);
+        keyed.truncate(limit);
+    }
+    keyed.sort_unstable();
+    keyed.into_iter().map(|(_, _, p)| p).collect()
+}
+
+/// A few words on why a pad is easy or hard to probe.
+pub fn probe_hint(scene: &Scene, pin: PinId) -> &'static str {
+    match probe_cost(scene, pin).0 {
+        0 => "test point",
+        1 => "passive",
+        2 => "2-pad part",
+        3 => "small part",
+        _ => "IC pin",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freebv_core::{BoardBuilder, PartSpec, PinSpec};
+    use std::path::PathBuf;
+
+    #[test]
+    fn probe_points_rank_test_pads_and_passives_first() {
+        let mut b = BoardBuilder::new();
+        let u = b.add_part(PartSpec::new("U1", Side::Top));
+        for i in 0..10 {
+            b.add_pin(
+                u,
+                PinSpec::at(Point::new(i as f64 * 20.0, 0.0)).net(if i == 3 { "V" } else { "X" }),
+            );
+        }
+        let c = b.add_part(PartSpec::new("C7", Side::Bottom));
+        b.add_pin(c, PinSpec::at(Point::new(0.0, 200.0)).net("V"));
+        b.add_pin(c, PinSpec::at(Point::new(40.0, 200.0)).net("Y"));
+        let r = b.add_part(PartSpec::new("R2", Side::Top));
+        b.add_pin(r, PinSpec::at(Point::new(0.0, 300.0)).net("V"));
+        b.add_pin(r, PinSpec::at(Point::new(40.0, 300.0)).net("Z"));
+        let tp = b.add_part(PartSpec::new("TP5", Side::Bottom));
+        b.add_pin(tp, PinSpec::at(Point::new(0.0, 400.0)).net("V"));
+        let scene = Scene::new(
+            b.finish(),
+            PathBuf::from("t"),
+            freebv_formats::Format::GenCad,
+        );
+        let net = scene.board.find_net("V").unwrap();
+        let names: Vec<&str> = probe_points(&scene, net, 10)
+            .into_iter()
+            .map(|p| scene.board.part(scene.board.pin(p).part).name.as_str())
+            .collect();
+        // Test pad, then the top-side resistor before the bottom capacitor,
+        // then the IC.
+        assert_eq!(names, ["TP5", "R2", "C7", "U1"]);
+        assert_eq!(probe_points(&scene, net, 2).len(), 2);
+        assert_eq!(
+            probe_hint(&scene, probe_points(&scene, net, 1)[0]),
+            "test point"
+        );
+    }
+}

@@ -347,6 +347,14 @@ pub struct TraceSettings {
     /// In butterfly view, join the selected net's pads across the two
     /// halves.
     pub butterfly_links: bool,
+    /// Draw net lines dashed, with a soft glow on dark themes.
+    pub dashed: bool,
+    /// Soft underlay below dashed lines (dark themes only).
+    pub glow: bool,
+    /// Pads of the selected net take the net line colour.
+    pub pins_match_lines: bool,
+    /// Fade pads that are not on the selected or traced nets.
+    pub dim_others: bool,
 }
 
 impl Default for TraceSettings {
@@ -362,6 +370,10 @@ impl Default for TraceSettings {
             max_ohms: r.max_ohms,
             jumpers: r.jumpers,
             butterfly_links: true,
+            dashed: true,
+            glow: true,
+            pins_match_lines: true,
+            dim_others: true,
         }
     }
 }
