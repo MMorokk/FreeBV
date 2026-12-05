@@ -226,7 +226,10 @@ pub struct Downloaded {
 
 impl Downloaded {
     pub fn first(&self, pred: impl Fn(FileKind) -> bool) -> Option<&PathBuf> {
-        self.files.iter().find(|(f, _)| pred(f.kind)).map(|(_, p)| p)
+        self.files
+            .iter()
+            .find(|(f, _)| pred(f.kind))
+            .map(|(_, p)| p)
     }
 }
 

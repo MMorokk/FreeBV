@@ -1166,7 +1166,11 @@ impl ServersUi {
         self.busy() || self.admin.test_busy() || self.browse.test_busy()
     }
     pub(crate) fn test_page(&mut self, devices: bool) {
-        self.page = if devices { Page::Devices } else { Page::Account };
+        self.page = if devices {
+            Page::Devices
+        } else {
+            Page::Account
+        };
     }
     pub(crate) fn test_open_device(&mut self, name: &str) -> bool {
         match self.current().cloned() {

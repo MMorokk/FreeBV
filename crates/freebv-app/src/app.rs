@@ -1539,7 +1539,11 @@ impl FreeBv {
             .enumerate()
             .filter(|(_, s)| s.token.is_some())
             .map(|(i, s)| {
-                let name = if s.name.is_empty() { &s.address } else { &s.name };
+                let name = if s.name.is_empty() {
+                    &s.address
+                } else {
+                    &s.name
+                };
                 (i, name.clone())
             })
             .collect();
