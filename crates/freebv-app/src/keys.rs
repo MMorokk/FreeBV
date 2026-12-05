@@ -37,13 +37,15 @@ pub enum Command {
     TraceDepth,
     Constellation,
     RecordMeter,
+    WalkNext,
+    WalkPrevious,
     GuidePrevious,
     GuideNext,
     ClearSelection,
 }
 
 impl Command {
-    pub const ALL: [Command; 25] = [
+    pub const ALL: [Command; 27] = [
         Command::Open,
         Command::Search,
         Command::Multisearch,
@@ -66,6 +68,8 @@ impl Command {
         Command::TraceDepth,
         Command::Constellation,
         Command::RecordMeter,
+        Command::WalkNext,
+        Command::WalkPrevious,
         Command::GuidePrevious,
         Command::GuideNext,
         Command::ClearSelection,
@@ -95,6 +99,8 @@ impl Command {
             Command::TraceDepth => "Net tracing: 0 to 3 links deep",
             Command::Constellation => "Net lines: web / constellation",
             Command::RecordMeter => "Record the meter reading on the net",
+            Command::WalkNext => "Walk: next net",
+            Command::WalkPrevious => "Walk: previous net",
             Command::GuidePrevious => "Guide: previous step",
             Command::GuideNext => "Guide: next step",
             Command::ClearSelection => "Clear the selection",
@@ -148,6 +154,8 @@ impl Command {
             Command::TraceDepth => vec![plain(Key::T)],
             Command::Constellation => vec![plain(Key::C)],
             Command::RecordMeter => vec![plain(Key::R)],
+            Command::WalkNext => vec![plain(Key::N)],
+            Command::WalkPrevious => vec![Binding::new(Modifiers::SHIFT, Key::N)],
             Command::GuidePrevious => vec![plain(Key::OpenBracket)],
             Command::GuideNext => vec![plain(Key::CloseBracket)],
             Command::ClearSelection => vec![plain(Key::Escape)],

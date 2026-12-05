@@ -33,6 +33,7 @@ mod keys;
 mod library_ui;
 mod meter;
 mod notes;
+mod readings_ui;
 mod render;
 mod scene;
 mod schematic;

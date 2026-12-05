@@ -112,6 +112,13 @@ pub enum Action {
     ImportPackDialog,
     ImportPack(PathBuf),
     ExportCsv,
+    EditReadings(crate::notes::ReadingsEdit),
+    ShowReadingSets,
+    /// Save one reading set as a pack.
+    ExportSet(freebv_store::Id),
+    WalkStart(crate::readings_ui::WalkKind),
+    WalkStep(i32),
+    WalkStop,
     ShowGuides,
     /// Move through the open guide's steps.
     GuideStep(i32),
@@ -261,7 +268,7 @@ pub struct FreeBv {
     pub device: crate::device_ui::DeviceUi,
     pub guides: crate::guides_ui::GuidesUi,
     /// Text typed into the reading boxes, per quantity.
-    reading_input: [String; 7],
+    pub readings_ui: crate::readings_ui::ReadingsUi,
     /// A PDF given together with a board that is still loading: it becomes
     /// that board's schematic once the board is in.
     pdf_for_board: Option<PathBuf>,
@@ -347,7 +354,7 @@ impl Default for FreeBv {
             jobs: Default::default(),
             device: Default::default(),
             guides: Default::default(),
-            reading_input: Default::default(),
+            readings_ui: Default::default(),
             title: String::new(),
             pdf_for_board: None,
             pdf_without_board: false,
@@ -928,12 +935,12 @@ impl FreeBv {
                 };
                 match live {
                     Some(l) if l.stable && !l.stale => {
+                        // The meter's unit wins when it cannot be the chosen
+                        // quantity (Ω while set to diode).
+                        let chosen = self.settings.meter.quantity;
                         let q = match l.unit {
-                            Some(Quantity::Resistance) => Quantity::Resistance,
-                            _ if self.settings.meter.quantity == Quantity::Resistance => {
-                                Quantity::Voltage
-                            }
-                            _ => self.settings.meter.quantity,
+                            Some(h) if !chosen.accepts(Some(h)) => h,
+                            _ => chosen,
                         };
                         self.notes.record(scene, net, q, l.value, Source::Meter);
                         self.meter.flash_at = Some(now);
@@ -944,6 +951,7 @@ impl FreeBv {
                             scene.board.net(net).name
                         );
                         self.toast(ctx, msg);
+                        self.walk_recorded(ctx, net);
                     }
                     Some(_) => self.toast(ctx, "The meter reading is not stable yet"),
                     None => self.toast(ctx, "No meter reading (Settings > Multimeter)"),
@@ -957,6 +965,7 @@ impl FreeBv {
                 if let Some(scene) = &self.scene {
                     self.notes
                         .record(scene, net, quantity, value, Source::Manual);
+                    self.walk_recorded(ctx, net);
                 }
             }
             Action::ClearReading { net, quantity } => {
@@ -1188,6 +1197,70 @@ impl FreeBv {
                 self.device
                     .spawn("Importing pack…", crate::device_ui::import_job(store, p));
             }
+            Action::EditReadings(edit) => {
+                self.notes.edit_readings(self.scene.as_ref(), edit);
+            }
+            Action::ShowReadingSets => self.readings_ui.sets_open = !self.readings_ui.sets_open,
+            Action::ExportSet(id) => {
+                let (Some(scene), Some(board)) = (&self.scene, self.notes.state.records.board)
+                else {
+                    return;
+                };
+                if self.headless || self.device.busy().is_some() {
+                    return;
+                }
+                let set_name = self
+                    .notes
+                    .state
+                    .records
+                    .set(id)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                let name = format!(
+                    "{} - {}.fbvpack",
+                    scene.path.file_stem().unwrap_or_default().to_string_lossy(),
+                    freebv_store::proto::safe_file_name(&set_name)
+                );
+                let Some(dest) = rfd::FileDialog::new()
+                    .set_file_name(&name)
+                    .add_filter("FreeBV pack", &["fbvpack"])
+                    .save_file()
+                else {
+                    return;
+                };
+                let spec = freebv_store::packs::Export {
+                    boards: vec![(board, self.notes.state.records.only_sets(&[id]))],
+                    ..Default::default()
+                };
+                self.device.spawn(
+                    "Exporting reading set…",
+                    crate::device_ui::export_job(spec, dest),
+                );
+            }
+            Action::WalkStart(kind) => {
+                let Some(scene) = &self.scene else { return };
+                let nets = crate::readings_ui::walk_nets(kind, scene, &self.notes);
+                if nets.is_empty() {
+                    let msg = match kind {
+                        crate::readings_ui::WalkKind::Unmeasured => {
+                            "Nothing to walk: pick a reference set with readings this set lacks"
+                        }
+                        _ => "No nets to walk",
+                    };
+                    self.toast(ctx, msg);
+                    return;
+                }
+                self.readings_ui.walk = Some(crate::readings_ui::Walk { kind, nets, pos: 0 });
+                self.walk_show(ctx);
+            }
+            Action::WalkStep(d) => {
+                if let Some(w) = self.readings_ui.walk.as_mut() {
+                    let n = w.nets.len() as i64;
+                    w.pos = (w.pos as i64 + d as i64).clamp(0, n - 1) as usize;
+                    self.walk_show(ctx);
+                }
+            }
+            Action::WalkStop => self.readings_ui.walk = None,
             Action::ExportCsv => {
                 let Some(scene) = &self.scene else { return };
                 if self.headless {
@@ -1377,6 +1450,18 @@ impl FreeBv {
         );
         self.actions.extend(dev_acts);
         self.device_task(&ctx);
+        let mut r_acts = Vec::new();
+        let jobs = std::mem::take(&mut self.jobs.jobs);
+        self.readings_ui
+            .sets_window(&ctx, &self.notes, &jobs, &mut r_acts);
+        self.jobs.jobs = jobs;
+        if let Some(scene) = &self.scene {
+            self.readings_ui
+                .walk_bar(&ctx, scene, &self.notes, &mut r_acts);
+            self.readings_ui
+                .quick_window(&ctx, scene, self.settings.meter.quantity, &mut r_acts);
+        }
+        self.actions.extend(r_acts);
         let mut guide_acts = Vec::new();
         let board_name = self.scene.as_ref().map(|s| s.file_name());
         self.guides
@@ -1690,6 +1775,52 @@ impl FreeBv {
         }
     }
 
+    /// Selects the walk's current net and centres a pin to probe.
+    fn walk_show(&mut self, ctx: &egui::Context) {
+        let (Some(scene), Some(net)) = (
+            &self.scene,
+            self.readings_ui.walk.as_ref().and_then(|w| w.current()),
+        ) else {
+            return;
+        };
+        let pin = crate::readings_ui::probe_pin(scene, net);
+        self.apply(ctx, Action::SelectNet(net));
+        if let Some(p) = pin {
+            self.apply(ctx, Action::CentrePin(p));
+        }
+    }
+
+    /// After a reading on `net`: a walk standing on it moves on.
+    fn walk_recorded(&mut self, ctx: &egui::Context, net: NetId) {
+        let Some(w) = self.readings_ui.walk.as_mut() else {
+            return;
+        };
+        if w.current() != Some(net) {
+            return;
+        }
+        if w.pos + 1 >= w.nets.len() {
+            self.readings_ui.walk = None;
+            self.toast(ctx, "Walk finished: every net has a reading");
+        } else {
+            w.pos += 1;
+            self.walk_show(ctx);
+        }
+    }
+
+    /// The net under the pointer on the board, if clicking it would select
+    /// it.
+    fn hovered_net(&self) -> Option<NetId> {
+        let scene = self.scene.as_ref()?;
+        let b = &scene.board;
+        let net = match self.hover_board? {
+            Item::Pin(p) => b.pin(p).net,
+            Item::Nail(n) => b.nails[n].net,
+            Item::Via(v) => b.vias[v].net,
+            Item::Part(_) => None,
+        }?;
+        (!scene.is_ground(Some(net)) && !scene.is_nc(Some(net))).then_some(net)
+    }
+
     /// Handles a finished pack import or export.
     fn device_task(&mut self, ctx: &egui::Context) {
         if self.device.busy().is_some() {
@@ -1797,6 +1928,22 @@ impl FreeBv {
             }
         }
         let loaded = self.scene.is_some();
+        // A value typed with the pointer over a net opens the quick entry
+        // box with that first character.
+        if loaded && !typing && self.readings_ui.quick.is_none() {
+            if let (Some(net), Some(text), Some(at)) = (
+                self.hovered_net(),
+                crate::readings_ui::typed_value_start(ctx),
+                ctx.input(|i| i.pointer.hover_pos()),
+            ) {
+                self.readings_ui.quick = Some(crate::readings_ui::Quick {
+                    net,
+                    text,
+                    at,
+                    focus: true,
+                });
+            }
+        }
         let s = &self.settings;
         let vp = self.active_vp.unwrap_or(self.main_vp).0;
         let hover = ctx.input(|i| i.pointer.hover_pos());
@@ -1857,6 +2004,8 @@ impl FreeBv {
                 Command::TraceDepth => Action::CycleTraceDepth,
                 Command::Constellation => Action::ToggleConstellation,
                 Command::RecordMeter => Action::RecordMeter,
+                Command::WalkNext => Action::WalkStep(1),
+                Command::WalkPrevious => Action::WalkStep(-1),
                 Command::ClearSelection => Action::ClearSelection,
             });
         }
@@ -2126,6 +2275,42 @@ impl FreeBv {
                         .clicked()
                     {
                         self.actions.push(Action::ClearSelection);
+                    }
+                });
+                ui.menu_button("Readings", |ui| {
+                    let loaded = self.scene.is_some();
+                    if ui.add_enabled(loaded, egui::Button::new("Reading sets…")).clicked() {
+                        self.actions.push(Action::ShowReadingSets);
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Walk: step through nets, N for next").small().weak());
+                    if ui.add_enabled(loaded, egui::Button::new("Walk power rails")).clicked() {
+                        self.actions.push(Action::WalkStart(crate::readings_ui::WalkKind::PowerRails));
+                    }
+                    let part = self.sel.parts.first().copied();
+                    let label = match (&self.scene, part) {
+                        (Some(sc), Some(p)) => format!("Walk pins of {}", sc.board.part(p).name),
+                        _ => "Walk pins of the selected part".to_string(),
+                    };
+                    if ui.add_enabled(part.is_some(), egui::Button::new(label)).clicked() {
+                        if let Some(p) = part {
+                            self.actions.push(Action::WalkStart(crate::readings_ui::WalkKind::PartPins(p)));
+                        }
+                    }
+                    if ui
+                        .add_enabled(loaded && self.notes.state.reference().is_some(), egui::Button::new("Walk nets still to measure"))
+                        .on_hover_text("Nets the reference set has and this set does not yet")
+                        .clicked()
+                    {
+                        self.actions.push(Action::WalkStart(crate::readings_ui::WalkKind::Unmeasured));
+                    }
+                    if ui.add_enabled(self.readings_ui.walk.is_some(), egui::Button::new("Stop walking")).clicked() {
+                        self.actions.push(Action::WalkStop);
+                    }
+                    ui.separator();
+                    let has = self.notes.state.records.live_readings().next().is_some();
+                    if ui.add_enabled(loaded && has, egui::Button::new("Export readings (CSV)…")).clicked() {
+                        self.actions.push(Action::ExportCsv);
                     }
                 });
                 ui.menu_button("Schematic", |ui| {
@@ -3140,7 +3325,7 @@ impl FreeBv {
                     }
                 });
                 notes_block(ui, &self.notes, Target::net(&n.name), &mut acts);
-                readings_block(ui, &self.notes, &mut self.reading_input, net, &n.name, &mut acts);
+                self.readings_ui.panel(ui, &self.notes, &mut self.settings.meter.quantity, net, &n.name, &mut acts);
                 if let Some(pin) = self.sel.pin.filter(|p| board.pin(*p).net == Some(net)) {
                     let pn = board.pin(pin);
                     let t = Target::pin(&board.part(pn.part).name, &pn.number);
@@ -4353,75 +4538,6 @@ fn notes_block(ui: &mut egui::Ui, notes: &Notes, target: Target, acts: &mut Vec<
     {
         acts.push(Action::AddNote(target));
     }
-}
-
-/// The net's latest readings, with boxes to type new ones.
-fn readings_block(
-    ui: &mut egui::Ui,
-    notes: &Notes,
-    input: &mut [String; 7],
-    net: NetId,
-    name: &str,
-    acts: &mut Vec<Action>,
-) {
-    let target = Target::net(name);
-    let latest = notes.state.latest(&target);
-    egui::CollapsingHeader::new(if latest.is_empty() {
-        "Readings".to_string()
-    } else {
-        format!("Readings ({})", latest.len())
-    })
-    .id_salt("readings")
-    .default_open(!latest.is_empty())
-    .show(ui, |ui| {
-        egui::Grid::new("readings-grid")
-            .num_columns(4)
-            .show(ui, |ui| {
-                for (qi, q) in Quantity::ALL.into_iter().enumerate() {
-                    ui.label(q.label());
-                    match latest.iter().find(|m| m.quantity == q) {
-                        Some(m) => {
-                            ui.label(RichText::new(q.format(m.value)).monospace().strong())
-                                .on_hover_text(format!("From {:?}", m.source).to_lowercase());
-                        }
-                        None => {
-                            ui.label(RichText::new("—").weak());
-                        }
-                    }
-                    let r = ui.add_sized(
-                        [64.0, 20.0],
-                        egui::TextEdit::singleline(&mut input[qi]).hint_text(q.hint()),
-                    );
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    let parsed =
-                        freebv_store::parse_reading(&input[qi]).filter(|(_, u)| q.accepts(*u));
-                    ui.horizontal(|ui| {
-                        let save = ui
-                            .add_enabled(parsed.is_some(), egui::Button::new("Save").small())
-                            .on_disabled_hover_text("Type a value such as 0.45, 452mV, 1.2k or OL")
-                            .clicked();
-                        if (save || enter) && parsed.is_some() {
-                            let (value, _) = parsed.unwrap_or_default();
-                            acts.push(Action::RecordReading {
-                                net,
-                                quantity: q,
-                                value,
-                            });
-                            input[qi].clear();
-                        }
-                        if latest.iter().any(|m| m.quantity == q)
-                            && ui
-                                .small_button("Clear")
-                                .on_hover_text("Forget this reading")
-                                .clicked()
-                        {
-                            acts.push(Action::ClearReading { net, quantity: q });
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-    });
 }
 
 /// Colour pickers for the custom board theme.
@@ -5868,6 +5984,100 @@ mod tests {
     }
 
     #[test]
+    fn reference_sets_colour_and_walks() {
+        let Some(path) = fixtures()
+            .into_iter()
+            .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        else {
+            return;
+        };
+        let ctx = egui::Context::default();
+        let frame = |app: &mut FreeBv| {
+            let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.open(path);
+        run_until_loaded(&mut app, &ctx);
+        let net = app.scene.as_ref().unwrap().board.find_net("+3V3").unwrap();
+        use crate::notes::ReadingsEdit as E;
+        use freebv_store::SetKind;
+
+        // Known-good values first.
+        app.actions.push(Action::EditReadings(E::NewSet(
+            "Known-good".into(),
+            SetKind::Reference,
+        )));
+        app.actions.push(Action::RecordReading {
+            net,
+            quantity: Quantity::Diode,
+            value: 0.40,
+        });
+        frame(&mut app);
+        let good = app.notes.state.reference_set.expect("reference picked");
+        // Then this repair: 30%+ off is bad.
+        app.actions.push(Action::EditReadings(E::NewSet(
+            "Job 1".into(),
+            SetKind::Repair,
+        )));
+        app.actions.push(Action::RecordReading {
+            net,
+            quantity: Quantity::Diode,
+            value: 0.60,
+        });
+        frame(&mut app);
+        assert_eq!(app.notes.state.reference_set, Some(good));
+        let m = app.notes.readings.get(&net).unwrap();
+        assert_eq!(m.deviation, Some(freebv_store::Deviation::Bad));
+        assert!(m.label.contains("+50%"), "{}", m.label);
+        // A different power state does not compare.
+        app.actions.push(Action::EditReadings(E::State(Some(
+            freebv_store::PowerState::On,
+        ))));
+        app.actions.push(Action::RecordReading {
+            net,
+            quantity: Quantity::Voltage,
+            value: 3.3,
+        });
+        frame(&mut app);
+        assert_eq!(
+            app.notes.readings.get(&net).unwrap().deviation,
+            Some(freebv_store::Deviation::Bad)
+        );
+        // Comparing with nothing clears the colours, and stays that way.
+        app.actions.push(Action::EditReadings(E::Reference(None)));
+        frame(&mut app);
+        assert_eq!(app.notes.readings.get(&net).unwrap().deviation, None);
+
+        // Walk the power rails: each reading moves on to the next net.
+        app.actions
+            .push(Action::WalkStart(crate::readings_ui::WalkKind::PowerRails));
+        frame(&mut app);
+        let walk = app.readings_ui.walk.clone().expect("walking");
+        assert!(walk.nets.len() >= 2, "{:?}", walk.nets);
+        let first = walk.nets[0];
+        assert_eq!(app.sel.net, Some(first));
+        app.actions.push(Action::RecordReading {
+            net: first,
+            quantity: Quantity::Diode,
+            value: 0.5,
+        });
+        frame(&mut app);
+        assert_eq!(app.readings_ui.walk.as_ref().unwrap().pos, 1);
+        assert_eq!(app.sel.net, Some(walk.nets[1]));
+        frame(&mut app);
+        app.actions.push(Action::WalkStep(-1));
+        frame(&mut app);
+        assert_eq!(app.sel.net, Some(first));
+        app.actions.push(Action::WalkStop);
+        frame(&mut app);
+        assert!(app.readings_ui.walk.is_none());
+    }
+
+    #[test]
     fn readings_from_the_panel_and_the_meter() {
         let Some(path) = fixtures()
             .into_iter()
@@ -5919,7 +6129,7 @@ mod tests {
         });
         frame(&mut app, vec![]);
         assert_eq!(
-            app.notes.readings.get(&net).map(String::as_str),
+            app.notes.readings.get(&net).map(|m| m.label.as_str()),
             Some("R OL")
         );
 
@@ -5934,7 +6144,7 @@ mod tests {
         frame(&mut app, vec![]);
         frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
         assert_eq!(app.notes.state.records.live_readings().count(), 2);
-        let label = app.notes.readings.get(&net).unwrap();
+        let label = &app.notes.readings.get(&net).unwrap().label;
         assert_eq!(label, "D 452 mV  R OL");
 
         app.actions.push(Action::ClearReading {
@@ -5942,7 +6152,7 @@ mod tests {
             quantity: Quantity::Resistance,
         });
         frame(&mut app, vec![]);
-        assert_eq!(app.notes.readings.get(&net).unwrap(), "D 452 mV");
+        assert_eq!(app.notes.readings.get(&net).unwrap().label, "D 452 mV");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

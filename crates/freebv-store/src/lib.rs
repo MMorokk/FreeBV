@@ -86,6 +86,9 @@ pub struct BoardState {
     /// The set readings are compared against.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_set: Option<Id>,
+    /// The user chose to compare with nothing.
+    #[serde(skip_serializing_if = "is_false")]
+    pub no_reference: bool,
     pub entry: EntryDefaults,
 }
 
@@ -174,7 +177,7 @@ impl BoardState {
                 .or_else(|| self.records.live_sets().max_by_key(|s| s.meta.created_ms))
                 .map(|s| s.id);
         }
-        if self.reference().is_none() {
+        if self.reference().is_none() && !self.no_reference {
             self.reference_set = self
                 .records
                 .live_sets()
@@ -200,7 +203,8 @@ impl BoardState {
         match kind {
             SetKind::Repair => self.active_set = Some(id),
             SetKind::Reference => {
-                if self.reference_set.is_none() {
+                if self.reference().is_none() {
+                    self.no_reference = false;
                     self.reference_set = Some(id);
                 }
                 self.active_set = Some(id);
@@ -272,6 +276,10 @@ impl BoardState {
             && self.device.is_none()
             && self.records.is_empty()
     }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Seconds since the Unix epoch.
