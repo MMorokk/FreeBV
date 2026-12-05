@@ -43,6 +43,7 @@ mod render;
 mod scene;
 mod schematic;
 mod search;
+mod server_devices;
 mod servers_ui;
 mod settings;
 #[cfg(test)]

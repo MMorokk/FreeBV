@@ -15,6 +15,10 @@ use crate::app::Action;
 pub enum TaskResult {
     Exported(PathBuf),
     Imported(Box<Imported>),
+    /// A device opened from a server.
+    Downloaded(Box<crate::server_devices::Downloaded>),
+    /// A device sent to a server; the message says where.
+    Uploaded(String),
     Failed(String),
 }
 
@@ -27,6 +31,9 @@ pub struct DeviceUi {
     dirty: bool,
     pub error: Option<String>,
     task: Option<(String, Receiver<TaskResult>)>,
+    /// Upload form: index into the signed-in servers, and who may see it.
+    upload_to: usize,
+    upload_public: bool,
 }
 
 impl DeviceUi {
@@ -138,6 +145,7 @@ impl DeviceUi {
         store: Option<&Store>,
         board: Option<&Path>,
         sch: Option<&Path>,
+        servers: &[(usize, String)],
         acts: &mut Vec<Action>,
     ) {
         if !self.open {
@@ -276,6 +284,41 @@ impl DeviceUi {
                         acts.push(Action::DeleteDevice);
                     }
                 });
+                ui.separator();
+                ui.strong("Share on a server");
+                if servers.is_empty() {
+                    ui.label(
+                        RichText::new("Sign in to a server (File > Servers…) to upload this device.")
+                            .weak(),
+                    );
+                } else {
+                    let pick = self.upload_to.min(servers.len() - 1);
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("upload-server")
+                            .selected_text(&servers[pick].1)
+                            .width(160.0)
+                            .show_ui(ui, |ui| {
+                                for (i, (_, name)) in servers.iter().enumerate() {
+                                    ui.selectable_value(&mut self.upload_to, i, name);
+                                }
+                            });
+                        ui.radio_value(&mut self.upload_public, false, "Private")
+                            .on_hover_text("Only you can see it; counts toward your private space");
+                        ui.radio_value(&mut self.upload_public, true, "Public")
+                            .on_hover_text("Everyone on the server can find and open it");
+                        let busy = self.task.is_some();
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Upload"))
+                            .on_hover_text("Sends only the files the server doesn't have yet. Notes and readings stay on this computer for now.")
+                            .clicked()
+                        {
+                            acts.push(Action::UploadDevice {
+                                server: servers[pick].0,
+                                public: self.upload_public,
+                            });
+                        }
+                    });
+                }
                 if changed || (self.dirty && lost_focus) {
                     if self.dirty {
                         d.meta.touch();

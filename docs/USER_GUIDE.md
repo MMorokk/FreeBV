@@ -310,7 +310,24 @@ click **Send request**, then come back later and click **Check now**.
 token in its log. Add the server, choose **First setup**, paste the token
 and pick your admin username and password.
 
-**Two-factor sign-in.** Under your account, enter your password and click
+**Finding and opening devices.** Once signed in, the server's **Devices**
+page lists what you may open: everything public on the server and your own
+private devices. Type a name, board number or tag and press Enter, or tick
+**Only mine**. **Open** downloads the device's files (only those not on this
+computer yet; each is checked against its hash) and opens the first
+boardview with its schematic. The device is saved on this computer too, so
+it opens offline next time.
+
+![A server's devices](screenshots/guide-server-devices.png)
+
+**Uploading a device.** Open a board and its **Device…** window, check the
+licence of each file, then under **Share on a server** pick the server,
+**Private** (only you) or **Public** (everyone on the server), and click
+**Upload**. Only files the server doesn't have yet are sent. Uploading the
+same device again updates it. Notes and readings stay on your computer for
+now; sharing them comes with server sync.
+
+**Two-factor sign-in.** Under your account (the **Account** page), enter your password and click
 **Set up…**, scan the QR code with an authenticator app (Aegis, 2FAS, Google
 Authenticator, …) and enter the code it shows. Servers usually require it
 for admin work.

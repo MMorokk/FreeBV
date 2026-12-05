@@ -163,24 +163,7 @@ pub fn import(store: &Store, r: impl Read, limits: &Limits) -> Result<Imported, 
     let mut out = sink.out;
     if let Some(d) = &manifest.device {
         out.device = Some(store.merge_device(d.clone())?);
-        // Boards of the device now point at it.
-        for f in d.boardviews() {
-            let path = store.state_path_for(&f.blob);
-            let mut st: BoardState = fs::read(&path)
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
-            if st.device.is_none() {
-                st.device = Some(d.id);
-                st.records.board = Some(f.blob);
-                if st.file_name.is_empty() {
-                    st.file_name = freebv_proto::safe_file_name(&f.name);
-                }
-                st.version = crate::FORMAT_VERSION;
-                let json = serde_json::to_vec_pretty(&st).map_err(io::Error::other)?;
-                write_atomic(&path, &json)?;
-            }
-        }
+        store.link_boards(d)?;
     }
     out.manifest = Some(manifest);
     Ok(out)
