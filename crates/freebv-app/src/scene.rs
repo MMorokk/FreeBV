@@ -49,11 +49,17 @@ pub struct PadGeom {
     /// Fill triangles. A single fan when the outline is convex.
     pub triangles: Vec<[Point; 3]>,
     pub convex: bool,
+    /// Plain outline without rounded corners, for when the rounding is
+    /// too small to see (fewer triangles zoomed out). Empty when `outline`
+    /// has no rounding.
+    pub sharp: Vec<Point>,
+    /// Size of the rounded corners, board units.
+    pub corner: f64,
 }
 
 impl PadGeom {
     fn new(shape: &PadShape, center: Point) -> Option<PadGeom> {
-        let outline = shape.outline(center);
+        let outline = shape.display_outline(center);
         if outline.len() < 3 {
             return None;
         }
@@ -63,10 +69,19 @@ impl PadGeom {
         } else {
             ear_clip(&outline)
         };
+        let (sharp, corner) = match *shape {
+            PadShape::Rect { width, height, .. } if outline.len() > 4 => (
+                shape.outline(center),
+                width.min(height) * PadShape::G2_CORNER,
+            ),
+            _ => (Vec::new(), 0.0),
+        };
         Some(PadGeom {
             outline,
             triangles,
             convex,
+            sharp,
+            corner,
         })
     }
 }

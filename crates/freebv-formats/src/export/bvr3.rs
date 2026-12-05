@@ -86,6 +86,18 @@ pub fn write(board: &Board) -> String {
             if let Some(net) = board.pin_net_name(pin_id) {
                 let _ = writeln!(out, "      PIN_NET {}", token(net));
             }
+            if let Some(shape) = pin
+                .shape
+                .as_ref()
+                .filter(|s| !matches!(s, freebv_core::PadShape::Circle { .. }))
+            {
+                let pts: Vec<String> = shape
+                    .outline(freebv_core::Point::default())
+                    .iter()
+                    .map(|p| format!("{} {}", num(p.x), num(p.y)))
+                    .collect();
+                let _ = writeln!(out, "      PIN_OUTLINE_RELATIVE {}", pts.join(" "));
+            }
             out.push_str("   PIN_END\n");
         }
         out.push_str("PART_END\n");
