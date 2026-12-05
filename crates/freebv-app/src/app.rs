@@ -273,6 +273,8 @@ pub struct FreeBv {
     pub readings_ui: crate::readings_ui::ReadingsUi,
     pub photo_cache: crate::notes_ui::PhotoCache,
     pub notes_list: crate::notes_ui::NotesList,
+    /// Notes the board notes list counted last frame.
+    notes_shown: usize,
     /// A PDF given together with a board that is still loading: it becomes
     /// that board's schematic once the board is in.
     pdf_for_board: Option<PathBuf>,
@@ -361,6 +363,7 @@ impl Default for FreeBv {
             readings_ui: Default::default(),
             photo_cache: Default::default(),
             notes_list: Default::default(),
+            notes_shown: 0,
             title: String::new(),
             pdf_for_board: None,
             pdf_without_board: false,
@@ -3651,6 +3654,8 @@ impl FreeBv {
                 .live_notes()
                 .filter(|n| self.notes_list.matches(n))
                 .collect();
+            let first_note = total > 0 && self.notes_shown == 0;
+            self.notes_shown = total;
             egui::CollapsingHeader::new(if total == 0 {
                 "Notes on this board".to_string()
             } else if all.len() == total {
@@ -3660,6 +3665,8 @@ impl FreeBv {
             })
                 .id_salt("board-notes")
                 .default_open(total > 0)
+                // The first note on a board opens the list.
+                .open(first_note.then_some(true))
                 .show(ui, |ui| {
                         if total > 3 || !tags.is_empty() {
                             self.notes_list.filters(ui, &tags);
@@ -3694,7 +3701,10 @@ impl FreeBv {
                             let short: String = first.chars().take(80).collect();
                             let mut line = if more { format!("{short}…") } else { short };
                             if !note.photos.is_empty() {
-                                line.push_str(&format!("  📷{}", note.photos.len()));
+                                line.push_str(&match note.photos.len() {
+                                    1 => "  · 1 photo".to_string(),
+                                    n => format!("  · {n} photos"),
+                                });
                             }
                             ui.label(RichText::new(line).small())
                                 .on_hover_text(&note.text);

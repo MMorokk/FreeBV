@@ -568,7 +568,7 @@ impl SchematicPane {
                 self.set_page(self.page + 1);
             }
             ui.separator();
-            ui.toggle_value(&mut self.note_mode, "✎ Note")
+            ui.toggle_value(&mut self.note_mode, "Add note")
                 .on_hover_text("Draw a rectangle on the page to add a note there");
             if ui.button("Fit").on_hover_text("Fit the page").clicked() {
                 self.fit_page();
@@ -980,7 +980,7 @@ impl SchematicPane {
             painter.text(
                 tag.center(),
                 egui::Align2::CENTER_CENTER,
-                "✎",
+                "N",
                 egui::FontId::proportional(11.0),
                 Color32::BLACK,
             );

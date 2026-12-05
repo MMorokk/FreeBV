@@ -247,7 +247,7 @@ impl NotesList {
                     .hint_text("Search notes")
                     .desired_width(150.0),
             );
-            if !self.query.is_empty() && ui.small_button("✕").clicked() {
+            if !self.query.is_empty() && ui.small_button("×").clicked() {
                 self.query.clear();
             }
         });
