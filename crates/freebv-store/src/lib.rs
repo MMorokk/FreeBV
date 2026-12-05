@@ -1,11 +1,17 @@
 //! Per-board saved state for FreeBV: how the board was last viewed, its
-//! schematic, notes on parts, pins and nets, and measured values.
+//! schematic, notes, reading sets and readings.
 //!
 //! Everything lives in one central folder (see [`Store::default_dir`]), one
-//! JSON file per board, so board folders stay clean. A board's file is keyed
-//! by a hash of its file name and size: the state follows the board when the
-//! file is moved or copied, and two different boards that happen to share a
-//! generic name (`board.brd`) do not share notes.
+//! JSON file per board, so board folders stay clean.
+//!
+//! Format 2 keys a board's file by the BLAKE3 hash of the board file
+//! (`boards/<hash>.json`), the same id a FreeBV server uses, so state
+//! follows the exact file wherever it is copied. Format 1 keyed files by a
+//! hash of the file name and size; those files are migrated on load, and
+//! the name and size key stays as a fallback (`boards/<key>.alias` points
+//! to the hash) so a board whose bytes change keeps its notes.
+//!
+//! The records themselves are the shared [`freebv_proto`] types.
 
 use std::fs;
 use std::io;
@@ -14,232 +20,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub use freebv_proto::{
+    self as proto, deviation, parse_reading, BlobId, BoardRecords, Deviation, Id, Lead, Meta, Note,
+    PowerState, Quantity, Reading, ReadingSet, Record, SetKind, Source, Target,
+};
+
 pub mod guides;
 pub mod jobs;
 pub mod library;
+mod v1;
 
 /// Bumped when the file layout changes incompatibly.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
-/// What a note or a measurement is attached to. Items are named, not
-/// indexed, so state survives a parser change that reorders the board.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Target {
-    Part { part: String },
-    Pin { part: String, pin: String },
-    Net { net: String },
-}
-
-impl Target {
-    pub fn part(part: impl Into<String>) -> Target {
-        Target::Part { part: part.into() }
-    }
-
-    pub fn pin(part: impl Into<String>, pin: impl Into<String>) -> Target {
-        Target::Pin {
-            part: part.into(),
-            pin: pin.into(),
-        }
-    }
-
-    pub fn net(net: impl Into<String>) -> Target {
-        Target::Net { net: net.into() }
-    }
-
-    /// Short display name: `U7`, `U7.12`, `PP3V3_S5`.
-    pub fn label(&self) -> String {
-        match self {
-            Target::Part { part } => part.clone(),
-            Target::Pin { part, pin } => format!("{part}.{pin}"),
-            Target::Net { net } => net.clone(),
-        }
-    }
-
-    /// `part`, `pin` or `net`.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Target::Part { .. } => "part",
-            Target::Pin { .. } => "pin",
-            Target::Net { .. } => "net",
-        }
-    }
-}
-
-/// A free-text note on a board item.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Note {
-    pub target: Target,
-    pub text: String,
-    /// Seconds since the Unix epoch.
-    pub created: u64,
-    pub updated: u64,
-}
-
-/// What a meter reading measures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Quantity {
-    /// Diode-mode drop in volts, red lead on ground.
-    Diode,
-    Voltage,
-    Resistance,
-}
-
-impl Quantity {
-    pub const ALL: [Quantity; 3] = [Quantity::Diode, Quantity::Voltage, Quantity::Resistance];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Quantity::Diode => "Diode",
-            Quantity::Voltage => "Voltage",
-            Quantity::Resistance => "Resistance",
-        }
-    }
-
-    /// One letter for labels on the board.
-    pub fn letter(self) -> char {
-        match self {
-            Quantity::Diode => 'D',
-            Quantity::Voltage => 'V',
-            Quantity::Resistance => 'R',
-        }
-    }
-
-    /// Formats a value in this quantity's unit: `0.452 V`, `1.20 kΩ`.
-    /// `f64::INFINITY` is an open circuit, `OL`.
-    pub fn format(self, value: f64) -> String {
-        if value.is_infinite() {
-            return "OL".into();
-        }
-        match self {
-            Quantity::Diode | Quantity::Voltage => {
-                if value.abs() < 1.0 && value != 0.0 {
-                    format!("{:.0} mV", value * 1000.0)
-                } else {
-                    format!("{value:.3} V")
-                }
-            }
-            Quantity::Resistance => {
-                let (v, p) = if value >= 1e6 {
-                    (value / 1e6, "M")
-                } else if value >= 1e3 {
-                    (value / 1e3, "k")
-                } else {
-                    (value, "")
-                };
-                let digits = if v >= 100.0 {
-                    0
-                } else if v >= 10.0 {
-                    1
-                } else {
-                    2
-                };
-                format!("{v:.digits$} {p}Ω")
-            }
-        }
-    }
-}
-
-/// Parses a reading typed by hand or written by a meter program: `0.452`,
-/// `452mV`, `3.3 V`, `1.2k`, `47 Ω`, `10 kohm`, `OL`. Returns the value in
-/// volts or ohms, and the quantity when the unit says (a bare number or a
-/// volt reading could be diode mode, so `V` gives `Voltage` only as a
-/// hint). Open circuit is infinity.
-pub fn parse_reading(text: &str) -> Option<(f64, Option<Quantity>)> {
-    let t = text.trim();
-    let upper = t.to_ascii_uppercase();
-    if matches!(
-        upper.as_str(),
-        "OL" | "O.L" | "O.L." | "OPEN" | "OVER" | "-OL"
-    ) {
-        return Some((f64::INFINITY, None));
-    }
-    let num_end = t
-        .char_indices()
-        .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)))
-        .map_or(t.len(), |(i, _)| i);
-    let value: f64 = t[..num_end].parse().ok()?;
-    if !value.is_finite() {
-        return None;
-    }
-    let mut unit = t[num_end..].trim();
-    let mut mult = 1.0;
-    let mut chars = unit.chars();
-    let first = chars.next();
-    let rest = chars.as_str();
-    // A prefix letter counts only when something follows it or it is the
-    // whole unit (`1.2k`); a lone `m` is milli.
-    let prefix = match first {
-        Some('m') => Some(1e-3),
-        Some('u') | Some('µ') | Some('μ') => Some(1e-6),
-        Some('k') | Some('K') => Some(1e3),
-        Some('M') => Some(1e6),
-        _ => None,
-    };
-    if let Some(p) = prefix {
-        let lower_rest = rest.to_ascii_lowercase();
-        if rest.is_empty()
-            || rest.starts_with(['V', 'v', '\u{3a9}', '\u{2126}', 'R'])
-            || lower_rest.starts_with("ohm")
-        {
-            mult = p;
-            unit = rest;
-        }
-    }
-    let u = unit.to_ascii_lowercase();
-    let quantity = if u.starts_with('v') {
-        Some(Quantity::Voltage)
-    } else if u.starts_with(['\u{3c9}', '\u{2126}', '\u{3a9}']) || u.starts_with("ohm") || u == "r"
-    {
-        Some(Quantity::Resistance)
-    } else if u.is_empty() || u.starts_with("dc") {
-        None
-    } else {
-        return None;
-    };
-    Some((value * mult, quantity))
-}
-
-/// One recorded reading.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Measurement {
-    pub target: Target,
-    pub quantity: Quantity,
-    /// Volts or ohms; infinity for an open circuit (OL).
-    #[serde(with = "ol_float")]
-    pub value: f64,
-    /// Seconds since the Unix epoch.
-    pub taken: u64,
-    /// `manual` or `meter`.
-    pub source: String,
-}
-
-/// JSON has no infinity: store open circuit as the string "OL".
-mod ol_float {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
-        if v.is_finite() {
-            s.serialize_f64(*v)
-        } else {
-            s.serialize_str("OL")
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum V {
-            N(f64),
-            S(serde::de::IgnoredAny),
-        }
-        Ok(match V::deserialize(d)? {
-            V::N(n) => n,
-            V::S(_) => f64::INFINITY,
-        })
-    }
-}
+/// Name of the reading set made for readings taken before any set was
+/// chosen.
+pub const DEFAULT_SET_NAME: &str = "My readings";
 
 /// How the board was last shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +46,17 @@ pub struct ViewState {
     /// Looking at the bottom side.
     pub bottom: bool,
     pub butterfly: bool,
+}
+
+/// Context given to every new reading until changed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EntryDefaults {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<PowerState>,
+    pub lead: Lead,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub meter: String,
 }
 
 /// Everything FreeBV remembers about one board.
@@ -264,95 +71,180 @@ pub struct BoardState {
     pub last_path: Option<PathBuf>,
     pub view: Option<ViewState>,
     pub schematic: Option<PathBuf>,
-    pub notes: Vec<Note>,
-    /// Every reading taken, oldest first.
-    pub measurements: Vec<Measurement>,
+    /// The local device this board belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<Id>,
+    /// Notes, reading sets and readings (`board` is the file's hash).
+    #[serde(flatten)]
+    pub records: BoardRecords,
+    /// The set new readings go into.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_set: Option<Id>,
+    /// The set readings are compared against.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_set: Option<Id>,
+    pub entry: EntryDefaults,
 }
 
 impl BoardState {
-    /// Notes on `target`, oldest first.
-    pub fn notes_on<'a>(&'a self, target: &'a Target) -> impl Iterator<Item = (usize, &'a Note)> {
-        self.notes
-            .iter()
-            .enumerate()
-            .filter(move |(_, n)| &n.target == target)
+    /// Live notes on `target`, oldest first.
+    pub fn notes_on(&self, target: &Target) -> impl Iterator<Item = &Note> {
+        self.records.notes_on(target)
     }
 
     pub fn has_notes(&self, target: &Target) -> bool {
-        self.notes.iter().any(|n| &n.target == target)
+        self.notes_on(target).next().is_some()
     }
 
-    /// Adds a note and returns its index. Blank text adds nothing.
-    pub fn add_note(&mut self, target: Target, text: &str) -> Option<usize> {
-        let text = text.trim();
-        if text.is_empty() {
+    pub fn live_notes(&self) -> impl Iterator<Item = &Note> {
+        self.records.live_notes()
+    }
+
+    /// Adds a note and returns its id. Blank text adds nothing.
+    pub fn add_note(&mut self, target: Target, text: &str) -> Option<Id> {
+        let n = Note::new(target, text);
+        if n.text.is_empty() {
             return None;
         }
-        let now = now();
-        self.notes.push(Note {
-            target,
-            text: text.to_string(),
-            created: now,
-            updated: now,
-        });
-        Some(self.notes.len() - 1)
+        let id = n.id;
+        self.records.notes.push(n);
+        Some(id)
     }
 
     /// Replaces a note's text; blank text deletes the note.
-    pub fn edit_note(&mut self, index: usize, text: &str) {
-        let text = text.trim();
-        if index >= self.notes.len() {
-            return;
-        }
-        if text.is_empty() {
-            self.notes.remove(index);
-        } else if self.notes[index].text != text {
-            self.notes[index].text = text.to_string();
-            self.notes[index].updated = now();
+    pub fn edit_note(&mut self, id: Id, text: &str) {
+        if text.trim().is_empty() {
+            self.records.delete_note(id);
+        } else if let Some(n) = self.records.note_mut(id) {
+            n.set_text(text);
         }
     }
 
-    pub fn delete_note(&mut self, index: usize) {
-        if index < self.notes.len() {
-            self.notes.remove(index);
+    pub fn delete_note(&mut self, id: Id) {
+        self.records.delete_note(id);
+    }
+
+    /// The set new readings go into, if it still exists.
+    pub fn active(&self) -> Option<&ReadingSet> {
+        self.active_set.and_then(|id| self.records.set(id))
+    }
+
+    /// The reference set, if chosen and still there.
+    pub fn reference(&self) -> Option<&ReadingSet> {
+        self.reference_set.and_then(|id| self.records.set(id))
+    }
+
+    /// The active set's id, making a default set (or picking the newest
+    /// existing one) when there is none.
+    pub fn ensure_active_set(&mut self) -> Id {
+        if let Some(s) = self.active() {
+            return s.id;
         }
+        let id = match self
+            .records
+            .live_sets()
+            .filter(|s| s.kind == SetKind::Repair)
+            .last()
+        {
+            Some(s) => s.id,
+            None => {
+                let s = ReadingSet::new(DEFAULT_SET_NAME, SetKind::Repair);
+                let id = s.id;
+                self.records.sets.push(s);
+                id
+            }
+        };
+        self.active_set = Some(id);
+        id
     }
 
-    /// Records a reading.
-    pub fn measure(&mut self, target: Target, quantity: Quantity, value: f64, source: &str) {
-        self.measurements.push(Measurement {
-            target,
-            quantity,
-            value,
-            taken: now(),
-            source: source.to_string(),
-        });
-    }
-
-    /// The latest reading of each quantity on `target`.
-    pub fn latest(&self, target: &Target) -> Vec<&Measurement> {
-        let mut out: Vec<&Measurement> = Vec::new();
-        for m in self.measurements.iter().rev() {
-            if &m.target == target && !out.iter().any(|o| o.quantity == m.quantity) {
-                out.push(m);
+    /// Adds a reading set and makes it active (or the reference, for a
+    /// reference set). Returns its id.
+    pub fn add_set(&mut self, name: &str, kind: SetKind) -> Id {
+        let s = ReadingSet::new(
+            if name.trim().is_empty() {
+                "Readings"
+            } else {
+                name
+            },
+            kind,
+        );
+        let id = s.id;
+        self.records.sets.push(s);
+        match kind {
+            SetKind::Repair => self.active_set = Some(id),
+            SetKind::Reference => {
+                if self.reference_set.is_none() {
+                    self.reference_set = Some(id);
+                }
+                self.active_set = Some(id);
             }
         }
-        out.sort_by_key(|m| m.quantity);
-        out
+        id
     }
 
-    /// Removes every reading of `quantity` on `target`.
+    /// Deletes a set and its readings.
+    pub fn delete_set(&mut self, id: Id) {
+        self.records.delete_set(id);
+        if self.active_set == Some(id) {
+            self.active_set = None;
+        }
+        if self.reference_set == Some(id) {
+            self.reference_set = None;
+        }
+    }
+
+    /// Records a reading in the active set with the current entry context
+    /// and returns its id.
+    pub fn measure(
+        &mut self,
+        target: Target,
+        quantity: Quantity,
+        value: f64,
+        source: Source,
+    ) -> Id {
+        let set = self.ensure_active_set();
+        let mut r = Reading::new(set, target, quantity, value);
+        r.source = source;
+        r.state = self.entry.state.clone();
+        r.lead = self.entry.lead;
+        r.meter = self.entry.meter.clone();
+        let id = r.id;
+        self.records.readings.push(r);
+        id
+    }
+
+    /// The latest reading of each quantity on `target` in the active set.
+    pub fn latest(&self, target: &Target) -> Vec<&Reading> {
+        match self.active() {
+            Some(s) => self.records.latest(s.id, target),
+            None => Vec::new(),
+        }
+    }
+
+    /// The reference reading to compare `r` with, if any.
+    pub fn reference_for(&self, r: &Reading) -> Option<&Reading> {
+        let refset = self.reference()?;
+        if refset.id == r.set {
+            return None;
+        }
+        self.records.matching(refset.id, r)
+    }
+
+    /// Deletes every reading of `quantity` on `target` in the active set.
     pub fn clear_measurement(&mut self, target: &Target, quantity: Quantity) {
-        self.measurements
-            .retain(|m| !(&m.target == target && m.quantity == quantity));
+        if let Some(set) = self.active_set {
+            self.records
+                .delete_readings(|r| r.set == set && &r.target == target && r.quantity == quantity);
+        }
     }
 
     /// True when there is nothing worth a file.
     pub fn is_empty(&self) -> bool {
         self.view.is_none()
             && self.schematic.is_none()
-            && self.notes.is_empty()
-            && self.measurements.is_empty()
+            && self.device.is_none()
+            && self.records.is_empty()
     }
 }
 
@@ -428,30 +320,73 @@ impl Store {
         self.dir.join("library.json")
     }
 
-    /// The state file for a board file.
-    pub fn state_path(&self, board: &Path) -> PathBuf {
+    /// The state file for a board with this file hash.
+    pub fn state_path_for(&self, id: &BlobId) -> PathBuf {
+        self.dir.join("boards").join(format!("{id}.json"))
+    }
+
+    /// The format 1 state file for a board (name and size key).
+    fn legacy_path(&self, board: &Path) -> PathBuf {
         self.dir
             .join("boards")
             .join(format!("{}.json", board_key(board)))
     }
 
+    fn alias_path(&self, board: &Path) -> PathBuf {
+        self.dir
+            .join("boards")
+            .join(format!("{}.alias", board_key(board)))
+    }
+
+    /// The state file for a board file (hashes the file; falls back to
+    /// the name and size key when it cannot be read).
+    pub fn state_path(&self, board: &Path) -> PathBuf {
+        match file_id(board) {
+            Some(id) => self.state_path_for(&id),
+            None => self.legacy_path(board),
+        }
+    }
+
     /// Loads a board's state; a missing or unreadable file gives the
-    /// default state (with `file_name` filled in).
+    /// default state (with `file_name` and `records.board` filled in).
     pub fn load(&self, board: &Path) -> BoardState {
-        let mut st = fs::read(self.state_path(board))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<BoardState>(&b).ok())
+        self.load_with_id(board, file_id(board))
+    }
+
+    /// [`Store::load`] with the board file's hash already known.
+    pub fn load_with_id(&self, board: &Path, id: Option<BlobId>) -> BoardState {
+        let mut st = id
+            .and_then(|id| read_state(&self.state_path_for(&id)))
+            .or_else(|| {
+                // The same name and size seen before: an edited or
+                // re-exported copy of the board.
+                let alias = fs::read_to_string(self.alias_path(board)).ok()?;
+                let old: BlobId = alias.trim().parse().ok()?;
+                read_state(&self.state_path_for(&old))
+            })
+            .or_else(|| {
+                let legacy = self.legacy_path(board);
+                let st = read_state(&legacy)?;
+                // Keep the old file as a backup once migrated.
+                let _ = fs::rename(&legacy, legacy.with_extension("v1.json.bak"));
+                Some(st)
+            })
             .unwrap_or_default();
         if st.file_name.is_empty() {
             st.file_name = file_name(board);
         }
+        st.records.board = id;
         st
     }
 
     /// Saves a board's state, replacing the file in one step so a crash
     /// never leaves half a file. An empty state removes the file.
     pub fn save(&self, board: &Path, state: &BoardState) -> io::Result<()> {
-        let path = self.state_path(board);
+        let id = state.records.board.or_else(|| file_id(board));
+        let path = match &id {
+            Some(id) => self.state_path_for(id),
+            None => self.legacy_path(board),
+        };
         if state.is_empty() {
             return match fs::remove_file(&path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -462,14 +397,51 @@ impl Store {
         st.version = FORMAT_VERSION;
         st.file_name = file_name(board);
         st.last_path = Some(board.to_path_buf());
+        st.records.board = id;
         let json = serde_json::to_vec_pretty(&st).map_err(io::Error::other)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+        write_atomic(&path, &json)?;
+        if let Some(id) = id {
+            let alias = self.alias_path(board);
+            let want = id.to_string();
+            if fs::read_to_string(&alias).ok().as_deref() != Some(want.as_str()) {
+                write_atomic(&alias, want.as_bytes())?;
+            }
         }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json)?;
-        fs::rename(&tmp, &path)
+        Ok(())
     }
+}
+
+/// Reads a state file of any format, migrating older ones.
+fn read_state(path: &Path) -> Option<BoardState> {
+    let bytes = fs::read(path).ok()?;
+    #[derive(Deserialize)]
+    struct Version {
+        #[serde(default)]
+        version: u32,
+    }
+    let v: Version = serde_json::from_slice(&bytes).ok()?;
+    if v.version < 2 {
+        return v1::migrate(&bytes);
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Writes through a temporary file and renames it into place.
+pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, path)
+}
+
+/// The BLAKE3 hash of a file, or `None` when it cannot be read.
+pub fn file_id(path: &Path) -> Option<BlobId> {
+    let f = fs::File::open(path).ok()?;
+    BlobId::of_reader(io::BufReader::new(f)).ok()
 }
 
 fn file_name(board: &Path) -> String {
@@ -479,8 +451,8 @@ fn file_name(board: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The store key of a board: a hash of its file name (case-insensitive)
-/// and size, as 16 hex digits.
+/// The format 1 store key of a board: a hash of its file name
+/// (case-insensitive) and size, as 16 hex digits.
 pub fn board_key(board: &Path) -> String {
     let name = file_name(board).to_lowercase();
     let size = fs::metadata(board).map(|m| m.len()).unwrap_or(0);
@@ -495,158 +467,4 @@ pub fn board_key(board: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("freebv-store-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
-    }
-
-    #[test]
-    fn round_trip_and_follow_a_moved_board() {
-        let root = temp("rt");
-        let store = Store::at(root.join("data"));
-        let a = root.join("a/logic.brd");
-        fs::create_dir_all(a.parent().unwrap()).unwrap();
-        fs::write(&a, b"board bytes").unwrap();
-
-        let mut st = store.load(&a);
-        assert_eq!(st.file_name, "logic.brd");
-        assert!(st.notes.is_empty());
-        st.add_note(Target::part("U7"), "  replaced, was shorted  ")
-            .unwrap();
-        st.add_note(Target::pin("U7", "A1"), "0.42 V diode")
-            .unwrap();
-        assert!(st.add_note(Target::net("PP3V3"), "   ").is_none());
-        st.view = Some(ViewState {
-            rotation: 1,
-            mirror: false,
-            bottom: true,
-            butterfly: false,
-        });
-        store.save(&a, &st).unwrap();
-
-        // Same name and size somewhere else: same state.
-        let b = root.join("b/logic.brd");
-        fs::create_dir_all(b.parent().unwrap()).unwrap();
-        fs::copy(&a, &b).unwrap();
-        let back = store.load(&b);
-        assert_eq!(back.notes.len(), 2);
-        assert_eq!(back.notes[0].text, "replaced, was shorted");
-        assert_eq!(back.view, st.view);
-        assert_eq!(back.last_path.as_deref(), Some(a.as_path()));
-
-        // A different board with the same generic name: separate state.
-        let c = root.join("c/logic.brd");
-        fs::create_dir_all(c.parent().unwrap()).unwrap();
-        fs::write(&c, b"other board, other size").unwrap();
-        assert!(store.load(&c).notes.is_empty());
-
-        // Editing to blank deletes; an empty state removes the file.
-        let mut st = back;
-        st.edit_note(0, "");
-        assert_eq!(st.notes.len(), 1);
-        st.delete_note(0);
-        st.view = None;
-        store.save(&b, &st).unwrap();
-        assert!(!store.state_path(&b).exists());
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn notes_by_target() {
-        let mut st = BoardState::default();
-        st.add_note(Target::part("R1"), "one");
-        st.add_note(Target::net("VBUS"), "two");
-        st.add_note(Target::part("R1"), "three");
-        let r1 = Target::part("R1");
-        let texts: Vec<&str> = st.notes_on(&r1).map(|(_, n)| n.text.as_str()).collect();
-        assert_eq!(texts, ["one", "three"]);
-        assert!(st.has_notes(&Target::net("VBUS")));
-        assert!(!st.has_notes(&Target::pin("R1", "1")));
-        assert_eq!(Target::pin("U7", "A1").label(), "U7.A1");
-    }
-
-    #[test]
-    fn json_is_readable() {
-        let mut st = BoardState::default();
-        st.add_note(Target::pin("U1", "3"), "x");
-        let json = serde_json::to_string(&st).unwrap();
-        assert!(
-            json.contains(r#""kind":"pin","part":"U1","pin":"3""#),
-            "{json}"
-        );
-        // Unknown and missing fields are fine (older and newer versions).
-        let old: BoardState = serde_json::from_str(r#"{"notes":[],"future":1}"#).unwrap();
-        assert!(old.notes.is_empty());
-    }
-
-    #[test]
-    fn measurements() {
-        let mut st = BoardState::default();
-        let vbus = Target::net("VBUS");
-        st.measure(vbus.clone(), Quantity::Diode, 0.45, "manual");
-        st.measure(vbus.clone(), Quantity::Voltage, 19.8, "meter");
-        st.measure(vbus.clone(), Quantity::Diode, 0.452, "meter");
-        st.measure(
-            Target::net("PP3V3"),
-            Quantity::Resistance,
-            f64::INFINITY,
-            "manual",
-        );
-        let latest = st.latest(&vbus);
-        assert_eq!(latest.len(), 2);
-        assert_eq!(latest[0].quantity, Quantity::Diode);
-        assert_eq!(latest[0].value, 0.452);
-
-        let json = serde_json::to_string(&st).unwrap();
-        assert!(json.contains(r#""value":"OL""#), "{json}");
-        let back: BoardState = serde_json::from_str(&json).unwrap();
-        assert!(back.latest(&Target::net("PP3V3"))[0].value.is_infinite());
-
-        st.clear_measurement(&vbus, Quantity::Diode);
-        assert_eq!(st.latest(&vbus).len(), 1);
-
-        assert_eq!(Quantity::Diode.format(0.452), "452 mV");
-        assert_eq!(Quantity::Voltage.format(19.8), "19.800 V");
-        assert_eq!(Quantity::Resistance.format(1200.0), "1.20 kΩ");
-        assert_eq!(Quantity::Resistance.format(47.0), "47.0 Ω");
-        assert_eq!(Quantity::Resistance.format(f64::INFINITY), "OL");
-    }
-
-    #[test]
-    fn readings() {
-        let v = Some(Quantity::Voltage);
-        let r = Some(Quantity::Resistance);
-        assert_eq!(parse_reading("0.452"), Some((0.452, None)));
-        assert_eq!(parse_reading(" 452mV "), Some((0.452, v)));
-        assert_eq!(parse_reading("3.3 V"), Some((3.3, v)));
-        assert_eq!(parse_reading("3.3VDC"), Some((3.3, v)));
-        assert_eq!(parse_reading("1.2k"), Some((1200.0, None)));
-        assert_eq!(parse_reading("47 Ω"), Some((47.0, r)));
-        assert_eq!(parse_reading("10 kohm"), Some((10_000.0, r)));
-        assert_eq!(parse_reading("2.2MΩ"), Some((2_200_000.0, r)));
-        assert_eq!(parse_reading("-0.5 V"), Some((-0.5, v)));
-        assert!(parse_reading("OL").unwrap().0.is_infinite());
-        assert!(parse_reading("o.l").unwrap().0.is_infinite());
-        assert_eq!(parse_reading("abc"), None);
-        assert_eq!(parse_reading("3.3 A"), None);
-        assert_eq!(parse_reading(""), None);
-    }
-
-    #[test]
-    fn corrupt_file_gives_default() {
-        let root = temp("bad");
-        let store = Store::at(&root);
-        let board = root.join("x.bvr");
-        fs::write(&board, b"x").unwrap();
-        let p = store.state_path(&board);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(&p, b"{ not json").unwrap();
-        assert!(store.load(&board).notes.is_empty());
-        let _ = fs::remove_dir_all(&root);
-    }
-}
+mod tests;
