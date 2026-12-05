@@ -13,6 +13,7 @@ authors.workspace = true
 freebv-core.workspace = true
 freebv-formats.workspace = true
 freebv-os.workspace = true
+freebv-client.workspace = true
 freebv-pdf = { workspace = true, features = ["serde"] }
 freebv-store.workspace = true
 eframe = { version = "0.37", default-features = false, features = [
@@ -27,6 +28,7 @@ eframe = { version = "0.37", default-features = false, features = [
 egui = "0.37"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 png = "0.18"
+qrcode = { version = "0.14", default-features = false }
 rfd = "0.18"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -38,6 +40,9 @@ ureq = { version = "3", features = ["platform-verifier"] }
 
 [dev-dependencies]
 serde_json = "1"
+# Authenticator codes in the live server test.
+hmac = "0.12"
+sha1 = "0.10"
 
 # eframe is built without default features, which also drops winit's
 # default `wayland-csd-adwaita`. Without it, compositors that leave window

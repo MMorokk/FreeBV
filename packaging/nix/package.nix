@@ -50,7 +50,12 @@ rustPlatform.buildRustPackage {
     ];
   };
 
-  cargoLock.lockFile = root + "/Cargo.lock";
+  cargoLock = {
+    lockFile = root + "/Cargo.lock";
+    # freebv-client comes from the FreeBV_SRV repository, pinned by commit
+    # in Cargo.lock, so fetching it needs no extra hash here.
+    allowBuiltinFetchGit = true;
+  };
   cargoBuildFlags = [ "-p" "freebv-app" ];
   # The test suite needs the sample boards in tests/ and is run by CI.
   doCheck = false;

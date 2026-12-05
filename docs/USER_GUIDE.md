@@ -15,6 +15,7 @@ be changed in **Settings > Keys**; this guide uses the defaults.
 - [Library](#library)
 - [Repair jobs](#repair-jobs)
 - [Diagnostic guides](#diagnostic-guides)
+- [Servers](#servers)
 - [What is shown on the board](#what-is-shown-on-the-board)
 - [Themes and colours](#themes-and-colours)
 - [Settings](#settings)
@@ -266,6 +267,65 @@ pin: U7000.3
 that appear in the board file names it is for (leave it out to match every
 board). In a step, `net:`, `part:` and `pin:` say what to show, and
 `link:` adds a web link. Every other line is the step's text.
+
+## Servers
+
+![Adding a server and checking its certificate](screenshots/guide-servers.png)
+
+A FreeBV server ([FreeBV_SRV](https://github.com/MMorokk/FreeBV_SRV)) keeps
+boards, schematics and notes for a shop, a team or a community. **File >
+Servers…** lists the servers you use.
+
+**Adding a server.** Click **Add a server…**, type the address the server's
+admin gave you (such as `shop.example.com` or `192.168.1.20:8443`) and click
+**Check**. Most home and shop servers use their own (self-signed)
+certificate: FreeBV shows its fingerprint, a long code like `B9:3E:B5:…`.
+Ask the admin for the fingerprint printed at the server, tick **The
+fingerprint matches** only if it does, and click **Add server**. From then
+on FreeBV refuses any other certificate from that address, so nobody can
+pretend to be your server.
+
+**Signing in.** Pick the server, enter your username and password and click
+**Sign in**. If your account has two-factor sign-in, FreeBV then asks for
+the 6-digit code from your authenticator app. FreeBV never saves your
+password; it keeps the sign-in session until you click **Sign out**.
+
+**Joining.** Under **Create an account**, paste an invite if you were sent
+one. Servers that review new people show their questions; answer them and
+click **Send request**, then come back later and click **Check now**.
+
+**First setup of a new server.** A brand-new server prints a one-time setup
+token in its log. Add the server, choose **First setup**, paste the token
+and pick your admin username and password.
+
+**Two-factor sign-in.** Under your account, enter your password and click
+**Set up…**, scan the QR code with an authenticator app (Aegis, 2FAS, Google
+Authenticator, …) and enter the code it shows. Servers usually require it
+for admin work.
+
+### Running a server
+
+![Reviewing a join request in the Admin window](screenshots/guide-server-admin.png)
+
+Admins and moderators click **Admin…** under their account. The tabs show
+only what your role allows:
+
+- **Settings**: name, description, who can join (private, invite only,
+  join requests reviewed, or open), rules, storage limits, the questions
+  people answer when asking to join, and community links (Discord, Matrix,
+  a forum).
+- **People**: change someone's role, suspend them, set a new password, or
+  reset two-factor sign-in for someone who lost their phone. **Add a
+  person** creates an account directly.
+- **Roles**: what each role can do, and your own roles.
+- **Invites**: create an invite for one or more people, copy it (it is shown
+  only once) and send it to them.
+- **Join requests**: read the answers, then **Approve** or **Decline**, with
+  an optional message.
+- **Audit log**: who changed what, and when.
+
+To set up a server of your own, see the
+[FreeBV_SRV guides](https://github.com/MMorokk/FreeBV_SRV/tree/main/docs).
 
 ## What is shown on the board
 
