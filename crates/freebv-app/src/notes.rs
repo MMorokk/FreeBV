@@ -5,10 +5,39 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use freebv_core::NetId;
-use freebv_store::{BoardState, Id, Quantity, Source, Store, Target, ViewState};
+use freebv_store::{
+    deviation, BoardState, Deviation, Id, Lead, PowerState, Quantity, SetKind, Source, Store,
+    Target, ViewState,
+};
 
 use crate::render::Item;
 use crate::scene::Scene;
+
+/// The readings drawn on one net.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadingMark {
+    /// `D 452 mV (−1%)  V 3.300 V`.
+    pub label: String,
+    /// The worst deviation from the reference set, if any reading has a
+    /// reference to compare with.
+    pub deviation: Option<Deviation>,
+}
+
+/// A change to reading sets or to the context of new readings.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadingsEdit {
+    ActiveSet(Id),
+    /// Compare with this set, or with none.
+    Reference(Option<Id>),
+    NewSet(String, SetKind),
+    RenameSet(Id, String),
+    SetKind(Id, SetKind),
+    SetJob(Id, Option<u64>),
+    DeleteSet(Id),
+    State(Option<PowerState>),
+    Lead(Lead),
+    Meter(String),
+}
 
 /// A note being written or edited.
 #[derive(Debug, Clone)]
@@ -33,8 +62,9 @@ pub struct Notes {
     pub marks: HashSet<Item>,
     /// Nets with at least one note.
     pub net_marks: HashSet<NetId>,
-    /// Latest readings per net, as a short label (`D 452 mV  V 3.300 V`).
-    pub readings: HashMap<NetId, String>,
+    /// Latest readings per net in the active set, compared with the
+    /// reference set.
+    pub readings: HashMap<NetId, ReadingMark>,
     pub editor: Option<Editor>,
     /// The last save error, shown until the next successful save.
     pub error: Option<String>,
@@ -87,14 +117,31 @@ impl Notes {
         targets.dedup();
         for t in targets {
             if let Some(Resolved::Net(n)) = resolve(scene, t) {
-                let label = self
+                let mut worst: Option<Deviation> = None;
+                let parts: Vec<String> = self
                     .state
                     .latest(t)
                     .iter()
-                    .map(|r| format!("{} {}", r.quantity.letter(), r.quantity.format(r.value)))
-                    .collect::<Vec<_>>()
-                    .join("  ");
-                self.readings.insert(n, label);
+                    .map(|r| {
+                        let mut s =
+                            format!("{} {}", r.quantity.letter(), r.quantity.format(r.value));
+                        if let Some(rf) = self.state.reference_for(r) {
+                            let (d, rel) = deviation(r.quantity, r.value, rf.value);
+                            worst = worst.max(Some(d));
+                            if let Some(rel) = rel.filter(|x| x.abs() >= 0.005) {
+                                s.push_str(&format!(" ({})", percent(rel)));
+                            }
+                        }
+                        s
+                    })
+                    .collect();
+                self.readings.insert(
+                    n,
+                    ReadingMark {
+                        label: parts.join("  "),
+                        deviation: worst,
+                    },
+                );
             }
         }
         for note in self.state.live_notes() {
@@ -152,6 +199,68 @@ impl Notes {
         self.save();
     }
 
+    /// Applies a change to sets or entry context, then saves.
+    pub fn edit_readings(&mut self, scene: Option<&Scene>, edit: ReadingsEdit) {
+        let st = &mut self.state;
+        match edit {
+            ReadingsEdit::ActiveSet(id) => st.active_set = Some(id),
+            ReadingsEdit::Reference(id) => {
+                st.reference_set = id;
+                st.no_reference = id.is_none();
+            }
+            ReadingsEdit::NewSet(name, kind) => {
+                st.add_set(&name, kind);
+            }
+            ReadingsEdit::RenameSet(id, name) => {
+                let name: String = name.trim().chars().take(120).collect();
+                if let Some(s) = st
+                    .records
+                    .set_mut(id)
+                    .filter(|s| s.name != name && !name.is_empty())
+                {
+                    s.name = name;
+                    s.meta.touch();
+                }
+            }
+            ReadingsEdit::SetKind(id, kind) => {
+                if let Some(s) = st.records.set_mut(id).filter(|s| s.kind != kind) {
+                    s.kind = kind;
+                    s.meta.touch();
+                }
+            }
+            ReadingsEdit::SetJob(id, job) => {
+                if let Some(s) = st.records.set_mut(id).filter(|s| s.job != job) {
+                    s.job = job;
+                    s.meta.touch();
+                }
+            }
+            ReadingsEdit::DeleteSet(id) => st.delete_set(id),
+            ReadingsEdit::State(v) => st.entry.state = v,
+            ReadingsEdit::Lead(l) => st.entry.lead = l,
+            ReadingsEdit::Meter(m) => st.entry.meter = m.trim().chars().take(60).collect(),
+        }
+        if let Some(scene) = scene {
+            self.rebuild_marks(scene);
+        }
+        self.save();
+    }
+
+    /// Live sets: (id, name, kind, reading count), oldest first.
+    pub fn sets(&self) -> Vec<(Id, String, SetKind, usize)> {
+        self.state
+            .records
+            .live_sets()
+            .map(|s| {
+                (
+                    s.id,
+                    s.name.clone(),
+                    s.kind,
+                    self.state.records.readings_in(s.id).count(),
+                )
+            })
+            .collect()
+    }
+
     /// Records a reading on a net and saves.
     pub fn record(&mut self, scene: &Scene, net: NetId, q: Quantity, value: f64, source: Source) {
         let t = Target::net(&scene.board.net(net).name);
@@ -173,6 +282,16 @@ impl Notes {
             .notes_on(target)
             .map(|n| (n.id, n.text.as_str()))
             .collect()
+    }
+}
+
+/// `+12%`, `−3%` (a real minus sign).
+pub fn percent(rel: f64) -> String {
+    let p = (rel * 100.0).round();
+    if p < 0.0 {
+        format!("\u{2212}{}%", -p)
+    } else {
+        format!("+{p}%")
     }
 }
 

@@ -206,7 +206,7 @@ pub struct Highlight<'a> {
     /// Parts and pins that have notes.
     pub notes: Option<&'a std::collections::HashSet<Item>>,
     /// Reading labels of measured nets.
-    pub readings: Option<&'a std::collections::HashMap<NetId, String>>,
+    pub readings: Option<&'a std::collections::HashMap<NetId, crate::notes::ReadingMark>>,
 }
 
 fn fade(c: Color32, a: f32) -> Color32 {
@@ -385,7 +385,7 @@ pub fn draw_board(
         // Pins smaller than a few pixels go into one mesh: a zoomed-out big
         // board has tens of thousands of them.
         let mut dots = Mesh::default();
-        let mut reading_labels: Vec<(Pos2, &str)> = Vec::new();
+        let mut reading_labels: Vec<(Pos2, &str, Color32)> = Vec::new();
         scene.pins_in(visible, &mut ids);
         for &i in &ids {
             let id = PinId(i);
@@ -466,15 +466,21 @@ pub fn draw_board(
             if rp >= settings.pin_label_px {
                 draw_pin_labels(&painter, xf, scene, settings, pal, id, geom, c, rp, alpha);
             }
-            if let (true, Some(label)) = (
+            if let (true, Some(mark)) = (
                 layers.readings,
                 hl.readings.and_then(|r| pin.net.and_then(|n| r.get(&n))),
             ) {
                 let size = rp.max(xf.px(scene.pin_extent[id.index()]));
                 let ring = size.max(1.5) + 1.5;
-                painter.circle_stroke(c, ring, Stroke::new(1.5, fade(pal.reading, alpha)));
+                let col = deviation_color(mark.deviation, pal);
+                let width = if mark.deviation.is_some() { 2.0 } else { 1.5 };
+                painter.circle_stroke(c, ring, Stroke::new(width, fade(col, alpha)));
                 if size >= settings.reading_label_px {
-                    reading_labels.push((c + egui::vec2(0.0, ring + 2.0), label.as_str()));
+                    reading_labels.push((
+                        c + egui::vec2(0.0, ring + 2.0),
+                        mark.label.as_str(),
+                        col,
+                    ));
                 }
             }
         }
@@ -482,8 +488,8 @@ pub fn draw_board(
             painter.add(Shape::mesh(dots));
         }
         // Readings go on top of every pad, under the pin, on a dark plate.
-        for (at, label) in reading_labels {
-            let (mut shape, on_screen) = text_shape(&painter, label, 11.0, pal.reading);
+        for (at, label, col) in reading_labels {
+            let (mut shape, on_screen) = text_shape(&painter, label, 11.0, col);
             let r = Align2::CENTER_TOP.anchor_size(at, on_screen);
             painter.rect_filled(r.expand(2.0), 3.0, fade(pal.background, 0.85));
             shape.pos = r.min;
@@ -1226,6 +1232,24 @@ pub fn side_label(painter: &Painter, xf: &Xf, pal: &Palette) {
         StrokeKind::Inside,
     );
     painter.galley(pos, galley, pal.text);
+}
+
+/// The colour of a reading: green within 10% of the reference, amber 10 to
+/// 30% off, red beyond (or a short where the reference is not), the theme's
+/// reading colour when there is nothing to compare with.
+pub fn deviation_color(d: Option<freebv_store::Deviation>, pal: &Palette) -> Color32 {
+    use freebv_store::Deviation;
+    let bg = pal.background;
+    let light = bg.r() as u32 + bg.g() as u32 + bg.b() as u32 > 384;
+    match (d, light) {
+        (None, _) => pal.reading,
+        (Some(Deviation::Good), false) => Color32::from_rgb(60, 207, 127),
+        (Some(Deviation::Off), false) => Color32::from_rgb(240, 165, 48),
+        (Some(Deviation::Bad), false) => Color32::from_rgb(255, 92, 117),
+        (Some(Deviation::Good), true) => Color32::from_rgb(10, 138, 74),
+        (Some(Deviation::Off), true) => Color32::from_rgb(184, 110, 0),
+        (Some(Deviation::Bad), true) => Color32::from_rgb(200, 30, 58),
+    }
 }
 
 #[cfg(test)]
