@@ -7,6 +7,17 @@ impl FreeBv {
         let (vp, vside) = self.active_vp.unwrap_or(self.main_vp);
         let centre = vp.center();
         match action {
+            Action::RunCommand(id) => match self.commands.get(&id).map(|c| c.builtin) {
+                Some(Some(cmd)) => {
+                    if self.scene.is_some() || cmd.without_board() {
+                        let a = builtin_action(cmd, self.settings.zoom_step, None);
+                        self.apply(ctx, a);
+                    }
+                }
+                Some(None) => self.events.emit(crate::ext::AppEvent::CommandInvoked(id)),
+                None => {}
+            },
+            Action::TogglePanel(id) => self.panels.toggle(&id),
             Action::OpenDialog => {
                 if self.headless {
                     return;

@@ -36,6 +36,13 @@ const KEY_RECENT: &str = "freebv.recent";
 /// borrow the scene immutably and queue changes.
 #[derive(Debug, Clone)]
 pub enum Action {
+    /// Runs a command by id (see [`crate::ext::CommandRegistry`]). Keys
+    /// still map straight to built-in actions; this is for panels, menus
+    /// and plugins that only know ids.
+    #[allow(dead_code)]
+    RunCommand(String),
+    /// Shows or hides a registered panel by id.
+    TogglePanel(String),
     OpenDialog,
     Open(PathBuf),
     SelectPin(PinId),
@@ -218,6 +225,11 @@ type LoadResult = Result<(Scene, [Option<ColorImage>; 2]), LoadError>;
 pub struct FreeBv {
     /// Frame-time log, when `FREEBV_PERF_LOG` is set.
     pub perf_log: Option<crate::perf::PerfLog>,
+    /// Extension points: commands, panels, overlays and events.
+    pub commands: crate::ext::CommandRegistry,
+    pub panels: crate::ext::Panels,
+    pub overlays: crate::ext::Overlays,
+    pub events: crate::ext::EventBus,
     pub settings: Settings,
     pub recent: Vec<PathBuf>,
     pub scene: Option<Scene>,
@@ -332,6 +344,10 @@ impl Default for FreeBv {
     fn default() -> Self {
         FreeBv {
             perf_log: crate::perf::PerfLog::from_env(),
+            commands: Default::default(),
+            panels: Default::default(),
+            overlays: Default::default(),
+            events: Default::default(),
             settings: Settings::default(),
             recent: Vec::new(),
             scene: None,
@@ -622,6 +638,10 @@ impl FreeBv {
             self.cam.side = if v.bottom { Side::Bottom } else { Side::Top };
             self.butterfly = v.butterfly;
         }
+        self.events.emit(crate::ext::AppEvent::BoardOpened {
+            path: scene.path.clone(),
+            format: scene.format.clone(),
+        });
         self.scene = Some(scene);
         self.search.cache = Default::default();
         self.net_lists = None;
@@ -749,6 +769,7 @@ mod settings_ui;
 mod widgets;
 mod windows;
 
+use self::frame::builtin_action;
 use self::settings_ui::{files_settings, swatch};
 use self::widgets::*;
 pub(crate) use self::widgets::{open_in_file_manager, wheel_and_pinch};

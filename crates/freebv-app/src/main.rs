@@ -25,6 +25,7 @@ mod camera;
 mod crash;
 mod device_ui;
 mod export;
+mod ext;
 mod glyphs;
 mod guides_ui;
 mod icons;

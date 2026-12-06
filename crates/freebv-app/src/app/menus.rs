@@ -207,6 +207,12 @@ impl FreeBv {
                     });
                     ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
+                    // Registered panels (none built in yet).
+                    for (id, title, open) in self.panels.list() {
+                        if ui.selectable_label(open, title).clicked() {
+                            self.actions.push(Action::TogglePanel(id.to_owned()));
+                        }
+                    }
                     ui.menu_button("Theme", |ui| {
                         let cur = self.settings.theme();
                         for t in ThemeChoice::ALL {

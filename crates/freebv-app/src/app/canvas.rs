@@ -175,11 +175,15 @@ impl FreeBv {
         };
         let now = ui.input(|i| i.time);
         let draw_start = std::time::Instant::now();
+        let overlay = self.overlays.build(scene);
         for &(vp, side) in &vps {
             let xf = Xf::new(self.cam, side, vp);
             let photo = self.photos[if side == Side::Bottom { 1 } else { 0 }].as_ref();
             render::draw_board(&painter, &xf, scene, &self.settings, &hl, &pal, photo);
             let p = painter.with_clip_rect(vp);
+            if let Some(o) = &overlay {
+                o.paint(&p, &xf, side);
+            }
             if self.settings.layers.side_label {
                 render::side_label(&p, &xf, &pal);
             }
