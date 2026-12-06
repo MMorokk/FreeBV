@@ -419,6 +419,49 @@ pub fn download_job(
     }
 }
 
+/// Downloads a submission's files (sender and reviewers only) into the
+/// local file cache, checked against their hashes, to open them. The
+/// device is not saved here: it isn't published yet.
+pub fn preview_job(
+    store: Store,
+    server: SavedServer,
+    sub: freebv_client::api::submission::Submission,
+) -> impl FnOnce() -> TaskResult + Send + 'static {
+    move || {
+        let res = (|| -> Result<Downloaded, String> {
+            let c = server.client().map_err(|e| describe(&e))?;
+            let mut files = Vec::new();
+            for f in &sub.device.files {
+                if f.kind != FileKind::Boardview && !f.kind.is_pdf() {
+                    continue;
+                }
+                let path = match store.locate(f) {
+                    Some(p) => p,
+                    None => {
+                        let dest = store.blob_path(&f.blob, &f.name);
+                        if let Some(dir) = dest.parent() {
+                            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                        }
+                        c.download_submitted(&f.blob, &sub.id, &dest, f.size)
+                            .map_err(|e| format!("{}: {}", f.name, describe(&e)))?;
+                        dest
+                    }
+                };
+                files.push((f.clone(), path));
+            }
+            Ok(Downloaded {
+                device: sub.device.clone(),
+                server: format!("{} (for review)", server_name(&server)),
+                files,
+            })
+        })();
+        match res {
+            Ok(d) => TaskResult::Downloaded(Box::new(d)),
+            Err(e) => TaskResult::Failed(format!("Could not open the submission: {e}")),
+        }
+    }
+}
+
 fn server_name(s: &SavedServer) -> String {
     if s.name.is_empty() {
         s.address.clone()

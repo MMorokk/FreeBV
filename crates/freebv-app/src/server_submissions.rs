@@ -45,6 +45,8 @@ pub struct Submissions {
     notice: Option<String>,
     /// A withdraw or reject waiting for a second click.
     confirm: Option<ReviewAction>,
+    /// A submission to open in the viewer: taken by the app.
+    preview: Option<(SavedServer, Submission)>,
 }
 
 impl Submissions {
@@ -66,6 +68,11 @@ impl Submissions {
         };
     }
 
+    /// The submission the user asked to open, if any.
+    pub fn take_preview(&mut self) -> Option<(SavedServer, Submission)> {
+        self.preview.take()
+    }
+
     #[cfg(test)]
     pub(crate) fn test_busy(&self) -> bool {
         self.task.is_some()
@@ -74,6 +81,12 @@ impl Submissions {
     #[cfg(test)]
     pub(crate) fn test_names(&self) -> Vec<String> {
         self.list.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// Asks to open the submission shown below the list.
+    #[cfg(test)]
+    pub(crate) fn test_preview(&mut self, s: &SavedServer) {
+        self.preview = self.open.clone().map(|o| (s.clone(), o));
     }
 
     /// Opens the listed submission called `name`.
@@ -282,6 +295,21 @@ impl Submissions {
                     }
                 }
             });
+        }
+        let viewable = d
+            .files
+            .iter()
+            .any(|f| f.kind == freebv_client::api::device::FileKind::Boardview || f.kind.is_pdf());
+        if viewable
+            && ui
+                .button("Open in FreeBV")
+                .on_hover_text(
+                    "Download its board and schematic and open them here, without saving \
+                     the device",
+                )
+                .clicked()
+        {
+            self.preview = Some((s.clone(), sub.clone()));
         }
         if !sub.records.is_empty() {
             ui.label(records_text(sub.records.len() as u32));
