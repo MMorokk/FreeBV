@@ -330,8 +330,19 @@ it opens offline next time.
 licence of each file, then under **Share on a server** pick the server,
 **Private** (only you) or **Public** (everyone on the server), and click
 **Upload**. Only files the server doesn't have yet are sent. Uploading the
-same device again updates it. Notes and readings stay on your computer for
-now; sharing them comes with server sync.
+same device again updates it.
+
+**Syncing notes and readings.** On a server's **Account** page, tick **Keep
+my notes and readings in sync with this server**. Every few minutes (or when
+you click **Sync now**) the notes, reading sets and readings you changed go
+to the server, and changes from your other computers come back, also for
+boards you haven't opened on this computer yet. If you edit the same note
+on two computers, the later edit wins; deleting something deletes it
+everywhere. Synced records are private to your account. Photos on notes go
+along when your account may upload files. The page shows how much of your
+notes space is used.
+
+![Notes sync on the Account page](screenshots/guide-notes-sync.png)
 
 **Two-factor sign-in.** Under your account (the **Account** page), enter your password and click
 **Set up…**, scan the QR code with an authenticator app (Aegis, 2FAS, Google

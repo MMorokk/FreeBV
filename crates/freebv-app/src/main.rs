@@ -36,6 +36,7 @@ mod library_ui;
 mod meter;
 mod netlines;
 mod notes;
+mod notes_sync;
 mod notes_ui;
 mod perf;
 mod readings_ui;

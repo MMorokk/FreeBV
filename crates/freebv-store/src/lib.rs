@@ -31,6 +31,7 @@ pub mod guides;
 pub mod jobs;
 pub mod library;
 pub mod packs;
+pub mod sync;
 mod v1;
 
 /// Bumped when the file layout changes incompatibly.

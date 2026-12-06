@@ -1564,6 +1564,8 @@ mod tests {
             permissions: perms.iter().map(|s| (*s).to_owned()).collect(),
             private_files_used: 0,
             private_files_quota: 0,
+            private_notes_used: 0,
+            private_notes_quota: 0,
             two_factor: true,
         }
     }
