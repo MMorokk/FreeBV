@@ -1833,6 +1833,29 @@ fn servers_live() {
     s.shoot(&mut app, "devices-1-upload");
     app.device.open = false;
 
+    // Notes sync: a note written on computer A goes to the server.
+    app.notes
+        .state
+        .add_note(freebv_store::Target::Board, "Synced from computer A");
+    app.notes.save();
+    app.servers.list.servers[0].sync = true;
+    let srv = app.servers.list.servers[0].clone();
+    let sync_wait = |s: &mut Shooter, app: &mut FreeBv| {
+        for _ in 0..3000 {
+            s.frame(app, vec![]);
+            if !app.notes_sync.busy() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    app.notes_sync.request(&srv);
+    s.idle(&mut app, 2);
+    sync_wait(&mut s, &mut app);
+    let st = app.notes_sync.status[&crate::notes_sync::key(&srv)].clone();
+    assert_eq!(st.error, None);
+    assert!(st.sent >= 1, "{st:?}");
+
     // Someone else's devices, for the list.
     let mut ana = freebv_client::Client::new(&addr, saved.servers[0].trust()).unwrap();
     ana.login("ana_tech", "a long enough password", None, "test")
@@ -1920,5 +1943,21 @@ fn servers_live() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(app.sch.path.as_ref().is_some_and(|p| p.starts_with(&b)));
+
+    // Computer B syncs and gets the note into the open board.
+    app.notes_sync.request(&srv);
+    s.idle(&mut app, 2);
+    sync_wait(&mut s, &mut app);
+    let st = app.notes_sync.status[&crate::notes_sync::key(&srv)].clone();
+    assert_eq!(st.error, None);
+    assert!(
+        app.notes
+            .state
+            .live_notes()
+            .any(|n| n.text == "Synced from computer A"),
+        "{st:?}"
+    );
+    app.servers.test_page(false);
+    s.shoot(&mut app, "devices-4-sync");
     let _ = std::fs::remove_dir_all(data);
 }

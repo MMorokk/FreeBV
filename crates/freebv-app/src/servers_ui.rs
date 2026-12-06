@@ -101,6 +101,9 @@ pub struct SavedServer {
     /// A join request waiting for review.
     #[serde(default)]
     pub pending: Option<PendingJoin>,
+    /// Keep notes and readings in sync with this server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +252,10 @@ pub struct ServersUi {
     /// The selected server's devices.
     pub browse: crate::server_devices::Browse,
     page: Page,
+    /// Notes sync state per server, kept up to date by the app.
+    pub sync_status: std::collections::HashMap<String, crate::notes_sync::Status>,
+    /// Servers the user asked to sync now; taken by the app.
+    pub sync_now: Vec<SavedServer>,
 }
 
 /// What the page of a signed-in server shows.
@@ -1027,6 +1034,103 @@ impl ServersUi {
         }
     }
 
+    /// Notes and readings sync for the selected server.
+    fn sync_ui(&mut self, ui: &mut egui::Ui, me: &Me) {
+        ui.label(RichText::new("Notes and readings").strong());
+        if !me.permissions.iter().any(|p| p == builtin::PRIVATE_NOTES) {
+            ui.label(
+                RichText::new("This server doesn't keep notes and readings for your account.")
+                    .weak(),
+            );
+            return;
+        }
+        let Some(s) = self.current().cloned() else {
+            return;
+        };
+        let mut on = s.sync;
+        if ui
+            .checkbox(
+                &mut on,
+                "Keep my notes and readings in sync with this server",
+            )
+            .on_hover_text(
+                "Every few minutes, notes, reading sets and readings changed on this computer \
+                 go to the server, and changes from your other computers come back. \
+                 They stay private to your account.",
+            )
+            .changed()
+        {
+            if let Some(cur) = self.current_mut() {
+                cur.sync = on;
+            }
+            self.save();
+            if on {
+                if let Some(cur) = self.current().cloned() {
+                    self.sync_now.push(cur);
+                }
+            }
+        }
+        if !on {
+            return;
+        }
+        let st = self
+            .sync_status
+            .get(&crate::notes_sync::key(&s))
+            .cloned()
+            .unwrap_or_default();
+        ui.horizontal(|ui| {
+            if st.running {
+                ui.spinner();
+                ui.label("Syncing…");
+            } else {
+                if ui.button("Sync now").clicked() {
+                    self.sync_now.push(s.clone());
+                }
+                if st.last_ms > 0 {
+                    let ago = freebv_store::proto::now_ms().saturating_sub(st.last_ms) / 60_000;
+                    let when = match ago {
+                        0 => "just now".to_owned(),
+                        1 => "a minute ago".to_owned(),
+                        n => format!("{n} minutes ago"),
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "Last synced {when}: {} sent, {} received",
+                            st.sent, st.received
+                        ))
+                        .weak(),
+                    );
+                }
+            }
+        });
+        let (used, quota) = st
+            .used
+            .unwrap_or((me.private_notes_used, me.private_notes_quota));
+        if quota > 0 {
+            ui.label(format!(
+                "Space for notes and readings: {} of {}",
+                crate::device_ui::human_size(used),
+                crate::device_ui::human_size(quota)
+            ));
+        }
+        if st.skipped > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} with photos stay on this computer: this account can't upload files.",
+                    if st.skipped == 1 {
+                        "1 note".to_owned()
+                    } else {
+                        format!("{} notes", st.skipped)
+                    }
+                ))
+                .color(ui.visuals().warn_fg_color),
+            );
+        }
+        if let Some(e) = &st.error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+    }
+
     fn account_ui(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy();
         let ctx = ui.ctx().clone();
@@ -1069,6 +1173,9 @@ impl ServersUi {
                 });
             }
         });
+
+        ui.add_space(10.0);
+        self.sync_ui(ui, &me);
 
         ui.add_space(10.0);
         ui.label(RichText::new("Two-factor sign-in").strong());
@@ -1281,6 +1388,7 @@ mod tests {
                 username: "morok".into(),
                 token: Some("secret".into()),
                 pending: None,
+                sync: true,
             }],
         };
         l.save(&p).unwrap();
@@ -1310,6 +1418,8 @@ mod tests {
             permissions: vec![builtin::READ.into()],
             private_files_used: 0,
             private_files_quota: 0,
+            private_notes_used: 0,
+            private_notes_quota: 0,
             two_factor: false,
         };
         assert!(!can_admin(&me));

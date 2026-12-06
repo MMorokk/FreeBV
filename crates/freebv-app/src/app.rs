@@ -286,6 +286,8 @@ pub struct FreeBv {
     meter: Meter,
     pub library: crate::library_ui::LibraryUi,
     pub servers: crate::servers_ui::ServersUi,
+    /// Notes and readings sync with servers.
+    pub notes_sync: crate::notes_sync::NotesSync,
     pub jobs: crate::jobs_ui::JobsUi,
     pub device: crate::device_ui::DeviceUi,
     pub guides: crate::guides_ui::GuidesUi,
@@ -381,6 +383,7 @@ impl Default for FreeBv {
             meter: Meter::default(),
             library: Default::default(),
             servers: Default::default(),
+            notes_sync: Default::default(),
             jobs: Default::default(),
             device: Default::default(),
             guides: Default::default(),
@@ -1510,6 +1513,18 @@ impl FreeBv {
             .window(&ctx, self.headless, board_path.as_deref(), &mut lib_acts);
         self.actions.extend(lib_acts);
         self.servers.window(&ctx);
+        for s in std::mem::take(&mut self.servers.sync_now) {
+            self.notes_sync.request(&s);
+        }
+        if !self.headless || cfg!(test) {
+            self.notes_sync.tick(
+                &ctx,
+                &self.servers.list.servers,
+                &mut self.notes,
+                self.scene.as_ref(),
+            );
+        }
+        self.servers.sync_status.clone_from(&self.notes_sync.status);
         if let Some((srv, id, name)) = self.servers.browse.take_open() {
             match (&self.notes.store, self.device.busy()) {
                 (None, _) => self.toast(&ctx, "FreeBV has no data folder to keep downloads in"),
