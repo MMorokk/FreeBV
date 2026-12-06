@@ -364,7 +364,7 @@ the access at once.
 ![Groups on a server](screenshots/guide-server-groups.png)
 
 **Finding servers.** **Browse servers…** in the Servers window shows public
-servers from server lists: the official list once it exists, plus any list
+servers from server lists: the official [FreeBV community list](https://github.com/MMorokk/FreeBV-servers) (add your server there by pull request), plus any list
 you import by its git repository link (GitHub, GitLab, Codeberg, …) or a
 link to its `servers.json`. Lists are signed; the first time FreeBV shows
 the list's key, and refuses the list later if the key changes. Filter by
