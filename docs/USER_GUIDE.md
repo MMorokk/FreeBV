@@ -397,6 +397,8 @@ To set up a server of your own, see the
 by Anthropic, about the open board: what a net is for, what powers a chip,
 where to start on a board with a missing rail.
 
+![AI help answering a question, with the net it found highlighted](screenshots/guide-ai-help.png)
+
 AI help is off until you turn it on, and it uses your own Anthropic API
 key, so usage is billed to your Anthropic account. Get a key at
 [console.anthropic.com](https://console.anthropic.com/settings/keys), then
