@@ -19,7 +19,7 @@ freebv-proto = { path = "crates/freebv-proto", version = "0.1.0-alpha.4" }
 freebv-store = { path = "crates/freebv-store", version = "0.1.0-alpha.4" }
 # FreeBV_SRV's client (and its wire protocol crate, freebv-api). Pinned by
 # commit; bump together with the server.
-freebv-client = { git = "https://github.com/MMorokk/FreeBV_SRV", rev = "492147053771acf4abe12eb48f7eafd2f0fbad81", version = "0.1.0-alpha.1" }
+freebv-client = { git = "https://github.com/MMorokk/FreeBV_SRV", rev = "7cc917c3bfbc4e8925ec1540e82fbc13608d1ec2", version = "0.1.0-alpha.1" }
 thiserror = "2"
 flate2 = "1"
 roxmltree = "0.20"

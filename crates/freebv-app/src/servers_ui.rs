@@ -246,6 +246,17 @@ pub struct ServersUi {
     notice: Option<String>,
     confirm_remove: bool,
     pub admin: AdminUi,
+    /// The selected server's devices.
+    pub browse: crate::server_devices::Browse,
+    page: Page,
+}
+
+/// What the page of a signed-in server shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Page {
+    #[default]
+    Devices,
+    Account,
 }
 
 impl ServersUi {
@@ -307,6 +318,7 @@ impl ServersUi {
         self.auth = AuthForm::default();
         self.two_factor = TwoFactorForm::default();
         self.task = None;
+        self.browse.reset();
         if let Some(s) = self.current().cloned() {
             self.auth.username = s.username;
             let signed_in = s.token.is_some();
@@ -439,6 +451,7 @@ impl ServersUi {
                 }
                 self.me = None;
                 self.admin.close();
+                self.browse.reset();
                 self.save();
                 self.run(ctx, |c| Reply::Info(c.info()));
             }
@@ -766,7 +779,15 @@ impl ServersUi {
         }
         ui.separator();
         if s.token.is_some() {
-            self.account_ui(ui);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.page, Page::Devices, "Devices");
+                ui.selectable_value(&mut self.page, Page::Account, "Account");
+            });
+            ui.add_space(4.0);
+            match self.page {
+                Page::Devices => self.browse.ui(ui, &s),
+                Page::Account => self.account_ui(ui),
+            }
         } else if let Some(p) = &s.pending {
             ui.label(format!(
                 "You asked to join as {}. A moderator needs to approve the request first.",
@@ -1142,7 +1163,20 @@ impl ServersUi {
         self.two_factor.secret.as_ref().map(|s| s.secret.clone())
     }
     pub(crate) fn test_busy(&self) -> bool {
-        self.busy() || self.admin.test_busy()
+        self.busy() || self.admin.test_busy() || self.browse.test_busy()
+    }
+    pub(crate) fn test_page(&mut self, devices: bool) {
+        self.page = if devices {
+            Page::Devices
+        } else {
+            Page::Account
+        };
+    }
+    pub(crate) fn test_open_device(&mut self, name: &str) -> bool {
+        match self.current().cloned() {
+            Some(s) => self.browse.test_open(&s, name),
+            None => false,
+        }
     }
     pub(crate) fn test_error(&self) -> Option<String> {
         self.error.clone().or_else(|| self.add.error.clone())

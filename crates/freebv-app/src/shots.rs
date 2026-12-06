@@ -1677,6 +1677,7 @@ fn servers_live() {
     app.servers.act(&ctx, Act::Setup);
     wait(&mut s, &mut app);
     assert_eq!(app.servers.test_me().unwrap().role, "admin");
+    app.servers.test_page(false);
     app.servers.test_two_factor(pw, "");
     app.servers.act(&ctx, Act::TwoFactorBegin);
     wait(&mut s, &mut app);
@@ -1781,5 +1782,114 @@ fn servers_live() {
         }
         s.shoot(&mut app, &format!("admin-{}-{tab:?}", i + 1).to_lowercase());
     }
+    app.servers.admin.close();
+
+    // Devices. Computer A uploads the open board's device with its
+    // schematic.
+    let wait_device = |s: &mut Shooter, app: &mut FreeBv| {
+        for _ in 0..3000 {
+            s.frame(app, vec![]);
+            if app.device.busy().is_none() && app.loading.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        s.idle(app, 3);
+    };
+    app.notes.store = Some(freebv_store::Store::at(data.join("computer-a")));
+    app.open(fixture("brd/mlab-ALTIMET02.brd"));
+    s.wait_loaded(&mut app);
+    app.actions.push(Action::CreateDevice);
+    s.idle(&mut app, 2);
+    {
+        let d = app.device.device.as_mut().expect("device made");
+        d.name = "MLAB ALTIMET02 altimeter".into();
+        d.brand = "MLAB".into();
+        d.board_number = "ALTIMET02".into();
+        d.tags = vec!["sensor".into(), "open-hardware".into()];
+        for f in &mut d.files {
+            f.licence = freebv_store::Licence::OpenHardware;
+        }
+    }
+    app.actions.push(Action::AddDeviceFile(
+        fixture("mlab-ALTIMET02-schematic.pdf"),
+        freebv_store::FileKind::Schematic,
+    ));
+    s.idle(&mut app, 2);
+    app.device.open = true;
+    app.actions.push(Action::UploadDevice {
+        server: 0,
+        public: true,
+    });
+    wait_device(&mut s, &mut app);
+    let mine = c
+        .devices(&freebv_client::api::device::DeviceQuery {
+            mine: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(mine.devices.len(), 1, "uploaded");
+    assert_eq!(mine.devices[0].pdfs, 1);
+    s.shoot(&mut app, "devices-1-upload");
+    app.device.open = false;
+
+    // Someone else's devices, for the list.
+    let mut ana = freebv_client::Client::new(&addr, saved.servers[0].trust()).unwrap();
+    ana.login("ana_tech", "a long enough password", None, "test")
+        .unwrap();
+    for (i, (name, board)) in [
+        ("Arduino Uno R3", "A000066"),
+        ("Meadow F7 Micro", "F7-micro"),
+        ("Stackchan pan-tilt", "M5-PT"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = files.join(format!("board{i}.brd"));
+        let st = ana.upload_file(&p, false).unwrap();
+        let mut d = freebv_store::Device::new(name);
+        d.board_number = board.into();
+        d.files.push(freebv_store::DeviceFile {
+            blob: st.hash,
+            name: format!("{board}.brd"),
+            size: st.size,
+            kind: freebv_store::FileKind::Boardview,
+            licence: freebv_store::Licence::CcBySa,
+            label: String::new(),
+        });
+        ana.create_device(&freebv_client::api::device::SaveDevice {
+            device: d,
+            visibility: freebv_client::api::device::Visibility::Public,
+        })
+        .unwrap();
+    }
+    app.servers.test_page(true);
+    app.servers.browse.reset();
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+    assert_eq!(app.servers.browse.test_names().len(), 4);
+    s.shoot(&mut app, "devices-2-list");
+
+    // Computer B has none of the files: opening downloads them and shows
+    // the board with its schematic.
+    let b = data.join("computer-b");
+    app.notes.store = Some(freebv_store::Store::at(b.clone()));
+    assert!(app.servers.test_open_device("MLAB ALTIMET02 altimeter"));
+    s.idle(&mut app, 2);
+    wait_device(&mut s, &mut app);
+    let scene = app.scene.as_ref().expect("board open");
+    assert!(scene.path.starts_with(&b), "{}", scene.path.display());
+    assert_eq!(
+        app.device.device.as_ref().map(|d| d.name.as_str()),
+        Some("MLAB ALTIMET02 altimeter")
+    );
+    for _ in 0..500 {
+        s.frame(&mut app, vec![]);
+        if app.sch.path.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(app.sch.path.as_ref().is_some_and(|p| p.starts_with(&b)));
     let _ = std::fs::remove_dir_all(data);
 }

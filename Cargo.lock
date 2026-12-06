@@ -1346,7 +1346,7 @@ dependencies = [
 [[package]]
 name = "freebv-api"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=492147053771acf4abe12eb48f7eafd2f0fbad81#492147053771acf4abe12eb48f7eafd2f0fbad81"
+source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=7cc917c3bfbc4e8925ec1540e82fbc13608d1ec2#7cc917c3bfbc4e8925ec1540e82fbc13608d1ec2"
 dependencies = [
  "freebv-proto",
  "serde",
@@ -1382,7 +1382,7 @@ dependencies = [
 [[package]]
 name = "freebv-client"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=492147053771acf4abe12eb48f7eafd2f0fbad81#492147053771acf4abe12eb48f7eafd2f0fbad81"
+source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=7cc917c3bfbc4e8925ec1540e82fbc13608d1ec2#7cc917c3bfbc4e8925ec1540e82fbc13608d1ec2"
 dependencies = [
  "blake3",
  "freebv-api",
@@ -3254,6 +3254,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -3457,6 +3458,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3592,6 +3599,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_urlencoded"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3491c14715ca2294c4d6a88f15e84739788c1d030eed8c110436aafdaa2f3fd"
+dependencies = [
+ "form_urlencoded",
+ "itoa",
+ "ryu",
+ "serde",
 ]
 
 [[package]]

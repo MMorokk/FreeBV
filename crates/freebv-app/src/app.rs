@@ -109,6 +109,11 @@ pub enum Action {
     AddDeviceFile(PathBuf, freebv_store::FileKind),
     OpenDeviceFile(freebv_store::DeviceFile),
     DeleteDevice,
+    /// Send the open board's device to the saved server with this index.
+    UploadDevice {
+        server: usize,
+        public: bool,
+    },
     ExportPack,
     ImportPackDialog,
     ImportPack(PathBuf),
@@ -1162,6 +1167,25 @@ impl FreeBv {
                     }
                 }
             }
+            Action::UploadDevice { server, public } => {
+                let (Some(store), Some(d), Some(srv)) = (
+                    self.notes.store.as_ref(),
+                    self.device.device.clone(),
+                    self.servers.list.servers.get(server).cloned(),
+                ) else {
+                    return;
+                };
+                if self.device.busy().is_some() {
+                    return;
+                }
+                let vis = if public {
+                    freebv_client::api::device::Visibility::Public
+                } else {
+                    freebv_client::api::device::Visibility::Private
+                };
+                let job = crate::server_devices::upload_job(store.clone(), d.clone(), srv, vis);
+                self.device.spawn(&format!("Uploading {}…", d.name), job);
+            }
             Action::DeleteDevice => {
                 if let (Some(store), Some(mut d)) =
                     (self.notes.store.as_ref(), self.device.device.take())
@@ -1486,6 +1510,16 @@ impl FreeBv {
             .window(&ctx, self.headless, board_path.as_deref(), &mut lib_acts);
         self.actions.extend(lib_acts);
         self.servers.window(&ctx);
+        if let Some((srv, id, name)) = self.servers.browse.take_open() {
+            match (&self.notes.store, self.device.busy()) {
+                (None, _) => self.toast(&ctx, "FreeBV has no data folder to keep downloads in"),
+                (Some(_), Some(b)) => self.toast(&ctx, format!("Wait for: {b}")),
+                (Some(store), None) => {
+                    let job = crate::server_devices::download_job(store.clone(), srv, id);
+                    self.device.spawn(&format!("Downloading {name}…"), job);
+                }
+            }
+        }
         let mut job_acts = Vec::new();
         self.jobs.window(
             &ctx,
@@ -1497,11 +1531,28 @@ impl FreeBv {
         self.actions.extend(job_acts);
         let mut dev_acts = Vec::new();
         let sch_path = self.sch.path.clone();
+        let signed_in: Vec<(usize, String)> = self
+            .servers
+            .list
+            .servers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.token.is_some())
+            .map(|(i, s)| {
+                let name = if s.name.is_empty() {
+                    &s.address
+                } else {
+                    &s.name
+                };
+                (i, name.clone())
+            })
+            .collect();
         self.device.window(
             &ctx,
             self.notes.store.as_ref(),
             board_path.as_deref(),
             sch_path.as_deref(),
+            &signed_in,
             &mut dev_acts,
         );
         self.actions.extend(dev_acts);
@@ -1981,6 +2032,23 @@ impl FreeBv {
                 self.toast(ctx, format!("Saved {}", p.display()));
             }
             crate::device_ui::TaskResult::Failed(e) => self.toast(ctx, e),
+            crate::device_ui::TaskResult::Uploaded(m) => self.toast(ctx, m),
+            crate::device_ui::TaskResult::Downloaded(d) => {
+                self.toast(ctx, format!("Opened {} from {}", d.device.name, d.server));
+                let board = d.first(|k| k == freebv_store::FileKind::Boardview).cloned();
+                let pdf = d
+                    .first(|k| k == freebv_store::FileKind::Schematic)
+                    .or_else(|| d.first(|k| k.is_pdf()))
+                    .cloned();
+                match (board, pdf) {
+                    (Some(b), pdf) => {
+                        self.open(b);
+                        self.pdf_for_board = pdf;
+                    }
+                    (None, Some(p)) => self.open_pdf(p),
+                    (None, None) => {}
+                }
+            }
             crate::device_ui::TaskResult::Imported(i) => {
                 let what = match &i.device {
                     Some(d) => format!("Imported {}", d.name),

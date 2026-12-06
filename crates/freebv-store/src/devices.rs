@@ -64,6 +64,29 @@ impl Store {
         Ok(keep)
     }
 
+    /// Points the boardviews of `d` that belong to no device yet at it, so
+    /// opening one of them shows the device.
+    pub fn link_boards(&self, d: &Device) -> io::Result<()> {
+        for f in d.boardviews() {
+            let path = self.state_path_for(&f.blob);
+            let mut st: crate::BoardState = fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            if st.device.is_none() {
+                st.device = Some(d.id);
+                st.records.board = Some(f.blob);
+                if st.file_name.is_empty() {
+                    st.file_name = freebv_proto::safe_file_name(&f.name);
+                }
+                st.version = crate::FORMAT_VERSION;
+                let json = serde_json::to_vec_pretty(&st).map_err(io::Error::other)?;
+                crate::write_atomic(&path, &json)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Every saved device, by name.
     pub fn devices(&self) -> Vec<Device> {
         let mut out: Vec<Device> = fs::read_dir(self.devices_dir())
