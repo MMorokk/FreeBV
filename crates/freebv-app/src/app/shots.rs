@@ -1714,6 +1714,18 @@ fn servers_live() {
 
     app.servers.test_address(&addr);
     s.idle(&mut app, 2);
+    // A server listening on every interface announces itself here.
+    let mut lan = None;
+    for _ in 0..600 {
+        s.frame(&mut app, vec![]);
+        lan = app.servers.test_lan();
+        if lan.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    eprintln!("on this network: {lan:?}");
+    s.idle(&mut app, 2);
     s.shoot(&mut app, "servers-1-add");
     app.servers.act(&ctx, Act::Probe);
     wait(&mut s, &mut app);
@@ -1936,6 +1948,18 @@ fn servers_live() {
         .test_review_pick(&ctx, &srv0, "MLAB ALTIMET02 altimeter"));
     wait(&mut s, &mut app);
     s.shoot(&mut app, "admin-8-submissions");
+    // Open it to look at before deciding: downloaded, not saved.
+    let before = app.notes.store.as_ref().unwrap().load_device(dev.id);
+    app.servers.admin.test_review_preview(&srv0);
+    wait_device(&mut s, &mut app);
+    s.wait_loaded(&mut app);
+    assert_eq!(app.device.busy(), None);
+    assert!(app.scene.is_some(), "the submitted board is open");
+    assert_eq!(
+        app.notes.store.as_ref().unwrap().load_device(dev.id),
+        before,
+        "previewing doesn't change saved devices"
+    );
     let blocked = freebv_store::BlobId::of(b"a leaked vendor file");
     c.block_file(&freebv_client::api::moderation::BlockRequest {
         hash: blocked,

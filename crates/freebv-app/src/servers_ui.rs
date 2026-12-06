@@ -177,6 +177,10 @@ struct AddForm {
     error: Option<String>,
     /// The fingerprint a signed server list gives for this server.
     listed_fp: Option<String>,
+    /// Servers that announced themselves on this network.
+    lan: Vec<freebv_client::LanServer>,
+    lan_task: Option<Task<Result<Vec<freebv_client::LanServer>, ClientError>>>,
+    lan_searched: bool,
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -207,6 +211,8 @@ pub(crate) enum Act {
     AddServer,
     SignIn,
     Setup,
+    /// Continue without an account, to send things for review.
+    Guest,
     TwoFactorBegin,
     TwoFactorEnable,
     TwoFactorDisable,
@@ -572,6 +578,7 @@ impl ServersUi {
         self.add = AddForm {
             address: address.to_owned(),
             listed_fp: fingerprint,
+            lan_searched: true,
             ..Default::default()
         };
         self.act(ctx, Act::Probe);
@@ -598,6 +605,14 @@ impl ServersUi {
                 self.run(ctx, move |mut c| {
                     Reply::SignedIn(
                         c.login(&user, &pw, code.as_deref(), &device)
+                            .map(|me| (me, c.token().unwrap_or_default().to_owned())),
+                    )
+                });
+            }
+            Act::Guest => {
+                self.run(ctx, move |mut c| {
+                    Reply::SignedIn(
+                        c.guest()
                             .map(|me| (me, c.token().unwrap_or_default().to_owned())),
                     )
                 });
@@ -716,6 +731,48 @@ impl ServersUi {
         }
     }
 
+    /// Servers announced on this network: looked for once when the form
+    /// opens, and again on request. Clicking one fills in the address; its
+    /// certificate is still checked as usual.
+    fn lan_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(r) = poll(&mut self.add.lan_task) {
+            self.add.lan = r.unwrap_or_default();
+        }
+        if !self.add.lan_searched {
+            self.add.lan_searched = true;
+            self.add.lan_task = Some(Task::spawn(ui.ctx(), || {
+                freebv_client::find_lan_servers(std::time::Duration::from_secs(3))
+            }));
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("On this network").strong());
+            if self.add.lan_task.is_some() {
+                ui.spinner();
+            } else if ui.small_button("Look again").clicked() {
+                self.add.lan_searched = false;
+            }
+        });
+        if self.add.lan.is_empty() && self.add.lan_task.is_none() {
+            ui.label(RichText::new("No servers announced themselves here.").weak());
+        }
+        let mut pick = None;
+        for s in &self.add.lan {
+            ui.horizontal(|ui| {
+                if ui.button(&s.name).clicked() {
+                    pick = Some(s.address.clone());
+                }
+                ui.label(RichText::new(&s.address).weak());
+            });
+        }
+        if let Some(a) = pick {
+            self.add.address = a;
+            self.add.probe = None;
+            self.add.error = None;
+            self.act(ui.ctx(), Act::Probe);
+        }
+    }
+
     fn add_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Add a server");
         ui.label(
@@ -747,6 +804,7 @@ impl ServersUi {
         if check {
             self.act(ui.ctx(), Act::Probe);
         }
+        self.lan_ui(ui);
         if let Some(e) = &self.add.error {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
@@ -848,9 +906,16 @@ impl ServersUi {
         }
         ui.separator();
         if s.token.is_some() {
+            // Guests can only send things for review.
+            let guest = self.me.as_ref().is_some_and(is_guest);
+            if guest && matches!(self.page, Page::Devices | Page::Groups) {
+                self.page = Page::Submissions;
+            }
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.page, Page::Devices, "Devices");
-                ui.selectable_value(&mut self.page, Page::Groups, "Groups");
+                if !guest {
+                    ui.selectable_value(&mut self.page, Page::Devices, "Devices");
+                    ui.selectable_value(&mut self.page, Page::Groups, "Groups");
+                }
                 ui.selectable_value(&mut self.page, Page::Submissions, "Submissions");
                 ui.selectable_value(&mut self.page, Page::Account, "Account");
             });
@@ -988,6 +1053,17 @@ impl ServersUi {
                 if go {
                     self.act(&ctx, Act::Setup);
                 }
+            }
+        }
+        if info.as_ref().is_some_and(|i| i.guest_submissions) && self.auth.tab != AuthTab::Setup {
+            ui.add_space(10.0);
+            ui.separator();
+            ui.label("No account? You can still send a board, its files and notes for review.");
+            if ui
+                .add_enabled(!busy, egui::Button::new("Continue as a guest"))
+                .clicked()
+            {
+                self.act(&ctx, Act::Guest);
             }
         }
     }
@@ -1204,7 +1280,15 @@ impl ServersUi {
             ui.label("Loading your account…");
             return;
         };
-        ui.label(format!("Signed in as {} ({})", me.username, me.role));
+        let guest = is_guest(&me);
+        if guest {
+            ui.label(
+                "You're a guest: you can send boards, files and notes for review, and see \
+                 what happened to them on the Submissions page. Create an account to do more.",
+            );
+        } else {
+            ui.label(format!("Signed in as {} ({})", me.username, me.role));
+        }
         if me.private_files_quota > 0 {
             ui.label(format!(
                 "Private files: {} of {}",
@@ -1229,10 +1313,15 @@ impl ServersUi {
                     self.admin.open_for(&me);
                 }
             }
-            if ui
-                .add_enabled(!busy, egui::Button::new("Sign out"))
-                .clicked()
-            {
+            let out = ui.add_enabled(!busy, egui::Button::new("Sign out"));
+            let out = if guest {
+                out.on_hover_text(
+                    "A guest can't sign in again: you won't see your submissions here any more",
+                )
+            } else {
+                out
+            };
+            if out.clicked() {
                 self.run(&ctx, |mut c| {
                     let _ = c.logout();
                     Reply::SignedOut
@@ -1240,6 +1329,9 @@ impl ServersUi {
             }
         });
 
+        if guest {
+            return;
+        }
         ui.add_space(10.0);
         self.sync_ui(ui, &me);
 
@@ -1342,6 +1434,12 @@ impl ServersUi {
             || self.groups.test_busy()
             || self.submissions.test_busy()
     }
+    pub(crate) fn test_lan(&self) -> Option<Vec<String>> {
+        self.add
+            .lan_task
+            .is_none()
+            .then(|| self.add.lan.iter().map(|s| s.address.clone()).collect())
+    }
     pub(crate) fn test_page_groups(&mut self) {
         self.page = Page::Groups;
     }
@@ -1370,6 +1468,11 @@ impl ServersUi {
             self.admin.test_tab(tab);
         }
     }
+}
+
+/// A guest session (no account; can only submit).
+pub fn is_guest(me: &Me) -> bool {
+    me.role == freebv_client::api::perm::roles::GUEST
 }
 
 /// Anything in the Admin window this account can use.

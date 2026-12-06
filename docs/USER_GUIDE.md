@@ -307,6 +307,11 @@ password; it keeps the sign-in session until you click **Sign out**.
 one. Servers that review new people show their questions; answer them and
 click **Send request**, then come back later and click **Check now**.
 
+**Servers on your network.** When adding a server, FreeBV lists the
+servers it finds on your local network under **On this network**; click
+one to fill in its address. **Look again** searches once more. Servers
+announce themselves unless their admin turned it off.
+
 **First setup of a new server.** A brand-new server prints a one-time setup
 token in its log. Add the server, choose **First setup**, paste the token
 and pick your admin username and password.
@@ -339,6 +344,12 @@ readings to the moderators instead. The server's **Submissions** page shows
 what you sent and its state: waiting, sent back (read the reviewer's
 message, fix it and upload again), approved (it is public now, with you
 credited) or rejected. **Withdraw** takes back one that is still waiting.
+
+**Sending without an account.** Some public servers let anyone send boards
+for review. Click **Continue as a guest** on the sign-in page; you can then
+only use **Submissions** and **Account**. A guest has a few submissions
+waiting at a time, and signing out ends the guest account, so keep FreeBV
+signed in until your submission is reviewed.
 
 **Syncing notes and readings.** On a server's **Account** page, tick **Keep
 my notes and readings in sync with this server**. Every few minutes (or when
@@ -389,7 +400,8 @@ only what your role allows:
 - **Settings**: name, description, who can join (private, invite only,
   join requests reviewed, or open), rules, storage limits, the questions
   people answer when asking to join, community links (Discord, Matrix,
-  a forum), submission limits and a per-address request limit.
+  a forum), submission limits, whether guests may send boards for review
+  without an account (public servers), and a per-address request limit.
 - **People**: change someone's role, suspend them, set a new password, or
   reset two-factor sign-in for someone who lost their phone. **Add a
   person** creates an account directly.
@@ -400,7 +412,8 @@ only what your role allows:
   an optional message.
 - **Submissions**: devices, files, notes and readings people sent for
   review. Open one to see its files (and whether the server could read
-  them), then **Approve** (it becomes a public device credited to the
+  them; **Open in FreeBV** opens a boardview or schematic to check it
+  without saving the device), then **Approve** (it becomes a public device credited to the
   sender), **Send back** with a message, or **Reject**.
 
   ![Reviewing a submission](screenshots/guide-server-submissions.png)

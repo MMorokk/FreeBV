@@ -85,6 +85,22 @@ impl FreeBv {
                 }
             }
         }
+        let preview = self
+            .servers
+            .submissions
+            .take_preview()
+            .or_else(|| self.servers.admin.take_preview());
+        if let Some((srv, sub)) = preview {
+            match (&self.notes.store, self.device.busy()) {
+                (None, _) => self.toast(&ctx, "FreeBV has no data folder to keep downloads in"),
+                (Some(_), Some(b)) => self.toast(&ctx, format!("Wait for: {b}")),
+                (Some(store), None) => {
+                    let name = sub.device.name.clone();
+                    let job = crate::server_devices::preview_job(store.clone(), srv, sub);
+                    self.device.spawn(&format!("Downloading {name}…"), job);
+                }
+            }
+        }
         let mut job_acts = Vec::new();
         self.jobs.window(
             &ctx,

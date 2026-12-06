@@ -175,6 +175,13 @@ impl AdminUi {
         self.renamed.take()
     }
 
+    /// A submission a reviewer asked to open, if any.
+    pub fn take_preview(
+        &mut self,
+    ) -> Option<(SavedServer, freebv_client::api::submission::Submission)> {
+        self.review.take_preview()
+    }
+
     pub fn open_for(&mut self, me: &Me) {
         let first = self.tabs_for(me).first().copied().unwrap_or_default();
         *self = AdminUi {
@@ -538,6 +545,12 @@ impl AdminUi {
                     ui.checkbox(
                         &mut s.anonymous_read,
                         "People without an account can browse public files",
+                    );
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(
+                        &mut s.guest_submissions,
+                        "People without an account can send boards for review",
                     );
                     ui.end_row();
                 }
@@ -1558,6 +1571,9 @@ impl AdminUi {
     }
     pub(crate) fn test_review_names(&self) -> Vec<String> {
         self.review.test_names()
+    }
+    pub(crate) fn test_review_preview(&mut self, s: &SavedServer) {
+        self.review.test_preview(s);
     }
     pub(crate) fn test_review_pick(
         &mut self,
