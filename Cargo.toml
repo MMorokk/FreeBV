@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 edition = "2021"
 rust-version = "1.80"
 license = "GPL-3.0-or-later"
@@ -11,13 +11,13 @@ repository = "https://github.com/MMorokk/FreeBV"
 authors = ["FreeBV contributors"]
 
 [workspace.dependencies]
-freebv-ai = { path = "crates/freebv-ai", version = "0.1.0-alpha.4" }
-freebv-core = { path = "crates/freebv-core", version = "0.1.0-alpha.4" }
-freebv-os = { path = "crates/freebv-os", version = "0.1.0-alpha.4" }
-freebv-formats = { path = "crates/freebv-formats", version = "0.1.0-alpha.4" }
-freebv-pdf = { path = "crates/freebv-pdf", version = "0.1.0-alpha.4" }
-freebv-proto = { path = "crates/freebv-proto", version = "0.1.0-alpha.4" }
-freebv-store = { path = "crates/freebv-store", version = "0.1.0-alpha.4" }
+freebv-ai = { path = "crates/freebv-ai", version = "0.1.0-alpha.5" }
+freebv-core = { path = "crates/freebv-core", version = "0.1.0-alpha.5" }
+freebv-os = { path = "crates/freebv-os", version = "0.1.0-alpha.5" }
+freebv-formats = { path = "crates/freebv-formats", version = "0.1.0-alpha.5" }
+freebv-pdf = { path = "crates/freebv-pdf", version = "0.1.0-alpha.5" }
+freebv-proto = { path = "crates/freebv-proto", version = "0.1.0-alpha.5" }
+freebv-store = { path = "crates/freebv-store", version = "0.1.0-alpha.5" }
 # FreeBV_SRV's client (and its wire protocol crate, freebv-api). Pinned by
 # commit; bump together with the server.
 freebv-client = { git = "https://github.com/MMorokk/FreeBV_SRV", rev = "e07c69c639fe78450a1fa1a82bbc45116865ca85", version = "0.1.0-alpha.1" }
