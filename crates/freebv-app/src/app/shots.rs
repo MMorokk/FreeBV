@@ -1127,6 +1127,10 @@ fn ui_symbols_have_glyphs() {
         include_str!("../schematic.rs"),
         include_str!("../search.rs"),
         include_str!("../servers_ui.rs"),
+        include_str!("../server_blocked.rs"),
+        include_str!("../server_browser.rs"),
+        include_str!("../server_submissions.rs"),
+        include_str!("../server_submit.rs"),
         include_str!("../update.rs"),
     ];
     let mut used: Vec<char> = Vec::new();
@@ -1901,6 +1905,49 @@ fn servers_live() {
     let st = app.notes_sync.status[&crate::notes_sync::key(&srv)].clone();
     assert_eq!(st.error, None);
     assert!(st.sent >= 1, "{st:?}");
+
+    // Carla may only submit: her copy of the device goes for review with
+    // the note, and a moderator sees it in the queue.
+    let mut carla = freebv_client::Client::new(&addr, saved.servers[0].trust()).unwrap();
+    carla
+        .login("carla", "a long enough password", None, "test")
+        .unwrap();
+    let dev = app.device.device.clone().expect("device");
+    let sent =
+        crate::server_submit::submit(&carla, app.notes.store.as_ref().unwrap(), &dev, "test")
+            .unwrap();
+    assert!(sent.contains("for review"), "{sent}");
+    let subs = c
+        .submissions(&freebv_client::api::submission::SubmissionQuery::default())
+        .unwrap();
+    assert_eq!(subs.submissions.len(), 1);
+    assert!(subs.submissions[0].records >= 1, "the note went along");
+    let srv0 = app.servers.list.servers[0].clone();
+    app.servers.test_open_admin(Tab::Submissions);
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+    assert_eq!(
+        app.servers.admin.test_review_names(),
+        ["MLAB ALTIMET02 altimeter"]
+    );
+    assert!(app
+        .servers
+        .admin
+        .test_review_pick(&ctx, &srv0, "MLAB ALTIMET02 altimeter"));
+    wait(&mut s, &mut app);
+    s.shoot(&mut app, "admin-8-submissions");
+    let blocked = freebv_store::BlobId::of(b"a leaked vendor file");
+    c.block_file(&freebv_client::api::moderation::BlockRequest {
+        hash: blocked,
+        reason: "Leaked vendor boardview".into(),
+        remove_from_devices: true,
+    })
+    .unwrap();
+    app.servers.test_open_admin(Tab::Blocked);
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+    s.shoot(&mut app, "admin-9-blocked");
+    app.servers.admin.close();
 
     // Someone else's devices, for the list.
     let mut ana = freebv_client::Client::new(&addr, saved.servers[0].trust()).unwrap();

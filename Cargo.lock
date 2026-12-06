@@ -1425,10 +1425,11 @@ dependencies = [
 [[package]]
 name = "freebv-api"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=c4ad87911247c7fef8f02551fcc09457009d4b81#c4ad87911247c7fef8f02551fcc09457009d4b81"
+source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=a332ee0f9107caae034a0208a016475c29af0b0f#a332ee0f9107caae034a0208a016475c29af0b0f"
 dependencies = [
  "freebv-proto",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -1463,10 +1464,11 @@ dependencies = [
 [[package]]
 name = "freebv-client"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=c4ad87911247c7fef8f02551fcc09457009d4b81#c4ad87911247c7fef8f02551fcc09457009d4b81"
+source = "git+https://github.com/MMorokk/FreeBV_SRV?rev=a332ee0f9107caae034a0208a016475c29af0b0f#a332ee0f9107caae034a0208a016475c29af0b0f"
 dependencies = [
  "blake3",
  "freebv-api",
+ "minisign-verify",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
@@ -2421,6 +2423,12 @@ checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
 ]
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "871285dc19d8d0ebe0eef3d0e99a205f2a71363b122632cbbfa4a6c370a960ce"
 
 [[package]]
 name = "miniz_oxide"

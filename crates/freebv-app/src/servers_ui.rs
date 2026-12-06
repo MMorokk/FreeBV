@@ -175,6 +175,8 @@ struct AddForm {
     probe: Option<Probe>,
     confirmed: bool,
     error: Option<String>,
+    /// The fingerprint a signed server list gives for this server.
+    listed_fp: Option<String>,
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -253,11 +255,15 @@ pub struct ServersUi {
     pub browse: crate::server_devices::Browse,
     /// The selected server's groups.
     pub groups: crate::server_groups::Groups,
+    /// What the user sent for review on the selected server.
+    pub submissions: crate::server_submissions::Submissions,
     page: Page,
     /// Notes sync state per server, kept up to date by the app.
     pub sync_status: std::collections::HashMap<String, crate::notes_sync::Status>,
     /// Servers the user asked to sync now; taken by the app.
     pub sync_now: Vec<SavedServer>,
+    /// The user asked for the Browse servers window; taken by the app.
+    pub want_browser: bool,
 }
 
 /// What the page of a signed-in server shows.
@@ -266,6 +272,7 @@ enum Page {
     #[default]
     Devices,
     Groups,
+    Submissions,
     Account,
 }
 
@@ -330,6 +337,7 @@ impl ServersUi {
         self.task = None;
         self.browse.reset();
         self.groups.reset();
+        self.submissions.reset();
         if let Some(s) = self.current().cloned() {
             self.auth.username = s.username;
             let signed_in = s.token.is_some();
@@ -464,6 +472,7 @@ impl ServersUi {
                 self.admin.close();
                 self.browse.reset();
                 self.groups.reset();
+                self.submissions.reset();
                 self.save();
                 self.run(ctx, |c| Reply::Info(c.info()));
             }
@@ -497,7 +506,12 @@ impl ServersUi {
         };
         match r {
             Ok(p) => {
-                self.add.confirmed = p.publicly_trusted;
+                let listed = self
+                    .add
+                    .listed_fp
+                    .as_deref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case(&p.fingerprint));
+                self.add.confirmed = p.publicly_trusted || listed;
                 self.add.probe = Some(p);
                 self.add.error = None;
             }
@@ -534,6 +548,33 @@ impl ServersUi {
         self.add = AddForm::default();
         self.save();
         self.select(ctx, i);
+    }
+
+    /// Opens the add form for a server picked in Browse servers and checks
+    /// it straight away. A self-signed certificate is accepted without the
+    /// manual check only if it is the one the signed list names.
+    pub fn add_from_list(
+        &mut self,
+        ctx: &egui::Context,
+        address: &str,
+        fingerprint: Option<String>,
+    ) {
+        self.show();
+        let known =
+            self.list.servers.iter().position(|s| {
+                freebv_client::normalise_address(address).is_ok_and(|a| a == s.address)
+            });
+        if let Some(i) = known {
+            self.select(ctx, i);
+            return;
+        }
+        self.adding = true;
+        self.add = AddForm {
+            address: address.to_owned(),
+            listed_fp: fingerprint,
+            ..Default::default()
+        };
+        self.act(ctx, Act::Probe);
     }
 
     /// Starts what a button asks for, with what the forms hold.
@@ -670,6 +711,9 @@ impl ServersUi {
             self.adding = true;
             self.add = AddForm::default();
         }
+        if ui.button("Browse servers…").clicked() {
+            self.want_browser = true;
+        }
     }
 
     fn add_ui(&mut self, ui: &mut egui::Ui) {
@@ -721,7 +765,20 @@ impl ServersUi {
             ui.add_space(6.0);
             if p.publicly_trusted {
                 ui.label("Its certificate is trusted by your system.");
+            } else if self.add.confirmed && self.add.listed_fp.is_some() {
+                ui.label(
+                    "This server uses its own (self-signed) certificate, and it is the one the \
+                     signed server list names:",
+                );
+                ui.add(egui::Label::new(RichText::new(&p.fingerprint).monospace()).wrap());
             } else {
+                if self.add.listed_fp.is_some() {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "This certificate is NOT the one the server list names. Don't add the \
+                         server unless its admin confirms the change.",
+                    );
+                }
                 ui.label(
                     "This server uses its own (self-signed) certificate. Ask its admin for the \
                      fingerprint they see at the server and check that it matches:",
@@ -794,12 +851,14 @@ impl ServersUi {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.page, Page::Devices, "Devices");
                 ui.selectable_value(&mut self.page, Page::Groups, "Groups");
+                ui.selectable_value(&mut self.page, Page::Submissions, "Submissions");
                 ui.selectable_value(&mut self.page, Page::Account, "Account");
             });
             ui.add_space(4.0);
             match self.page {
                 Page::Devices => self.browse.ui(ui, &s),
                 Page::Groups => self.groups.ui(ui, &s),
+                Page::Submissions => self.submissions.ui(ui, &s),
                 Page::Account => self.account_ui(ui),
             }
         } else if let Some(p) = &s.pending {
@@ -1277,7 +1336,11 @@ impl ServersUi {
         self.two_factor.secret.as_ref().map(|s| s.secret.clone())
     }
     pub(crate) fn test_busy(&self) -> bool {
-        self.busy() || self.admin.test_busy() || self.browse.test_busy() || self.groups.test_busy()
+        self.busy()
+            || self.admin.test_busy()
+            || self.browse.test_busy()
+            || self.groups.test_busy()
+            || self.submissions.test_busy()
     }
     pub(crate) fn test_page_groups(&mut self) {
         self.page = Page::Groups;

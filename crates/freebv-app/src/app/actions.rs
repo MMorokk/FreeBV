@@ -18,6 +18,10 @@ impl FreeBv {
                 None => {}
             },
             Action::TogglePanel(id) => self.panels.toggle(&id),
+            Action::AddListedServer {
+                address,
+                fingerprint,
+            } => self.servers.add_from_list(ctx, &address, fingerprint),
             Action::OpenDialog => {
                 if self.headless {
                     return;

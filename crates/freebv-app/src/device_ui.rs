@@ -305,7 +305,7 @@ impl DeviceUi {
                         ui.radio_value(&mut self.upload_public, false, "Private")
                             .on_hover_text("Only you can see it; counts toward your private space");
                         ui.radio_value(&mut self.upload_public, true, "Public")
-                            .on_hover_text("Everyone on the server can find and open it");
+                            .on_hover_text("Everyone on the server can find and open it. Where you can't publish directly, it is sent to the moderators for review, with its notes and readings.");
                         let busy = self.task.is_some();
                         if ui
                             .add_enabled(!busy, egui::Button::new("Upload"))
