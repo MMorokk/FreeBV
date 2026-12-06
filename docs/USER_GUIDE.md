@@ -344,6 +344,17 @@ notes space is used.
 
 ![Notes sync on the Account page](screenshots/guide-notes-sync.png)
 
+**Groups and sharing.** On a server's **Groups** page, make a group (for
+example your shop), type the usernames of the people to add, and make
+others managers if they should add people too. Then on the **Devices** page,
+click **Share…** next to one of your devices and pick, per group, **Can
+view** (members find, open and download it, even if it is private) or **Can
+edit** (they can also change its details and files). Only you can change
+who sees it or delete it. Leaving a group, or the owner deleting it, ends
+the access at once.
+
+![Groups on a server](screenshots/guide-server-groups.png)
+
 **Two-factor sign-in.** Under your account (the **Account** page), enter your password and click
 **Set up…**, scan the QR code with an authenticator app (Aegis, 2FAS, Google
 Authenticator, …) and enter the code it shows. Servers usually require it

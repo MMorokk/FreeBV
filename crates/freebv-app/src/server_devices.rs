@@ -49,6 +49,8 @@ pub struct Browse {
     error: Option<String>,
     /// A device picked to open: taken by the app, which downloads it.
     open: Option<(SavedServer, Id, String)>,
+    /// The share dialog of one of the user's devices.
+    share: Option<crate::server_groups::ShareDialog>,
 }
 
 impl Browse {
@@ -172,6 +174,7 @@ impl Browse {
             return;
         }
         let mut open = None;
+        let mut share = None;
         egui::Grid::new("server_devices")
             .num_columns(4)
             .striped(true)
@@ -203,7 +206,17 @@ impl Browse {
                         Visibility::Unlisted => format!("{} · unlisted", d.owner),
                         Visibility::Public => d.owner.clone(),
                     };
-                    ui.label(RichText::new(who).weak());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(who).weak());
+                        if d.owner == s.username
+                            && ui
+                                .small_button("Share…")
+                                .on_hover_text("Share with a group you are in")
+                                .clicked()
+                        {
+                            share = Some((d.id, d.name.clone()));
+                        }
+                    });
                     if ui
                         .button("Open")
                         .on_hover_text("Download its files and open the first boardview")
@@ -216,6 +229,20 @@ impl Browse {
             });
         if let Some((id, name)) = open {
             self.open = Some((s.clone(), id, name));
+        }
+        if let Some((id, name)) = share {
+            self.share = Some(crate::server_groups::ShareDialog::new(
+                &ctx,
+                s.clone(),
+                id,
+                name,
+            ));
+        }
+        if let Some(d) = &mut self.share {
+            d.window(&ctx);
+            if d.done {
+                self.share = None;
+            }
         }
         if self.next.is_some()
             && ui
