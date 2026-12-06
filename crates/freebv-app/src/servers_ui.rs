@@ -251,6 +251,8 @@ pub struct ServersUi {
     pub admin: AdminUi,
     /// The selected server's devices.
     pub browse: crate::server_devices::Browse,
+    /// The selected server's groups.
+    pub groups: crate::server_groups::Groups,
     page: Page,
     /// Notes sync state per server, kept up to date by the app.
     pub sync_status: std::collections::HashMap<String, crate::notes_sync::Status>,
@@ -263,6 +265,7 @@ pub struct ServersUi {
 enum Page {
     #[default]
     Devices,
+    Groups,
     Account,
 }
 
@@ -326,6 +329,7 @@ impl ServersUi {
         self.two_factor = TwoFactorForm::default();
         self.task = None;
         self.browse.reset();
+        self.groups.reset();
         if let Some(s) = self.current().cloned() {
             self.auth.username = s.username;
             let signed_in = s.token.is_some();
@@ -459,6 +463,7 @@ impl ServersUi {
                 self.me = None;
                 self.admin.close();
                 self.browse.reset();
+                self.groups.reset();
                 self.save();
                 self.run(ctx, |c| Reply::Info(c.info()));
             }
@@ -788,11 +793,13 @@ impl ServersUi {
         if s.token.is_some() {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.page, Page::Devices, "Devices");
+                ui.selectable_value(&mut self.page, Page::Groups, "Groups");
                 ui.selectable_value(&mut self.page, Page::Account, "Account");
             });
             ui.add_space(4.0);
             match self.page {
                 Page::Devices => self.browse.ui(ui, &s),
+                Page::Groups => self.groups.ui(ui, &s),
                 Page::Account => self.account_ui(ui),
             }
         } else if let Some(p) = &s.pending {
@@ -1270,7 +1277,10 @@ impl ServersUi {
         self.two_factor.secret.as_ref().map(|s| s.secret.clone())
     }
     pub(crate) fn test_busy(&self) -> bool {
-        self.busy() || self.admin.test_busy() || self.browse.test_busy()
+        self.busy() || self.admin.test_busy() || self.browse.test_busy() || self.groups.test_busy()
+    }
+    pub(crate) fn test_page_groups(&mut self) {
+        self.page = Page::Groups;
     }
     pub(crate) fn test_page(&mut self, devices: bool) {
         self.page = if devices {

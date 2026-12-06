@@ -45,6 +45,7 @@ mod scene;
 mod schematic;
 mod search;
 mod server_devices;
+mod server_groups;
 mod servers_ui;
 mod settings;
 #[cfg(test)]

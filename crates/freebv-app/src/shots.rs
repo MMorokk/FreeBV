@@ -1893,6 +1893,46 @@ fn servers_live() {
     assert_eq!(app.servers.browse.test_names().len(), 4);
     s.shoot(&mut app, "devices-2-list");
 
+    // Groups: Morok makes a shop group with Ana; Ana shares a private
+    // device with it, and it shows up in Morok's list.
+    let c_me = app.servers.list.servers[0].client().unwrap();
+    let shop = c_me.create_group("Shop bench").unwrap();
+    c_me.set_member(&shop.id, "ana_tech", false).unwrap();
+    let p = files.join("ana-private.brd");
+    std::fs::write(&p, "ana's private board").unwrap();
+    let st = ana.upload_file(&p, true).unwrap();
+    let mut pd = freebv_store::Device::new("Ana's bench board");
+    pd.files.push(freebv_store::DeviceFile {
+        blob: st.hash,
+        name: "bench.brd".into(),
+        size: st.size,
+        kind: freebv_store::FileKind::Boardview,
+        licence: freebv_store::Licence::OwnWork,
+        label: String::new(),
+    });
+    ana.create_device(&freebv_client::api::device::SaveDevice {
+        device: pd.clone(),
+        visibility: freebv_client::api::device::Visibility::Private,
+    })
+    .unwrap();
+    ana.share_device(&pd.id, &shop.id, false).unwrap();
+    app.servers.browse.reset();
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+    assert!(app
+        .servers
+        .browse
+        .test_names()
+        .contains(&"Ana's bench board".to_owned()));
+    app.servers.test_page_groups();
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+    s.shoot(&mut app, "devices-5-groups");
+    app.servers.test_page(true);
+    app.servers.browse.reset();
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+
     // Search looks inside the files once the server has read them.
     let mut found = Vec::new();
     for _ in 0..100 {
