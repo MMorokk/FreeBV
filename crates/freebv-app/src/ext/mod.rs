@@ -5,6 +5,12 @@
 //! - [`panels`]: dockable windows behind the [`panels::Panel`] trait.
 //! - [`overlay`]: shapes drawn on the board, in board coordinates.
 //! - [`events`]: what happened this frame, for panels and overlays.
+//! - [`context`]: the board and selection as plain data, by name (for
+//!   plugin `board.read` calls and the planned AI help tools).
+//!
+//! The AI help (planned) is meant to arrive as a [`panels::Panel`] that
+//! reads [`context`] and changes the view only through `Action`s, like
+//! any plugin.
 //!
 //! Nothing here is registered by default beyond the built-in commands, so
 //! with no extras the app draws and behaves exactly as before.
@@ -14,6 +20,7 @@
 #![allow(dead_code)]
 
 pub mod commands;
+pub mod context;
 pub mod events;
 pub mod overlay;
 pub mod panels;

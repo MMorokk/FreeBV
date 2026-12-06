@@ -86,7 +86,11 @@ serialisable (`freebv-core` types derive serde), and leave `plugin:<id>/<key>` r
 (commands by string id; `Action::RunCommand`), `Panels` (the `Panel`
 trait, shown as windows, listed in View), `Overlays` (board-space
 `DrawList`s painted after the board) and `EventBus` (`AppEvent`s handed
-to panels and overlays once per frame). New windows and board markings
+to panels and overlays once per frame), and `context` (board and
+selection as plain data by name, for plugins and the planned AI help,
+which should be a `Panel`). Notes carry plugin data in `Note::ext`
+(`plugin:<id>/<key>`); settings keep `plugins` (installed, granted
+permissions, developer mode). New windows and board markings
 should use these rather than new fields and branches in `app/`.
 
 A new format is a `FormatHandler` registered in

@@ -34,7 +34,7 @@ pub use device::safe_file_name;
 pub use device::{Device, DeviceFile, FileKind, Licence};
 pub use id::Id;
 pub use merge::{merge, Meta, Record};
-pub use note::{extract_tags, Note, Photo};
+pub use note::{ext_key, extract_tags, ExtError, Note, Photo, MAX_EXT_BYTES};
 pub use reading::{
     deviation, parse_reading, Deviation, Lead, PowerState, Quantity, Reading, ReadingSet, SetKind,
     Source,

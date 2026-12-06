@@ -208,6 +208,37 @@ pub struct Settings {
     /// Frame cap while something animates (0: no cap). FreeBV draws
     /// nothing while idle either way.
     pub max_fps: u32,
+    /// Installed plugins and what they may do. Nothing reads this until the
+    /// plugin host lands; it is here so the settings file format is set.
+    pub plugins: PluginSettings,
+}
+
+/// Plugin state kept in the settings file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginSettings {
+    /// Allows unsigned plugins from a local folder (shown with a banner).
+    pub developer_mode: bool,
+    /// By plugin id.
+    pub installed: std::collections::BTreeMap<String, PluginEntry>,
+}
+
+/// One installed plugin.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginEntry {
+    pub version: String,
+    pub enabled: bool,
+    /// Permissions the user granted, as written in the manifest
+    /// (`board.read`, `ui.panel`, `net:<host>`, ...).
+    pub granted: Vec<String>,
+    /// Update on its own when a new version asks for no new permissions.
+    pub auto_update: bool,
+    /// Where it came from: a registry name, or a local folder in
+    /// developer mode.
+    pub source: String,
+    /// Pinned signing key (minisign public key), from the first install.
+    pub key: String,
 }
 
 /// Board colour schemes.
@@ -518,6 +549,7 @@ impl Default for Settings {
             technician_email: String::new(),
             keys: crate::keys::KeyMap::default(),
             max_fps: 60,
+            plugins: PluginSettings::default(),
         }
     }
 }
@@ -538,6 +570,24 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::render::Palette;
+
+    #[test]
+    fn plugin_table_round_trips() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.plugins, PluginSettings::default());
+        let mut s = Settings::default();
+        s.plugins.installed.insert(
+            "probe".into(),
+            PluginEntry {
+                version: "1.0.0".into(),
+                enabled: true,
+                granted: vec!["board.read".into()],
+                ..Default::default()
+            },
+        );
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.plugins, s.plugins);
+    }
 
     #[test]
     fn themes() {
