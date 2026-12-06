@@ -3,7 +3,7 @@
 //! entry by typing over a net, and walk mode, which steps through a list
 //! of nets so a whole rail list can be probed without the mouse.
 
-use egui::{Color32, Key, RichText};
+use egui::{Key, RichText};
 use freebv_core::{NetId, PartId, PinId};
 use freebv_store::jobs::Jobs;
 use freebv_store::{deviation, parse_reading, Lead, PowerState, Quantity, SetKind, Target};
@@ -582,7 +582,7 @@ impl ReadingsUi {
                         if !exp.is_empty() {
                             ui.label(
                                 RichText::new(format!("expect {}", exp.join("  ")))
-                                    .color(Color32::from_rgb(120, 180, 255)),
+                                    .color(crate::theme::Theme::of(ui).expected),
                             );
                         }
                     }

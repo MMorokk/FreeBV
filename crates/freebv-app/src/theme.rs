@@ -12,6 +12,25 @@ pub struct Theme {
     pub net: Color32,
     pub pin: Color32,
     pub danger: Color32,
+    /// `#tags` in notes and the note editor.
+    pub tag: Color32,
+    /// Expected values from a reference reading set.
+    pub expected: Color32,
+    /// Good state, e.g. a stable meter reading.
+    pub ok: Color32,
+    /// Behind the schematic page.
+    pub sch_backdrop: Color32,
+    /// Schematic search hits, and the current one.
+    pub sch_hit: Color32,
+    pub sch_hit_current: Color32,
+    /// Schematic region notes.
+    pub sch_note: Color32,
+    /// Underline under the schematic word the pointer is on.
+    pub sch_hover: Color32,
+    /// Blink on the schematic word just sent to the board.
+    pub sch_flash: Color32,
+    /// Error text over the schematic.
+    pub sch_error: Color32,
 }
 
 impl Theme {
@@ -21,6 +40,16 @@ impl Theme {
         net: Color32::from_rgb(110, 190, 255),
         pin: Color32::from_rgb(255, 120, 110),
         danger: Color32::from_rgb(255, 120, 100),
+        tag: Color32::from_rgb(100, 170, 255),
+        expected: Color32::from_rgb(120, 180, 255),
+        ok: Color32::from_rgb(80, 200, 120),
+        sch_backdrop: Color32::from_gray(40),
+        sch_hit: Color32::from_rgb(255, 170, 0),
+        sch_hit_current: Color32::from_rgb(255, 60, 40),
+        sch_note: Color32::from_rgb(255, 210, 60),
+        sch_hover: Color32::from_rgb(60, 140, 255),
+        sch_flash: Color32::from_rgb(40, 200, 255),
+        sch_error: Color32::from_rgb(230, 80, 60),
     };
 
     pub const LIGHT: Theme = Theme {
@@ -29,6 +58,16 @@ impl Theme {
         net: Color32::from_rgb(20, 100, 200),
         pin: Color32::from_rgb(190, 40, 40),
         danger: Color32::from_rgb(190, 40, 30),
+        tag: Color32::from_rgb(20, 100, 200),
+        expected: Color32::from_rgb(20, 100, 200),
+        ok: Color32::from_rgb(20, 140, 60),
+        sch_backdrop: Color32::from_gray(200),
+        sch_hit: Color32::from_rgb(255, 170, 0),
+        sch_hit_current: Color32::from_rgb(255, 60, 40),
+        sch_note: Color32::from_rgb(255, 210, 60),
+        sch_hover: Color32::from_rgb(60, 140, 255),
+        sch_flash: Color32::from_rgb(40, 200, 255),
+        sch_error: Color32::from_rgb(200, 50, 30),
     };
 
     pub fn of(ui: &egui::Ui) -> Theme {
