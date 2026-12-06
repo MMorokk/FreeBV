@@ -111,6 +111,8 @@ Press **F1** in FreeBV to see every keyboard shortcut.
 - **Library** to find any board or schematic in your folders by name.
 - **Repair jobs** to keep track of the boards on your bench.
 - **Step-by-step diagnostic guides** you can write and share as text files.
+- **AI help** (optional, off by default): ask Claude about the open board
+  with your own Anthropic API key.
 - Board view, butterfly view (both sides at once), board photos, themes,
   and keys you can change.
 

@@ -485,6 +485,11 @@ impl FreeBv {
         app.jobs.path = app.notes.store.as_ref().map(|s| s.jobs_path());
         app.updates.startup(&cc.egui_ctx, &app.settings.updates);
         app.guides.dir = app.notes.store.as_ref().map(|s| s.guides_dir());
+        let ai_config = (app.notes.store.as_ref()).map(|s| crate::ai::config_path(s.dir()));
+        app.panels.register(Box::new(crate::ai::AiHelp::new(
+            ai_config,
+            Box::new(crate::ai::Keychain),
+        )));
         crate::perf::mark("app state loaded");
         app
     }

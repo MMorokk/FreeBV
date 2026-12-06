@@ -521,6 +521,7 @@ fn shots() {
 
     readings_v2_shots(&dir);
     notes_v2_shots(&dir);
+    ai_shots(&dir);
 }
 
 /// An app that keeps its notes, photos and devices under `data`.
@@ -584,6 +585,31 @@ fn readings_v2_shots(dir: &std::path::Path) {
     app.actions.push(Action::ShowReadingSets);
     s.idle(&mut app, 10);
     s.shoot(&mut app, "21-reading-sets");
+}
+
+/// 30-31. AI help: the opt-in screen, then a question answered by a
+/// scripted model (its board lookups and the highlight are real).
+fn ai_shots(dir: &std::path::Path) {
+    let mut s = Shooter::new(dir.to_path_buf());
+    let mut app = new_app();
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    app.panels
+        .register(Box::new(crate::ai::demo::panel(false, None)));
+    app.panels.set_open(crate::ai::PANEL_ID, true);
+    s.idle(&mut app, 10);
+    s.shoot(&mut app, "30-ai-off");
+
+    let q = "The board has no 3.3 V. Where do I start?";
+    app.panels
+        .register(Box::new(crate::ai::demo::panel(true, Some(q))));
+    app.panels.set_open(crate::ai::PANEL_ID, true);
+    for _ in 0..100 {
+        s.idle(&mut app, 1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.idle(&mut app, 30);
+    s.shoot(&mut app, "31-ai-answer");
 }
 
 /// 22-24. Board notes with #tags and a photo, the notes list and a device.
@@ -1075,6 +1101,9 @@ fn pad_shape_shots() {
 fn ui_symbols_have_glyphs() {
     let sources = [
         include_str!("../admin_ui.rs"),
+        include_str!("../ai/mod.rs"),
+        include_str!("../ai/ui.rs"),
+        include_str!("../ai/tools.rs"),
         include_str!("actions.rs"),
         include_str!("canvas.rs"),
         include_str!("frame.rs"),

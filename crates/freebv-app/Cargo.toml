@@ -10,6 +10,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+freebv-ai.workspace = true
 freebv-core.workspace = true
 freebv-formats.workspace = true
 freebv-os.workspace = true
@@ -26,6 +27,15 @@ eframe = { version = "0.37", default-features = false, features = [
     "x11",
 ] }
 egui = "0.37"
+# The AI help API key lives in the OS keychain. Pure Rust on Linux
+# (zbus Secret Service), so no libdbus is needed to build.
+keyring = { version = "3", features = [
+    "apple-native",
+    "windows-native",
+    "async-secret-service",
+    "async-io",
+    "crypto-rust",
+] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 png = "0.18"
 qrcode = { version = "0.14", default-features = false }

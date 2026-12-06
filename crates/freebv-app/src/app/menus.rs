@@ -207,7 +207,7 @@ impl FreeBv {
                     });
                     ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
-                    // Registered panels (none built in yet).
+                    // Registered panels (AI help, later plugins).
                     for (id, title, open) in self.panels.list() {
                         if ui.selectable_label(open, title).clicked() {
                             self.actions.push(Action::TogglePanel(id.to_owned()));

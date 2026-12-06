@@ -16,6 +16,7 @@ be changed in **Settings > Keys**; this guide uses the defaults.
 - [Repair jobs](#repair-jobs)
 - [Diagnostic guides](#diagnostic-guides)
 - [Servers](#servers)
+- [AI help](#ai-help)
 - [What is shown on the board](#what-is-shown-on-the-board)
 - [Themes and colours](#themes-and-colours)
 - [Settings](#settings)
@@ -389,6 +390,37 @@ only what your role allows:
 
 To set up a server of your own, see the
 [FreeBV_SRV guides](https://github.com/MMorokk/FreeBV_SRV/tree/main/docs).
+
+## AI help
+
+**View > AI help** opens a panel where you can ask Claude, an AI model made
+by Anthropic, about the open board: what a net is for, what powers a chip,
+where to start on a board with a missing rail.
+
+AI help is off until you turn it on, and it uses your own Anthropic API
+key, so usage is billed to your Anthropic account. Get a key at
+[console.anthropic.com](https://console.anthropic.com/settings/keys), then
+paste it under **Settings** in the panel. FreeBV keeps it in your system's
+keychain (Keychain on a Mac, Credential Manager on Windows, the Secret
+Service on Linux), never in its own files. Without a keychain the key is
+kept until FreeBV closes. A key in the `ANTHROPIC_API_KEY` environment
+variable is used when none is saved.
+
+Claude looks at the board through FreeBV: it can read the board summary,
+your selection, parts and nets (names, values, packages, connections) and
+search names, and it can select and zoom to a part or net to show you. The
+panel lists every lookup it made. What it reads is sent to Anthropic along
+with your question; nothing is sent while AI help is off. It does not see
+schematics, notes or readings yet.
+
+Two models are offered: **Claude Opus 5.5** for diagnosis (thorough, slower,
+costs more) and **Claude Haiku 5.5** for quick lookups (fast and cheap). The
+panel shows the tokens used in this chat and an estimate of the cost at
+list price. **New chat** starts over; **Turn off AI help** stops it until you
+turn it on again.
+
+Answers can be wrong. Check a suggestion before you act on it, and take
+care around mains power, charged capacitors and batteries.
 
 ## What is shown on the board
 
