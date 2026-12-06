@@ -1151,7 +1151,11 @@ fn auto_rotate_and_flip() {
     let p = b.add_part(PartSpec::new("U1", Side::Bottom));
     b.add_pin(p, PinSpec::at(Point::new(0.0, 0.0)).net("A"));
     b.add_pin(p, PinSpec::at(Point::new(10.0, 3000.0)).net("B"));
-    let scene = Scene::new(b.finish(), "tall.brd".into(), freebv_formats::Format::Brd);
+    let scene = Scene::new(
+        b.finish(),
+        "tall.brd".into(),
+        freebv_formats::Format::Brd.name(),
+    );
     let mut app = FreeBv::default();
     app.install(scene, [None, None]);
     assert_eq!(app.cam.rotation, 1);

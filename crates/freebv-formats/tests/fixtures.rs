@@ -24,7 +24,7 @@ fn fixture(rel: &str) -> Option<PathBuf> {
 
 fn load(rel: &str, format: Format) -> Option<Board> {
     let loaded = load_path(fixture(rel)?).unwrap_or_else(|e| panic!("{rel}: {e}"));
-    assert_eq!(loaded.format, format, "{rel}");
+    assert_eq!(loaded.format, Some(format), "{rel}");
     loaded
         .board
         .validate()

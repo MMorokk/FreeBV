@@ -76,9 +76,9 @@ pub(super) fn error_hint(path: &Path, err: &str) -> String {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let formats: Vec<&str> = freebv_formats::Format::ALL
-        .iter()
-        .map(|f| f.name())
+    let formats: Vec<&str> = freebv_formats::Registry::builtin()
+        .handlers()
+        .map(|h| h.name())
         .collect();
     let later = match ext.as_str() {
         "kicad_pcb" => Some("KiCad"),

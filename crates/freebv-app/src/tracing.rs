@@ -229,7 +229,7 @@ mod tests {
         let scene = Scene::new(
             b.finish(),
             PathBuf::from("t"),
-            freebv_formats::Format::GenCad,
+            freebv_formats::Format::GenCad.name(),
         );
         let net = scene.board.find_net("V").unwrap();
         let names: Vec<&str> = probe_points(&scene, net, 10)

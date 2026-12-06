@@ -9,7 +9,11 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# The board model is plain data and serialisable (plugins, caches, export).
+serde = { version = "1", features = ["derive"] }
 
+[dev-dependencies]
+serde_json = "1"
 
 [lints]
 workspace = true

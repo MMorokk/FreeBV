@@ -14,7 +14,7 @@ use crate::{NetId, PartId, Point, Side};
 /// Sizes are in mils. `rotation` is in degrees counter-clockwise and already
 /// includes the part's placement rotation, so the shape is in board
 /// orientation like every other coordinate in the model.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PadShape {
     Circle {
         radius: f64,
@@ -344,7 +344,7 @@ pub fn point_in_polygon(poly: &[Point], p: Point) -> bool {
 }
 
 /// A plated hole joining copper layers, not belonging to any part.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Via {
     pub position: Point,
     /// `Both` for a through via. Blind vias give the outer side they reach.
@@ -357,7 +357,7 @@ pub struct Via {
 }
 
 /// One piece of silkscreen artwork.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Silk {
     /// `Top` or `Bottom`.
     pub side: Side,
@@ -369,7 +369,7 @@ pub struct Silk {
 }
 
 /// Geometry of a [`Silk`] item. Coordinates are absolute board mils.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SilkKind {
     /// Open or closed polyline. A closed one repeats its first point.
     Path(Vec<Point>),
@@ -381,7 +381,7 @@ pub enum SilkKind {
 }
 
 /// A silkscreen string, such as a reference designator or a value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SilkText {
     pub text: String,
     /// Anchor of the text. Formats differ on where the anchor is; viewers

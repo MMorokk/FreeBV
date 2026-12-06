@@ -62,7 +62,7 @@ fn info(path: &Path) -> Result<(), String> {
     let loaded = freebv_formats::load_path(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let board = &loaded.board;
     println!("{}", path.display());
-    println!("  format:  {}", loaded.format);
+    println!("  format:  {}", loaded.format_name);
     println!("  summary: {}", board.summary());
     if board.outline_is_generated {
         println!("  outline: none in file, using pin bounding box");

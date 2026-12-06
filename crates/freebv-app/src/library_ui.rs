@@ -28,10 +28,7 @@ pub struct LibraryUi {
 
 /// Board extensions FreeBV can open, lower case.
 fn board_extensions() -> Vec<&'static str> {
-    let mut v: Vec<&'static str> = freebv_formats::Format::ALL
-        .iter()
-        .flat_map(|f| f.extensions().iter().copied())
-        .collect();
+    let mut v: Vec<&'static str> = freebv_formats::Registry::builtin().extensions();
     v.sort();
     v.dedup();
     v

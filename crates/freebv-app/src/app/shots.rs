@@ -684,7 +684,11 @@ fn big_board_frame_time() {
             );
         }
     }
-    let scene = Scene::new(b.finish(), "big.brd".into(), freebv_formats::Format::Brd);
+    let scene = Scene::new(
+        b.finish(),
+        "big.brd".into(),
+        freebv_formats::Format::Brd.name(),
+    );
     let mut app = FreeBv {
         headless: true,
         ..FreeBv::default()
@@ -1231,7 +1235,11 @@ fn synthetic_scene() -> Scene {
             );
         }
     }
-    Scene::new(b.finish(), "big.brd".into(), freebv_formats::Format::Brd)
+    Scene::new(
+        b.finish(),
+        "big.brd".into(),
+        freebv_formats::Format::Brd.name(),
+    )
 }
 
 /// Load time of every fixture board: parsing, then building the scene
@@ -1270,7 +1278,7 @@ fn load_times() {
         let parse = t.elapsed();
         let pins = loaded.board.pins.len();
         let t = std::time::Instant::now();
-        let _scene = Scene::new(loaded.board, p.clone(), loaded.format);
+        let _scene = Scene::new(loaded.board, p.clone(), loaded.format_name);
         let scene = t.elapsed();
         eprintln!(
             "{:<48} {:>8} KB {:>7} pins  parse {:>9.2?}  scene {:>9.2?}",
