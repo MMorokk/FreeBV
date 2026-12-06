@@ -313,12 +313,18 @@ and pick your admin username and password.
 **Finding and opening devices.** Once signed in, the server's **Devices**
 page lists what you may open: everything public on the server and your own
 private devices. Type a name, board number or tag and press Enter, or tick
-**Only mine**. **Open** downloads the device's files (only those not on this
+**Only mine**. Search also looks inside the files: type a part (`U3100`), a
+chip or value (`CD3217`), a net (`PP3V3_S5`) or words from a schematic, and
+each device shows what matched in it. A freshly uploaded file takes a moment
+before the server has read it; the page says when files are still being
+read. **Open** downloads the device's files (only those not on this
 computer yet; each is checked against its hash) and opens the first
 boardview with its schematic. The device is saved on this computer too, so
 it opens offline next time.
 
 ![A server's devices](screenshots/guide-server-devices.png)
+
+![Searching inside boards and schematics](screenshots/guide-server-search.png)
 
 **Uploading a device.** Open a board and its **Device…** window, check the
 licence of each file, then under **Share on a server** pick the server,

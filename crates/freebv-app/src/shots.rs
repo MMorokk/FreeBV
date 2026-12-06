@@ -1870,6 +1870,35 @@ fn servers_live() {
     assert_eq!(app.servers.browse.test_names().len(), 4);
     s.shoot(&mut app, "devices-2-list");
 
+    // Search looks inside the files once the server has read them.
+    let mut found = Vec::new();
+    for _ in 0..100 {
+        app.servers.browse.test_search("MISO");
+        s.idle(&mut app, 2);
+        wait(&mut s, &mut app);
+        found = app.servers.browse.test_matches("MLAB ALTIMET02 altimeter");
+        if !found.is_empty() && app.servers.browse.test_pending() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(found.iter().any(|n| n == "MISO"), "{found:?}");
+    assert_eq!(
+        app.servers.browse.test_names(),
+        ["MLAB ALTIMET02 altimeter"]
+    );
+    app.servers.browse.test_search("MS5611");
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+    assert_eq!(
+        app.servers.browse.test_names(),
+        ["MLAB ALTIMET02 altimeter"]
+    );
+    s.shoot(&mut app, "devices-3-search");
+    app.servers.browse.test_search("");
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+
     // Computer B has none of the files: opening downloads them and shows
     // the board with its schematic.
     let b = data.join("computer-b");
