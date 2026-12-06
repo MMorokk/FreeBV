@@ -19,6 +19,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod admin_ui;
+mod ai;
 mod app;
 mod assoc;
 mod camera;

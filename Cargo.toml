@@ -11,6 +11,7 @@ repository = "https://github.com/MMorokk/FreeBV"
 authors = ["FreeBV contributors"]
 
 [workspace.dependencies]
+freebv-ai = { path = "crates/freebv-ai", version = "0.1.0-alpha.4" }
 freebv-core = { path = "crates/freebv-core", version = "0.1.0-alpha.4" }
 freebv-os = { path = "crates/freebv-os", version = "0.1.0-alpha.4" }
 freebv-formats = { path = "crates/freebv-formats", version = "0.1.0-alpha.4" }
