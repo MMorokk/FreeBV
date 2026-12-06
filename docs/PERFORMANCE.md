@@ -30,7 +30,7 @@ are tight. Times are several times what a CI runner needs, so only a real
 regression trips them. The job writes its table to the run summary.
 
 If a change needs more, raise the budget in `perf_budgets` in
-`crates/freebv-app/src/shots.rs` and say why in the pull request.
+`crates/freebv-app/src/app/shots.rs` and say why in the pull request.
 
 ## Measuring by hand
 
