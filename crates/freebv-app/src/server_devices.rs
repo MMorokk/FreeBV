@@ -5,16 +5,30 @@
 //! the device is merged into the local devices, so it opens offline next
 //! time.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use egui::RichText;
 use freebv_client::api::device::{DeviceList, DeviceQuery, DeviceSummary, SaveDevice, Visibility};
+use freebv_client::api::search::{SearchHit, SearchQuery, SearchResults};
 use freebv_client::api::ErrorCode;
 use freebv_client::ClientError;
 use freebv_store::{Device, DeviceFile, FileKind, Id, Store};
 
 use crate::device_ui::{human_size, TaskResult};
 use crate::servers_ui::{describe, poll, SavedServer, Task};
+
+/// A page of devices, or full-search hits with what matched in them.
+enum Found {
+    List(DeviceList),
+    Hits(SearchResults),
+}
+
+/// Servers before the search index answer `/search` with "not found".
+fn no_search(e: &ClientError) -> bool {
+    e.code() == Some(ErrorCode::NotFound)
+        || matches!(e, ClientError::Protocol(m) if m.contains("404"))
+}
 
 /// The device list of the selected server.
 #[derive(Default)]
@@ -25,7 +39,11 @@ pub struct Browse {
     next: Option<String>,
     /// The server address the list is for.
     shown_for: Option<String>,
-    task: Option<Task<Result<DeviceList, ClientError>>>,
+    task: Option<Task<Result<Found, ClientError>>>,
+    /// What matched inside each listed device, from a full search.
+    hits: HashMap<Id, SearchHit>,
+    /// Files the server has not read yet (they are not searchable yet).
+    pending: u32,
     /// The running search adds a page instead of starting over.
     more: bool,
     error: Option<String>,
@@ -47,8 +65,9 @@ impl Browse {
                 return;
             }
         };
+        let text = self.query.trim().to_owned();
         let q = DeviceQuery {
-            q: Some(self.query.trim().to_owned()).filter(|q| !q.is_empty()),
+            q: Some(text.clone()).filter(|q| !q.is_empty()),
             mine: self.mine,
             cursor: if more { self.next.clone() } else { None },
             limit: Some(50),
@@ -56,7 +75,22 @@ impl Browse {
         self.error = None;
         self.shown_for = Some(s.address.clone());
         self.more = more;
-        self.task = Some(Task::spawn(ctx, move || c.devices(&q)));
+        // Words typed and not just my devices: look inside the files too.
+        let full = !text.is_empty() && !self.mine && !more;
+        self.task = Some(Task::spawn(ctx, move || {
+            if full {
+                let sq = SearchQuery {
+                    q: text,
+                    limit: Some(50),
+                };
+                match c.search(&sq) {
+                    Ok(r) => return Ok(Found::Hits(r)),
+                    Err(e) if no_search(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            c.devices(&q).map(Found::List)
+        }));
     }
 
     fn take(&mut self) {
@@ -64,12 +98,20 @@ impl Browse {
             return;
         };
         match r {
-            Ok(l) => {
+            Ok(Found::List(l)) => {
                 if !self.more {
                     self.list.clear();
+                    self.hits.clear();
+                    self.pending = 0;
                 }
                 self.list.extend(l.devices);
                 self.next = l.next;
+            }
+            Ok(Found::Hits(r)) => {
+                self.list = r.hits.iter().map(|h| h.device.clone()).collect();
+                self.hits = r.hits.into_iter().map(|h| (h.device.id, h)).collect();
+                self.pending = r.pending;
+                self.next = None;
             }
             Err(e) => self.error = Some(describe(&e)),
         }
@@ -95,7 +137,7 @@ impl Browse {
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("name, board number, tag…")
+                    .hint_text("name, board number, part, net, schematic text…")
                     .desired_width(240.0),
             );
             go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -112,6 +154,16 @@ impl Browse {
         }
         if let Some(e) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        if self.pending > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "The server is still reading {}; they will show up in searches soon.",
+                    plural(self.pending, "file")
+                ))
+                .small()
+                .weak(),
+            );
         }
         if self.list.is_empty() {
             if self.task.is_none() && self.error.is_none() {
@@ -140,6 +192,9 @@ impl Browse {
                                 egui::Label::new(RichText::new(sub.join(" · ")).small().weak())
                                     .truncate(),
                             );
+                        }
+                        if let Some(h) = self.hits.get(&d.id) {
+                            matches_ui(ui, h);
                         }
                     });
                     ui.label(files_text(d));
@@ -177,6 +232,30 @@ impl Browse {
     pub(crate) fn test_busy(&self) -> bool {
         self.task.is_some()
     }
+    /// Types `q` in the search box; the next frame searches.
+    pub(crate) fn test_search(&mut self, q: &str) {
+        self.query = q.into();
+        self.shown_for = None;
+    }
+    pub(crate) fn test_pending(&self) -> u32 {
+        self.pending
+    }
+    /// Matching part and net names shown for the device called `name`.
+    pub(crate) fn test_matches(&self, name: &str) -> Vec<String> {
+        self.list
+            .iter()
+            .find(|d| d.name == name)
+            .and_then(|d| self.hits.get(&d.id))
+            .map(|h| {
+                h.parts
+                    .iter()
+                    .chain(&h.values)
+                    .chain(&h.nets)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     pub(crate) fn test_names(&self) -> Vec<String> {
         self.list.iter().map(|d| d.name.clone()).collect()
     }
@@ -187,6 +266,39 @@ impl Browse {
         };
         self.open = Some((s.clone(), d.id, d.name.clone()));
         true
+    }
+}
+
+/// What matched inside a device: parts, values, nets, then PDF snippets.
+fn matches_ui(ui: &mut egui::Ui, h: &SearchHit) {
+    let accent = ui.visuals().selection.stroke.color;
+    for (what, names) in [
+        ("Parts", &h.parts),
+        ("Values", &h.values),
+        ("Nets", &h.nets),
+    ] {
+        if names.is_empty() {
+            continue;
+        }
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("{what}: {}", names.join(", ")))
+                    .small()
+                    .color(accent),
+            )
+            .truncate(),
+        )
+        .on_hover_text(names.join("\n"));
+    }
+    for t in &h.text {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("{}: {}", t.file, t.snippet))
+                    .small()
+                    .weak(),
+            )
+            .wrap(),
+        );
     }
 }
 
