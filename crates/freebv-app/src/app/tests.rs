@@ -1,0 +1,1666 @@
+use super::*;
+use egui::{Event, PointerButton, RawInput};
+
+fn fixtures() -> Vec<PathBuf> {
+    let root = std::env::var_os("FREEBV_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"));
+    let mut out = Vec::new();
+    for dir in ["brd", "bvr", "gencad"] {
+        if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if !p.extension().is_some_and(|x| x == "pdf") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        eprintln!("skipping: no fixtures under {}", root.display());
+    }
+    out.sort();
+    out
+}
+
+fn input(events: Vec<Event>, _modifiers: Modifiers) -> RawInput {
+    RawInput {
+        screen_rect: Some(ScreenRect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(1280.0, 800.0),
+        )),
+        events,
+        ..Default::default()
+    }
+}
+
+fn key(k: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key: k,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn click(at: Pos2, button: PointerButton) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(at),
+        Event::PointerButton {
+            pos: at,
+            button,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos: at,
+            button,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+/// A made-up FZ key. It is not the real one.
+fn test_key() -> freebv_formats::FzKey {
+    freebv_formats::FzKey(std::array::from_fn(|i| {
+        (i as u32 + 7).wrapping_mul(0x0101_0101) ^ 0xa5a5_1234
+    }))
+}
+
+fn encrypted_fz(name: &str) -> PathBuf {
+    let content = "A!REFDES!CIC!SNAME!MIRROR!ROTATE!\nS!U1!IC!QFN!NO!0!\nS!C1!C!0402!YES!0!\n\
+                   A!NET_NAME!REFDES!PIN_NUMBER!PIN_NAME!PIN_X!PIN_Y!TEST_POINT!RADIUS!\n\
+                   S!VCC!U1!1!VDD!100!100!!5!\nS!GND!U1!2!GND!200!100!!5!\n\
+                   S!VCC!C1!1!1!100!300!!5!\nS!GND!C1!2!2!150!300!!5!\n";
+    let mut bytes = freebv_formats::fz::pack(content, "");
+    freebv_formats::fz::encrypt(&mut bytes, &test_key());
+    let dir = std::env::temp_dir().join(format!("freebv-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Runs frames until the background load finishes.
+fn run_until_loaded(app: &mut FreeBv, ctx: &egui::Context) {
+    for _ in 0..500 {
+        let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+        if app.loading.is_none() {
+            // One more frame so the windows draw.
+            let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+            out.textures_delta.clear();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("load did not finish");
+}
+
+#[test]
+fn encrypted_fz_asks_for_key_then_opens() {
+    let path = encrypted_fz("needs-key.fz");
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+
+    app.open(path.clone());
+    run_until_loaded(&mut app, &ctx);
+    assert!(app.scene.is_none());
+    assert!(app.error.is_none(), "expected the key prompt, not an error");
+    let prompt = app.key_prompt.as_mut().expect("key prompt");
+    assert!(!prompt.rejected);
+
+    prompt.set_text(&test_key().to_text());
+    let key = prompt.parsed().unwrap();
+    app.use_key(key);
+    run_until_loaded(&mut app, &ctx);
+    assert!(app.key_prompt.is_none());
+    let scene = app.scene.as_ref().expect("board opened");
+    assert_eq!(scene.board.parts.len(), 2);
+    assert!(app.settings.fz_key.is_some());
+
+    // The saved key opens the file directly next time.
+    let mut again = FreeBv {
+        headless: true,
+        settings: app.settings.clone(),
+        ..FreeBv::default()
+    };
+    again.open(path);
+    run_until_loaded(&mut again, &ctx);
+    assert!(again.scene.is_some() && again.key_prompt.is_none());
+}
+
+#[test]
+fn wrong_saved_fz_key_is_reported() {
+    let path = encrypted_fz("wrong-key.fz");
+    let ctx = egui::Context::default();
+    let mut wrong = test_key();
+    wrong.0[0] ^= 0x10;
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.settings.fz_key = Some(wrong.to_text());
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+    assert!(app.key_prompt.as_ref().expect("key prompt").rejected);
+    assert!(app.scene.is_none());
+}
+
+fn xzz_file(name: &str) -> PathBuf {
+    let key = freebv_formats::xzz::synth::dummy_key();
+    let bytes = freebv_formats::xzz::synth::sample(&key, 0);
+    let dir = std::env::temp_dir().join(format!("freebv-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+#[test]
+fn xzz_asks_for_key_then_opens() {
+    let path = xzz_file("needs-key.pcb");
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.open(path.clone());
+    run_until_loaded(&mut app, &ctx);
+    assert!(app.scene.is_none());
+    assert!(app.error.is_none(), "expected the key prompt, not an error");
+    let prompt = app.key_prompt.as_mut().expect("key prompt");
+    assert_eq!(prompt.kind, KeyKind::Xzz);
+    assert!(!prompt.rejected);
+
+    // An FZ-shaped key is refused before it is used.
+    prompt.set_text(&test_key().to_text());
+    assert!(prompt.parsed().is_err());
+    let key = freebv_formats::xzz::synth::dummy_key();
+    prompt.set_text(&key.to_text());
+    let key = prompt.parsed().unwrap();
+    app.use_key(key);
+    run_until_loaded(&mut app, &ctx);
+    assert!(app.key_prompt.is_none());
+    let scene = app.scene.as_ref().expect("board opened");
+    assert_eq!(scene.board.parts.len(), 3);
+    assert!(app.settings.xzz_key.is_some() && app.settings.fz_key.is_none());
+
+    // A wrong saved key is reported as rejected.
+    let mut wrong = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    wrong.settings.xzz_key =
+        Some(freebv_formats::XzzKey(0x8003_0506_090a_0c00 ^ (3 << 56)).to_text());
+    wrong.open(path);
+    run_until_loaded(&mut wrong, &ctx);
+    assert!(wrong.key_prompt.as_ref().expect("key prompt").rejected);
+}
+
+/// Drives the whole UI headless over every sample board: selection,
+/// butterfly, flips, rotation, search and the settings window. Checks
+/// that nothing panics and that clicking a (non-ground) pin selects its net.
+#[test]
+fn ui_smoke_test_on_samples() {
+    for path in fixtures() {
+        let ctx = egui::Context::default();
+        let mut app = FreeBv {
+            headless: true,
+            ..FreeBv::default()
+        };
+        app.open_now(&path).unwrap_or_else(|e| panic!("{e}"));
+        let frame = |app: &mut FreeBv, ev: Vec<Event>, m: Modifiers| {
+            let mut out = ctx.run_ui(input(ev, m), |ui| app.show(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, vec![], Modifiers::NONE);
+        frame(&mut app, vec![], Modifiers::NONE);
+
+        // Click on the screen position of the first visible pin.
+        let scene = app.scene.as_ref().unwrap();
+        let (vp, side) = app.main_vp;
+        let xf = Xf::new(app.cam, side, vp);
+        let target = scene
+            .board
+            .pins
+            .iter()
+            .enumerate()
+            .find(|(i, p)| {
+                p.side.visible_from(side)
+                    && p.net.is_some()
+                    && !scene.is_ground(p.net)
+                    && !scene.is_nc(p.net)
+                    && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                    && app.part_active(scene, p.part)
+                    && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+            })
+            .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position), p.net));
+        // Clicking a via (away from any pin) selects its net.
+        let scene = app.scene.as_ref().unwrap();
+        let via = scene
+            .board
+            .vias
+            .iter()
+            .find(|v| {
+                v.net.is_some()
+                    && !scene.is_ground(v.net)
+                    && !scene.is_nc(v.net)
+                    && v.side.visible_from(side)
+                    && vp.shrink(5.0).contains(xf.to_screen(v.position))
+                    && scene
+                        .pin_at(v.position, side, 3.0 / app.cam.scale, |_| true)
+                        .is_none()
+                    && scene
+                        .nail_at(v.position, side, 3.0 / app.cam.scale)
+                        .is_none()
+            })
+            .map(|v| (xf.to_screen(v.position), v.net));
+        if let Some((at, net)) = via {
+            frame(&mut app, click(at, PointerButton::Primary), Modifiers::NONE);
+            frame(&mut app, vec![], Modifiers::NONE);
+            assert_eq!(app.sel.net, net, "via on {}", path.display());
+        }
+
+        if let Some((_, at, net)) = target {
+            frame(&mut app, click(at, PointerButton::Primary), Modifiers::NONE);
+            frame(&mut app, vec![], Modifiers::NONE);
+            assert_eq!(app.sel.net, net, "{}", path.display());
+            assert!(app.sel.pin.is_some());
+            // Right click opens the context menu on the same spot.
+            frame(
+                &mut app,
+                click(at, PointerButton::Secondary),
+                Modifiers::NONE,
+            );
+            frame(&mut app, vec![], Modifiers::NONE);
+        }
+
+        let cam_before = app.cam;
+        for k in [
+            Key::Space,
+            Key::Comma,
+            Key::Period,
+            Key::M,
+            Key::V,
+            Key::H,
+            Key::B,
+            Key::Plus,
+            Key::ArrowLeft,
+        ] {
+            frame(&mut app, vec![key(k, Modifiers::NONE)], Modifiers::NONE);
+        }
+        assert!(app.butterfly);
+        assert_ne!(app.cam, cam_before);
+        // Hover both halves for the ghost cursor, then scroll to zoom.
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(Pos2::new(300.0, 400.0))],
+            Modifiers::NONE,
+        );
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(Pos2::new(800.0, 400.0))],
+            Modifiers::NONE,
+        );
+
+        // Search for the first part and pick it with Enter.
+        frame(
+            &mut app,
+            vec![key(Key::F, Modifiers::COMMAND)],
+            Modifiers::COMMAND,
+        );
+        assert!(app.search.open);
+        frame(&mut app, vec![], Modifiers::NONE);
+        let name = app.scene.as_ref().unwrap().board.parts[0].name.clone();
+        frame(&mut app, vec![Event::Text(name.clone())], Modifiers::NONE);
+        frame(
+            &mut app,
+            vec![key(Key::Enter, Modifiers::NONE)],
+            Modifiers::NONE,
+        );
+        frame(&mut app, vec![], Modifiers::NONE);
+        assert_eq!(app.search.queries[0], name, "{}", path.display());
+        let picked = app
+            .sel
+            .parts
+            .first()
+            .map(|&p| app.scene.as_ref().unwrap().board.part(p).name.clone());
+        assert_eq!(picked.as_deref(), Some(name.as_str()), "{}", path.display());
+
+        // Multisearch and settings windows.
+        app.actions.push(Action::ShowMultisearch);
+        app.actions.push(Action::ShowSettings);
+        frame(
+            &mut app,
+            vec![key(Key::Escape, Modifiers::NONE)],
+            Modifiers::NONE,
+        );
+        frame(&mut app, vec![], Modifiers::NONE);
+        app.settings.layers.grid = true;
+        app.settings.layers.centrelines = true;
+        app.settings.layers.origin = true;
+        app.settings.minimap_place = MinimapPlace::Floating;
+        frame(&mut app, vec![], Modifiers::NONE);
+        app.apply(&ctx, Action::ClearSelection);
+        assert!(app.sel.net.is_none());
+    }
+}
+
+/// The polish features: F1 sheet, `/` search, jumping to a pin by
+/// typing PART.PIN, opening a recent board from the start page, and no
+/// empty schematic pane taking room from the board.
+#[test]
+fn shortcuts_pin_search_and_start_page() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        recent: vec![path.clone()],
+        ..FreeBv::default()
+    };
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![key(Key::F1, Modifiers::NONE)]);
+    assert!(app.show_shortcuts);
+    frame(&mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!app.show_shortcuts);
+
+    // The start page lists the recent board; open it as its button does.
+    app.actions.push(Action::Open(app.recent[0].clone()));
+    frame(&mut app, vec![]);
+    run_until_loaded(&mut app, &ctx);
+    assert!(app.scene.is_some());
+    assert_eq!(app.title, "meadow-f7-micro.cad - FreeBV");
+    // No PDF is next to this board: the board gets the whole width.
+    assert!(app.sch.path.is_none());
+    assert!(app.main_vp.0.width() > 900.0, "{:?}", app.main_vp);
+
+    frame(&mut app, vec![key(Key::Slash, Modifiers::NONE)]);
+    frame(&mut app, vec![]);
+    assert!(app.search.open);
+    frame(&mut app, vec![Event::Text("U4.37".into())]);
+    frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, vec![]);
+    let scene = app.scene.as_ref().unwrap();
+    let pin = app.sel.pin.expect("pin selected");
+    let p = scene.board.pin(pin);
+    assert_eq!(scene.board.part(p.part).name, "U4");
+    assert_eq!(p.number, "37");
+    assert_eq!(app.sel.net, p.net);
+}
+
+#[test]
+fn remapped_keys() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("hexberry-v-20q100.cad"))
+    else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+    frame(&mut app, vec![]);
+
+    // The settings window waits for a key: B goes to Mirror and is
+    // taken from Butterfly, without doing either.
+    app.key_capture = Some(Command::Mirror);
+    frame(&mut app, vec![key(Key::B, Modifiers::NONE)]);
+    assert_eq!(app.key_capture, None);
+    assert!(!app.cam.mirror && !app.butterfly);
+    assert!(app.settings.keys.bindings(Command::Butterfly).is_empty());
+    assert!(app.key_note.as_deref().unwrap().contains("Butterfly"));
+    frame(&mut app, vec![key(Key::B, Modifiers::NONE)]);
+    assert!(app.cam.mirror && !app.butterfly);
+
+    // Ctrl+B is a different key: added to Butterfly, it works too.
+    let ctrl_b = crate::keys::Binding::new(Modifiers::COMMAND, Key::B);
+    app.settings.keys.add(Command::Butterfly, ctrl_b);
+    frame(&mut app, vec![key(Key::B, Modifiers::COMMAND)]);
+    assert!(app.cam.mirror && app.butterfly);
+
+    // Esc cancels a capture and leaves the keys alone.
+    let before = app.settings.keys.clone();
+    app.key_capture = Some(Command::Fit);
+    frame(&mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(app.key_capture, None);
+    assert_eq!(app.settings.keys, before);
+
+    // Butterfly links: every pair ends on a pad of the net on each side.
+    let scene = app.scene.as_ref().unwrap();
+    let b = &scene.board;
+    for n in 0..b.nets.len() {
+        let net = NetId(n as u32);
+        let pins = &b.net(net).pins;
+        let has_top = pins.iter().any(|&p| b.pin(p).side.visible_from(Side::Top));
+        let below = pins.iter().filter(|&&p| b.pin(p).side != Side::Top).count();
+        let pairs = crate::tracing::butterfly_pairs(b, net);
+        if pins.len() <= 400 {
+            assert_eq!(
+                pairs.len(),
+                if has_top {
+                    below
+                } else {
+                    pins.iter()
+                        .filter(|&&p| b.pin(p).side == Side::Both)
+                        .count()
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn trace_keys_follow_links() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("hexberry-v-20q100.cad"))
+    else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+    let net = app.scene.as_ref().unwrap().board.find_net("3V3").unwrap();
+    app.actions.push(Action::SelectNet(net));
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    assert_eq!(app.trace.as_ref().unwrap().trace.nets.len(), 1);
+
+    // T: one link deep reaches the rails behind the inductors.
+    frame(&mut app, vec![key(Key::T, Modifiers::NONE)]);
+    frame(&mut app, vec![]);
+    assert_eq!(app.settings.trace.depth, 1);
+    let t = app.trace.as_ref().unwrap();
+    assert!(t.trace.nets.len() > 3, "{:?}", t.trace.nets);
+    assert_eq!(t.links.len(), t.trace.nets.len() - 1);
+
+    // C: constellation paths visit every pad of each net once.
+    frame(&mut app, vec![key(Key::C, Modifiers::NONE)]);
+    frame(&mut app, vec![]);
+    let scene = app.scene.as_ref().unwrap();
+    let t = app.trace.as_ref().unwrap();
+    assert_eq!(t.paths.len(), t.trace.nets.len());
+    for (n, path) in &t.paths {
+        assert_eq!(path.len(), scene.board.net(*n).pins.len());
+    }
+
+    // Three more presses wrap back to off.
+    for _ in 0..3 {
+        frame(&mut app, vec![key(Key::T, Modifiers::NONE)]);
+    }
+    assert_eq!(app.settings.trace.depth, 0);
+}
+
+#[test]
+fn notes_and_view_are_saved_per_board() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let data = std::env::temp_dir().join(format!("freebv-notes-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let ctx = egui::Context::default();
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let new_app = || FreeBv {
+        headless: true,
+        notes: Notes {
+            store: Some(freebv_store::Store::at(&data)),
+            ..Notes::default()
+        },
+        ..FreeBv::default()
+    };
+
+    let mut app = new_app();
+    app.open(path.clone());
+    run_until_loaded(&mut app, &ctx);
+    let scene = app.scene.as_ref().unwrap();
+    let u3 = scene.board.find_part("U3").unwrap();
+    let pin = scene.board.part(u3).pins[0];
+    let pin_number = scene.board.pin(pin).number.clone();
+
+    // Write a note through the editor, as the context menu does.
+    app.actions.push(Action::AddNote(Target::part("U3")));
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    assert!(app.notes.editor.is_some());
+    frame(&mut app, vec![Event::Text("Reflowed, still no 3V3".into())]);
+    frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+    assert!(app.notes.editor.is_none());
+    assert_eq!(app.notes.state.live_notes().count(), 1);
+    assert!(app.notes.marks.contains(&Item::Part(u3)));
+    app.notes
+        .state
+        .add_note(Target::pin("U3", &pin_number), "0.45 V diode");
+    app.notes.save();
+
+    // Rotate and flip, then leave the board.
+    app.actions.push(Action::Rotate(1));
+    app.actions.push(Action::FlipSide(None));
+    frame(&mut app, vec![]);
+    let cam = app.cam;
+    app.save_board_state();
+
+    let mut app = new_app();
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+    frame(&mut app, vec![]);
+    let texts: Vec<&str> = app
+        .notes
+        .state
+        .live_notes()
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert!(texts.contains(&"Reflowed, still no 3V3"), "{texts:?}");
+    assert!(app.notes.marks.contains(&Item::Pin(pin)));
+    assert_eq!(app.cam.rotation, cam.rotation);
+    assert_eq!(app.cam.side, cam.side);
+
+    // Editing to an empty text deletes the note.
+    let first = app
+        .notes
+        .state
+        .live_notes()
+        .find(|n| n.text == "Reflowed, still no 3V3")
+        .unwrap()
+        .id;
+    app.actions.push(Action::EditNote(first));
+    frame(&mut app, vec![]);
+    app.notes.editor.as_mut().unwrap().text.clear();
+    frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+    assert_eq!(app.notes.state.live_notes().count(), 1);
+    assert!(!app.notes.marks.contains(&Item::Part(u3)));
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+#[test]
+fn device_pack_round_trip() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("freebv-pack-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let ctx = egui::Context::default();
+    let frame = |app: &mut FreeBv| {
+        let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let new = |dir: &str| FreeBv {
+        headless: true,
+        notes: Notes {
+            store: Some(freebv_store::Store::at(tmp.join(dir))),
+            ..Notes::default()
+        },
+        ..FreeBv::default()
+    };
+
+    // Computer A: a device with a note and a reading.
+    let mut app = new("a");
+    app.open(path.clone());
+    run_until_loaded(&mut app, &ctx);
+    app.actions.push(Action::CreateDevice);
+    frame(&mut app);
+    let dev = app.device.device.clone().expect("device made");
+    assert_eq!(dev.boardviews().count(), 1);
+    assert_eq!(app.notes.state.device, Some(dev.id));
+    app.notes
+        .state
+        .add_note(Target::part("U3"), "swapped #replaced");
+    app.notes.state.measure(
+        Target::net("/EN_3V3"),
+        Quantity::Diode,
+        0.55,
+        Source::Manual,
+    );
+    app.notes.save();
+    let store = app.notes.store.clone().unwrap();
+    let scene = app.scene.as_ref().unwrap();
+    let (spec, missing) = crate::device_ui::export_spec(
+        &store,
+        app.device.device.as_ref(),
+        &scene.path,
+        &app.notes.state,
+        None,
+    );
+    assert!(missing.is_empty());
+    let pack = tmp.join("meadow.fbvpack");
+    assert!(matches!(
+        crate::device_ui::export_job(spec, pack.clone())(),
+        crate::device_ui::TaskResult::Exported(_)
+    ));
+
+    // Computer B: dropping the pack imports it and opens the board.
+    let mut app = new("b");
+    app.open_request(crate::assoc::OpenRequest::from_paths([pack]));
+    for _ in 0..400 {
+        frame(&mut app);
+        if app.device.busy().is_none() && app.loading.is_none() && app.scene.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    run_until_loaded(&mut app, &ctx);
+    let scene = app.scene.as_ref().expect("board opened from the pack");
+    assert!(scene.path.starts_with(tmp.join("b")));
+    assert_eq!(app.device.device.as_ref().map(|d| d.id), Some(dev.id));
+    assert!(app.notes.state.has_notes(&Target::part("U3")));
+    assert_eq!(
+        app.notes.state.latest(&Target::net("/EN_3V3"))[0].value,
+        0.55
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn notes_v2_board_pdf_photos() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("freebv-notes2-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let ctx = egui::Context::default();
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let mut app = FreeBv {
+        headless: true,
+        notes: Notes {
+            store: Some(freebv_store::Store::at(tmp.join("data"))),
+            ..Notes::default()
+        },
+        ..FreeBv::default()
+    };
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+
+    // A board note with tags and a photo.
+    let photo = tmp.join("u3.png");
+    image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 30, 30, 255]))
+        .save(&photo)
+        .unwrap();
+    app.actions.push(Action::AddNote(Target::Board));
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    frame(
+        &mut app,
+        vec![Event::Text("No power. #no-power #reflowed".into())],
+    );
+    app.attach_photos(&ctx, std::slice::from_ref(&photo));
+    assert_eq!(app.notes.editor.as_ref().unwrap().photos.len(), 1);
+    frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+    let note = app.notes.state.live_notes().next().unwrap().clone();
+    assert_eq!(note.target, Target::Board);
+    assert_eq!(note.tags, ["no-power", "reflowed"]);
+    assert_eq!(note.photos.len(), 1);
+    assert_eq!(app.notes.state.tags()[0].1, 1);
+
+    // A note on a PDF region, drawn in the schematic pane.
+    let doc = freebv_store::BlobId::of(b"pretend pdf");
+    app.sch.doc_blob = Some(doc);
+    let rect = freebv_store::PdfRect::from_fractions([0.1, 0.2], [0.3, 0.4]);
+    app.sch_actions(&ctx, vec![SchAction::NoteRegion { page: 4, rect }]);
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    frame(
+        &mut app,
+        vec![Event::Text("Check R12 value #missing".into())],
+    );
+    frame(&mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+    let pdf_note = app
+        .notes
+        .state
+        .live_notes()
+        .find(|n| matches!(n.target, Target::Pdf { .. }))
+        .unwrap()
+        .clone();
+    assert_eq!(pdf_note.target, Target::Pdf { doc, page: 4, rect });
+    frame(&mut app, vec![]);
+    assert_eq!(app.sch.regions.len(), 1);
+    assert_eq!(app.sch.regions[0].1, 4);
+
+    // The notes list filters by tag and words.
+    app.notes_list.tag = Some("missing".into());
+    assert!(app.notes_list.matches(&pdf_note) && !app.notes_list.matches(&note));
+    app.notes_list.tag = None;
+    app.notes_list.query = "no power".into();
+    assert!(app.notes_list.matches(&note) && !app.notes_list.matches(&pdf_note));
+
+    // The photo travels in a pack.
+    let store = app.notes.store.clone().unwrap();
+    let scene = app.scene.as_ref().unwrap();
+    let (spec, missing) =
+        crate::device_ui::export_spec(&store, None, &scene.path, &app.notes.state, None);
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(spec
+        .files
+        .iter()
+        .any(|(f, _)| f.kind == freebv_store::FileKind::Photo && f.blob == note.photos[0].blob));
+
+    // Thumbnails decode in the background.
+    let p = crate::notes_ui::photo_path(Some(&store), &note.photos[0]).unwrap();
+    let mut got = None;
+    for _ in 0..200 {
+        app.photo_cache.poll(&ctx);
+        got = app.photo_cache.get(&ctx, &note.photos[0], &p, 192);
+        if got.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(got.unwrap().size(), [40, 30]);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn reference_sets_colour_and_walks() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let frame = |app: &mut FreeBv| {
+        let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+    let net = app.scene.as_ref().unwrap().board.find_net("+3V3").unwrap();
+    use crate::notes::ReadingsEdit as E;
+    use freebv_store::SetKind;
+
+    // Known-good values first.
+    app.actions.push(Action::EditReadings(E::NewSet(
+        "Known-good".into(),
+        SetKind::Reference,
+    )));
+    app.actions.push(Action::RecordReading {
+        net,
+        quantity: Quantity::Diode,
+        value: 0.40,
+    });
+    frame(&mut app);
+    let good = app.notes.state.reference_set.expect("reference picked");
+    // Then this repair: 30%+ off is bad.
+    app.actions.push(Action::EditReadings(E::NewSet(
+        "Job 1".into(),
+        SetKind::Repair,
+    )));
+    app.actions.push(Action::RecordReading {
+        net,
+        quantity: Quantity::Diode,
+        value: 0.60,
+    });
+    frame(&mut app);
+    assert_eq!(app.notes.state.reference_set, Some(good));
+    let m = app.notes.readings.get(&net).unwrap();
+    assert_eq!(m.deviation, Some(freebv_store::Deviation::Bad));
+    assert!(m.label.contains("+50%"), "{}", m.label);
+    // A different power state does not compare.
+    app.actions.push(Action::EditReadings(E::State(Some(
+        freebv_store::PowerState::On,
+    ))));
+    app.actions.push(Action::RecordReading {
+        net,
+        quantity: Quantity::Voltage,
+        value: 3.3,
+    });
+    frame(&mut app);
+    assert_eq!(
+        app.notes.readings.get(&net).unwrap().deviation,
+        Some(freebv_store::Deviation::Bad)
+    );
+    // Comparing with nothing clears the colours, and stays that way.
+    app.actions.push(Action::EditReadings(E::Reference(None)));
+    frame(&mut app);
+    assert_eq!(app.notes.readings.get(&net).unwrap().deviation, None);
+
+    // Walk the power rails: each reading moves on to the next net.
+    app.actions
+        .push(Action::WalkStart(crate::readings_ui::WalkKind::PowerRails));
+    frame(&mut app);
+    let walk = app.readings_ui.walk.clone().expect("walking");
+    assert!(walk.nets.len() >= 2, "{:?}", walk.nets);
+    let first = walk.nets[0];
+    assert_eq!(app.sel.net, Some(first));
+    app.actions.push(Action::RecordReading {
+        net: first,
+        quantity: Quantity::Diode,
+        value: 0.5,
+    });
+    frame(&mut app);
+    assert_eq!(app.readings_ui.walk.as_ref().unwrap().pos, 1);
+    assert_eq!(app.sel.net, Some(walk.nets[1]));
+    frame(&mut app);
+    app.actions.push(Action::WalkStep(-1));
+    frame(&mut app);
+    assert_eq!(app.sel.net, Some(first));
+    app.actions.push(Action::WalkStop);
+    frame(&mut app);
+    assert!(app.readings_ui.walk.is_none());
+}
+
+#[test]
+fn readings_from_the_panel_and_the_meter() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("freebv-readings-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let mm = tmp.join("mmdata.txt");
+    let ctx = egui::Context::default();
+    let mut t = 0.0;
+    let mut frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        t += 0.25;
+        let mut inp = input(ev, Modifiers::NONE);
+        inp.time = Some(t);
+        let mut out = ctx.run_ui(inp, |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let mut app = FreeBv {
+        headless: true,
+        notes: Notes {
+            store: Some(freebv_store::Store::at(tmp.join("data"))),
+            ..Notes::default()
+        },
+        ..FreeBv::default()
+    };
+    app.settings.meter.enabled = true;
+    app.settings.meter.file = Some(mm.clone());
+    app.settings.meter.window = 3;
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+    let net = app
+        .scene
+        .as_ref()
+        .unwrap()
+        .board
+        .find_net("/EN_3V3")
+        .unwrap();
+    app.actions.push(Action::SelectNet(net));
+    frame(&mut app, vec![]);
+
+    // Typed in the panel.
+    app.actions.push(Action::RecordReading {
+        net,
+        quantity: Quantity::Resistance,
+        value: f64::INFINITY,
+    });
+    frame(&mut app, vec![]);
+    assert_eq!(
+        app.notes.readings.get(&net).map(|m| m.label.as_str()),
+        Some("R OL")
+    );
+
+    // From the meter: unstable readings are refused, stable ones kept.
+    for line in ["0.300", "0.451 V", "0.452 V"] {
+        std::fs::write(&mm, line).unwrap();
+        frame(&mut app, vec![]);
+    }
+    frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
+    assert_eq!(app.notes.state.records.live_readings().count(), 1);
+    std::fs::write(&mm, "0.452 V\n").unwrap();
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![key(Key::R, Modifiers::NONE)]);
+    assert_eq!(app.notes.state.records.live_readings().count(), 2);
+    let label = &app.notes.readings.get(&net).unwrap().label;
+    assert_eq!(label, "D 452 mV  R OL");
+
+    app.actions.push(Action::ClearReading {
+        net,
+        quantity: Quantity::Resistance,
+    });
+    frame(&mut app, vec![]);
+    assert_eq!(app.notes.readings.get(&net).unwrap().label, "D 452 mV");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn library_finds_and_opens_a_board() {
+    let fx = fixtures();
+    let Some(dir) = fx
+        .iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+        .and_then(|p| p.parent()?.parent().map(Path::to_path_buf))
+    else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("freebv-lib-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ctx = egui::Context::default();
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.library.index = Some(tmp.join("library.json"));
+    frame(&mut app, vec![key(Key::L, Modifiers::COMMAND)]);
+    frame(&mut app, vec![]);
+    assert!(app.library.open);
+    app.library.add_root(dir);
+    for _ in 0..500 {
+        frame(&mut app, vec![]);
+        if !app.library.is_scanning() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        app.library
+            .lib
+            .count(freebv_store::library::EntryKind::Board)
+            >= 5
+    );
+    assert!(tmp.join("library.json").is_file());
+
+    frame(&mut app, vec![Event::Text("meadow micro".into())]);
+    frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    frame(&mut app, vec![]);
+    run_until_loaded(&mut app, &ctx);
+    assert_eq!(
+        app.scene.as_ref().map(|s| s.file_name()),
+        Some("meadow-f7-micro.cad".to_string())
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn diagnostic_guides() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("freebv-guides-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ctx = egui::Context::default();
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.guides.dir = Some(tmp.clone());
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+    let (n1, n2, part) = {
+        let b = &app.scene.as_ref().unwrap().board;
+        (
+            b.nets[1].name.clone(),
+            b.nets[2].name.clone(),
+            b.parts[0].name.clone(),
+        )
+    };
+
+    // Ctrl+G opens the window; an empty folder gets the example guide.
+    frame(&mut app, vec![key(Key::G, Modifiers::COMMAND)]);
+    assert!(app.guides.open);
+    assert!(tmp.join("example.txt").is_file());
+    std::fs::write(
+        tmp.join("meadow.md"),
+        format!("# Meadow checks\nboards: meadow\n\n## One\nnet: {n1}\n\n## Two\nnet: {n2}\n\n## Three\npart: {part}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("other.md"),
+        "# Other board\nboards: 820-00165\n## A\n",
+    )
+    .unwrap();
+    app.guides.reload();
+    assert_eq!(app.guides.guides.len(), 3);
+    let gi = app
+        .guides
+        .guides
+        .iter()
+        .position(|g| g.title == "Meadow checks")
+        .unwrap();
+    assert!(!app
+        .guides
+        .guides
+        .iter()
+        .find(|g| g.title == "Other board")
+        .unwrap()
+        .fits("meadow-f7-micro.cad"));
+
+    // Starting at step one selects its net; ] and [ move along.
+    app.guides.current = Some((gi, 0));
+    app.actions.push(Action::GuideStep(0));
+    frame(&mut app, vec![]);
+    let net = |app: &FreeBv| {
+        app.sel
+            .net
+            .map(|n| app.scene.as_ref().unwrap().board.net(n).name.clone())
+    };
+    assert_eq!(net(&app).as_deref(), Some(n1.as_str()));
+    frame(&mut app, vec![key(Key::CloseBracket, Modifiers::NONE)]);
+    frame(&mut app, vec![]);
+    assert_eq!(app.guides.current, Some((gi, 1)));
+    assert_eq!(net(&app).as_deref(), Some(n2.as_str()));
+    frame(&mut app, vec![key(Key::CloseBracket, Modifiers::NONE)]);
+    frame(&mut app, vec![key(Key::CloseBracket, Modifiers::NONE)]);
+    frame(&mut app, vec![]);
+    assert_eq!(app.guides.current, Some((gi, 2)), "stops at the last step");
+    assert!(!app.sel.parts.is_empty());
+    frame(&mut app, vec![key(Key::OpenBracket, Modifiers::NONE)]);
+    frame(&mut app, vec![]);
+    assert_eq!(app.guides.current, Some((gi, 1)));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn repair_jobs_window() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("freebv-jobs-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ctx = egui::Context::default();
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.jobs.path = Some(tmp.join("jobs.json"));
+    app.settings.technician = "Sam".into();
+    app.open(path.clone());
+    run_until_loaded(&mut app, &ctx);
+    frame(&mut app, vec![key(Key::J, Modifiers::COMMAND)]);
+    frame(&mut app, vec![]);
+    assert!(app.jobs.open);
+    let id = app.jobs.new_job(Some(&path), "Sam", "");
+    frame(&mut app, vec![]);
+    let job = &app.jobs.jobs.jobs[0];
+    assert_eq!(job.id, id);
+    assert_eq!(job.title, "meadow-f7-micro");
+    assert_eq!(job.technician, "Sam");
+    let saved = freebv_store::jobs::Jobs::load(&tmp.join("jobs.json"));
+    assert_eq!(saved.jobs.len(), 1);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn auto_rotate_and_flip() {
+    use freebv_core::{BoardBuilder, PartSpec, PinSpec};
+    let mut b = BoardBuilder::new();
+    let p = b.add_part(PartSpec::new("U1", Side::Bottom));
+    b.add_pin(p, PinSpec::at(Point::new(0.0, 0.0)).net("A"));
+    b.add_pin(p, PinSpec::at(Point::new(10.0, 3000.0)).net("B"));
+    let scene = Scene::new(b.finish(), "tall.brd".into(), freebv_formats::Format::Brd);
+    let mut app = FreeBv::default();
+    app.install(scene, [None, None]);
+    assert_eq!(app.cam.rotation, 1);
+    assert_eq!(app.cam.side, Side::Bottom);
+    assert_eq!(app.recent.len(), 1);
+}
+
+#[test]
+fn names_from_the_schematic_find_board_items() {
+    use freebv_core::{BoardBuilder, PartSpec, PinSpec};
+    let mut b = BoardBuilder::new();
+    let p = b.add_part(PartSpec::new("R12", Side::Top));
+    b.add_pin(p, PinSpec::at(Point::new(0.0, 0.0)).net("/sensors/SDA"));
+    b.add_pin(p, PinSpec::at(Point::new(10.0, 0.0)).net("PP3V3_S5"));
+    b.add_pin(p, PinSpec::at(Point::new(20.0, 0.0)).net("PP1V8_REG"));
+    b.add_pin(p, PinSpec::at(Point::new(30.0, 0.0)).net("MOSI{slash}SDA"));
+    let board = b.finish();
+    let net = |n: &str| NetId(board.nets.iter().position(|x| x.name == n).unwrap() as u32);
+    assert_eq!(
+        find_on_board(&board, "r12"),
+        Some(BoardMatch::Part(PartId(0)))
+    );
+    assert_eq!(
+        find_on_board(&board, "SDA"),
+        Some(BoardMatch::Net(net("/sensors/SDA"), false))
+    );
+    assert_eq!(
+        find_on_board(&board, "PP3V3_S5"),
+        Some(BoardMatch::Net(net("PP3V3_S5"), false))
+    );
+    // Schematic name longer or shorter than the board's.
+    assert_eq!(
+        find_on_board(&board, "PP3V3_S5_SW"),
+        Some(BoardMatch::Net(net("PP3V3_S5"), true))
+    );
+    assert_eq!(
+        find_on_board(&board, "PP1V8"),
+        Some(BoardMatch::Net(net("PP1V8_REG"), true))
+    );
+    assert_eq!(
+        find_on_board(&board, "MOSI/SDA"),
+        Some(BoardMatch::Net(net("MOSI{slash}SDA"), false))
+    );
+    assert_eq!(find_on_board(&board, "U99"), None);
+    assert_eq!(find_on_board(&board, " "), None);
+}
+
+/// Opens a sample board with its schematic, searches a part from the
+/// board, right clicks the hit in the PDF and checks the board selection.
+/// Needs pdfium; skips without it unless FREEBV_REQUIRE_PDFIUM is set.
+#[test]
+fn clicking_ground_pin_selects_part_not_net() {
+    let root = std::env::var_os("FREEBV_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"));
+    let board = root.join("brd/mlab-ALTIMET02.brd");
+    if !board.is_file() {
+        eprintln!("skipping: no {}", board.display());
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    assert!(app.settings.muted_ground, "on by default");
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open_now(&board).unwrap();
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+
+    // A clickable on-screen pin, ground or not.
+    let find = |app: &FreeBv, ground: bool| {
+        let scene = app.scene.as_ref().unwrap();
+        let (vp, side) = app.main_vp;
+        let xf = Xf::new(app.cam, side, vp);
+        scene
+            .board
+            .pins
+            .iter()
+            .enumerate()
+            .find(|(i, p)| {
+                p.net.is_some()
+                    && scene.is_ground(p.net) == ground
+                    && !scene.is_nc(p.net)
+                    && p.side.visible_from(side)
+                    && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                    && app.part_active(scene, p.part)
+                    && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+            })
+            .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position)))
+            .expect("pin on screen")
+    };
+
+    let (gnd, at) = find(&app, true);
+    frame(&mut app, click(at, PointerButton::Primary));
+    frame(&mut app, vec![]);
+    let part = app.scene.as_ref().unwrap().board.pin(gnd).part;
+    assert_eq!(app.sel.net, None, "ground net selected by a click");
+    assert_eq!(app.sel.parts, vec![part]);
+
+    // Other pins still select their net. Let the info panel settle first.
+    for _ in 0..5 {
+        frame(&mut app, vec![]);
+    }
+    let (sig, at) = find(&app, false);
+    frame(&mut app, click(at, PointerButton::Primary));
+    eprintln!(
+        "DBG hover={:?} acts={:?}",
+        app.hover_board,
+        app.actions.len()
+    );
+    frame(&mut app, vec![]);
+    assert_eq!(app.sel.pin, Some(sig));
+    assert!(app.sel.net.is_some());
+
+    // Search can still select ground explicitly.
+    let gnd_net = app.scene.as_ref().unwrap().board.pin(gnd).net.unwrap();
+    app.actions.push(Action::SelectNet(gnd_net));
+    frame(&mut app, vec![]);
+    assert_eq!(app.sel.net, Some(gnd_net));
+
+    // With the setting off, a ground pin click selects the net again.
+    app.settings.muted_ground = false;
+    app.actions.push(Action::ClearSelection);
+    for _ in 0..5 {
+        frame(&mut app, vec![]);
+    }
+    let (_, at) = find(&app, true);
+    frame(&mut app, click(at, PointerButton::Primary));
+    frame(&mut app, vec![]);
+    assert_eq!(app.sel.net, Some(gnd_net));
+}
+
+/// Panning or zooming the schematic stays put: the view must not jump
+/// back to the whole page on later frames.
+#[test]
+fn schematic_view_keeps_pan_and_zoom() {
+    let root = std::env::var_os("FREEBV_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"));
+    let board = root.join("brd/mlab-ALTIMET02.brd");
+    if !board.is_file() {
+        eprintln!("skipping: no {}", board.display());
+        return;
+    }
+    if let Err(e) = freebv_pdf::engine::engine() {
+        if std::env::var_os("FREEBV_REQUIRE_PDFIUM").is_some() {
+            panic!("{e}");
+        }
+        eprintln!("skipping: {e}");
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open_now(&board).unwrap();
+    for _ in 0..3000 {
+        frame(&mut app, vec![]);
+        if app.sch.text().is_some() && app.sch.page_count() > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..5 {
+        frame(&mut app, vec![]);
+    }
+    let home = app.sch.view();
+    let vp = app.sch.viewport();
+    let c = vp.center();
+
+    // Wheel zoom (Ctrl+wheel) in the middle of the page.
+    frame(&mut app, vec![Event::PointerMoved(c)]);
+    frame(
+        &mut app,
+        vec![
+            Event::PointerMoved(c),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0.0, 40.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::COMMAND,
+            },
+        ],
+    );
+    let zoomed = app.sch.view();
+    eprintln!("home {home:?} zoomed {zoomed:?}");
+    assert!(zoomed.1 > home.1 * 1.1, "wheel did not zoom");
+
+    // Drag the page.
+    let mut ev = vec![Event::PointerButton {
+        pos: c,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }];
+    frame(&mut app, std::mem::take(&mut ev));
+    for i in 1..=10 {
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(
+                c + Vec2::new(10.0 * i as f32, 6.0 * i as f32),
+            )],
+        );
+    }
+    frame(
+        &mut app,
+        vec![Event::PointerButton {
+            pos: c + Vec2::new(100.0, 60.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let panned = app.sch.view();
+    eprintln!("panned {panned:?}");
+    assert!(panned.0 != zoomed.0, "drag did not pan");
+
+    // Idle frames, long enough for detail renders to land.
+    for _ in 0..200 {
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(c + Vec2::new(100.0, 60.0))],
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let after = app.sch.view();
+    eprintln!("after {after:?}");
+    assert_eq!(after, panned, "the view moved by itself");
+}
+
+#[test]
+fn clicking_nc_pin_does_nothing() {
+    let root = std::env::var_os("FREEBV_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"));
+    // Has a KiCad style "unconnected-(U3-NC-Pad4)" net.
+    let board = root.join("brd/thunderfly-TFRPM01.brd");
+    if !board.is_file() {
+        eprintln!("skipping: no {}", board.display());
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    assert!(app.settings.muted_nc, "on by default");
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open_now(&board).unwrap();
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    let find = |app: &FreeBv, nc: bool| {
+        let scene = app.scene.as_ref().unwrap();
+        let (vp, side) = app.main_vp;
+        let xf = Xf::new(app.cam, side, vp);
+        scene
+            .board
+            .pins
+            .iter()
+            .enumerate()
+            .find(|(i, p)| {
+                scene.is_nc(p.net) == nc
+                    && !scene.is_ground(p.net)
+                    && p.side.visible_from(side)
+                    && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                    && app.part_active(scene, p.part)
+                    && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+            })
+            .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position)))
+            .expect("pin on screen")
+    };
+    let (nc, nc_at) = find(&app, true);
+    assert!(
+        app.scene.as_ref().unwrap().board.pin(nc).net.is_some(),
+        "named NC net"
+    );
+
+    // Select a signal pin, then click the NC pin: nothing changes.
+    let (sig, at) = find(&app, false);
+    frame(&mut app, click(at, PointerButton::Primary));
+    frame(&mut app, vec![]);
+    assert_eq!(app.sel.pin, Some(sig));
+    let before = (app.sel.pin, app.sel.net, app.sel.parts.clone());
+    for _ in 0..5 {
+        frame(&mut app, vec![]);
+    }
+    frame(&mut app, click(nc_at, PointerButton::Primary));
+    frame(&mut app, vec![]);
+    assert_eq!((app.sel.pin, app.sel.net, app.sel.parts.clone()), before);
+
+    // With the setting off, the NC pin is clickable again.
+    app.settings.muted_nc = false;
+    for _ in 0..5 {
+        frame(&mut app, vec![]);
+    }
+    frame(&mut app, click(nc_at, PointerButton::Primary));
+    frame(&mut app, vec![]);
+    assert_eq!(app.sel.pin, Some(nc));
+}
+
+#[test]
+fn schematic_links_both_ways() {
+    let root = std::env::var_os("FREEBV_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"));
+    let board = root.join("brd/mlab-ALTIMET02.brd");
+    if !board.is_file() {
+        eprintln!("skipping: no {}", board.display());
+        return;
+    }
+    if let Err(e) = freebv_pdf::engine::engine() {
+        if std::env::var_os("FREEBV_REQUIRE_PDFIUM").is_some() {
+            panic!("{e}");
+        }
+        eprintln!("skipping: {e}");
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open_now(&board).unwrap();
+    // The schematic named like the board opens by itself.
+    for _ in 0..3000 {
+        frame(&mut app, vec![]);
+        if app.sch.text().is_some() && app.sch.page_count() > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let sch = app.sch.path.clone().expect("schematic opened");
+    assert!(sch
+        .to_string_lossy()
+        .ends_with("mlab-ALTIMET02-schematic.pdf"));
+    assert!(app.sch.text().is_some(), "text extraction did not finish");
+
+    // Board to schematic, as the info panel button does.
+    app.actions.push(Action::FindInSchematic {
+        text: "R2".into(),
+        source: "Part R2".into(),
+    });
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    assert!(!app.sch.hits.is_empty(), "R2 not found in the schematic");
+    assert_eq!(app.sch.hits[0].text, "R2");
+
+    // Schematic to board: right click the hit.
+    let at = app.sch.current_hit_screen().expect("hit on screen");
+    frame(&mut app, click(at, PointerButton::Secondary));
+    frame(&mut app, vec![]);
+    let scene = app.scene.as_ref().unwrap();
+    let names: Vec<&str> = app
+        .sel
+        .parts
+        .iter()
+        .map(|&p| scene.board.part(p).name.as_str())
+        .collect();
+    assert_eq!(names, ["R2"]);
+
+    // Right click on the board searches the schematic.
+    app.sch.hits.clear();
+    let (vp, side) = app.main_vp;
+    let xf = Xf::new(app.cam, side, vp);
+    let gnd = scene
+        .board
+        .pins
+        .iter()
+        .enumerate()
+        .find(|(i, p)| {
+            p.net.is_some_and(|n| scene.board.net(n).name == "GND")
+                && p.side.visible_from(side)
+                && vp.shrink(5.0).contains(xf.to_screen(p.position))
+                && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+        })
+        .map(|(_, p)| xf.to_screen(p.position));
+    if let Some(at) = gnd {
+        frame(&mut app, click(at, PointerButton::Secondary));
+        frame(&mut app, vec![]);
+        assert!(
+            !app.sch.hits.is_empty(),
+            "GND not found from a board right click"
+        );
+        assert!(app
+            .sch
+            .hits
+            .iter()
+            .all(|h| h.text.eq_ignore_ascii_case("GND")));
+    }
+
+    // Paging, hit stepping, every dock position and the pop-out window.
+    frame(&mut app, vec![key(Key::F3, Modifiers::NONE)]);
+    frame(&mut app, vec![key(Key::PageDown, Modifiers::NONE)]);
+    for d in Dock::ALL {
+        app.settings.schematic.dock = d;
+        frame(&mut app, vec![]);
+    }
+    app.settings.schematic.popped_out = true;
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    app.settings.schematic.popped_out = false;
+    app.settings.schematic.invert = true;
+    app.settings.schematic.hit_style = crate::settings::HitStyle::Outline;
+    app.actions.push(Action::ShowPartFind);
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    assert!(app.sch.part_find.open);
+    assert!(!app.sch.part_find.folder.is_empty());
+}
+
+/// PDFs open on their own without a board, stay open when a board is
+/// opened after them, and pair with a board given at the same time.
+#[test]
+fn standalone_pdf_and_pairs() {
+    let fx = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/brd");
+    let pdf = fx.join("mlab-ALTIMET02-schematic.pdf");
+    let other = fx.join("thunderfly-TFRPM01.brd");
+    let board = fx.join("mlab-ALTIMET02.brd");
+    if !pdf.is_file() || !other.is_file() {
+        eprintln!("skipping: no fixtures");
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.settings.schematic.auto_load = false;
+    let frame = |app: &mut FreeBv| {
+        let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    let wait_board = |app: &mut FreeBv| {
+        for _ in 0..2000 {
+            frame(app);
+            if app.loading.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        frame(app);
+    };
+
+    // A PDF alone fills the window and goes in the recent list.
+    app.open_any(pdf.clone());
+    frame(&mut app);
+    assert_eq!(app.sch.path.as_ref(), Some(&pdf));
+    assert!(app.pdf_alone());
+    assert!(app.sch.standalone);
+    assert_eq!(app.title, "mlab-ALTIMET02-schematic.pdf - FreeBV");
+    assert_eq!(app.recent.first(), Some(&pdf));
+
+    // A board opened afterwards: the PDF stays, docked beside it, and
+    // is not remembered as that board's schematic.
+    app.open_any(other.clone());
+    wait_board(&mut app);
+    assert!(app.scene.is_some());
+    assert_eq!(app.sch.path.as_ref(), Some(&pdf));
+    assert!(!app.pdf_alone());
+    assert!(!app.sch.standalone);
+    assert!(app.settings.schematic.per_board.is_empty());
+
+    // Close it, then open a board and a PDF together: they pair up.
+    app.actions.push(Action::CloseSchematic);
+    frame(&mut app);
+    assert!(app.sch.path.is_none());
+    app.open_request(crate::assoc::OpenRequest::from_paths([
+        pdf.clone(),
+        board.clone(),
+    ]));
+    wait_board(&mut app);
+    assert_eq!(app.scene.as_ref().map(|s| &s.path), Some(&board));
+    assert_eq!(app.sch.path.as_ref(), Some(&pdf));
+    assert_eq!(
+        app.settings
+            .schematic
+            .per_board
+            .get(&board.to_string_lossy().into_owned()),
+        Some(&pdf)
+    );
+
+    // A PDF opened while a board is open becomes its schematic.
+    app.open_any(other.clone());
+    wait_board(&mut app);
+    app.open_any(pdf.clone());
+    frame(&mut app);
+    assert_eq!(app.sch.path.as_ref(), Some(&pdf));
+    assert!(app
+        .settings
+        .schematic
+        .per_board
+        .contains_key(&other.to_string_lossy().into_owned()));
+}
