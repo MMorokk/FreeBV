@@ -633,10 +633,7 @@ impl FreeBv {
                                         "stale: the file stopped changing",
                                     )
                                 } else if l.stable {
-                                    (
-                                        Color32::from_rgb(80, 200, 120),
-                                        "stable: R records it on the selected net",
-                                    )
+                                    (theme.ok, "stable: R records it on the selected net")
                                 } else {
                                     (theme.accent, "settling")
                                 };

@@ -736,15 +736,8 @@ impl SchematicPane {
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         let dark = ui.visuals().dark_mode;
-        painter.rect_filled(
-            rect,
-            0.0,
-            if dark {
-                Color32::from_gray(40)
-            } else {
-                Color32::from_gray(200)
-            },
-        );
+        let th = crate::theme::Theme::of(ui);
+        painter.rect_filled(rect, 0.0, th.sch_backdrop);
         self.viewport = rect;
 
         let Some(doc) = &self.doc else {
@@ -931,8 +924,8 @@ impl SchematicPane {
         }
 
         // Hits.
-        let hit_col = Color32::from_rgb(255, 170, 0);
-        let cur_col = Color32::from_rgb(255, 60, 40);
+        let hit_col = th.sch_hit;
+        let cur_col = th.sch_hit_current;
         for (i, h) in self.hits.iter().enumerate() {
             if h.page != self.page {
                 continue;
@@ -959,7 +952,7 @@ impl SchematicPane {
         }
 
         // Region notes, and the rectangle being drawn.
-        let note_col = Color32::from_rgb(255, 210, 60);
+        let note_col = th.sch_note;
         let mut clicked_note = None;
         let click_pos = response
             .clicked()
@@ -1033,7 +1026,7 @@ impl SchematicPane {
             let sr = self.rect_to_screen(&r.expand(0.8));
             painter.line_segment(
                 [sr.left_bottom(), sr.right_bottom()],
-                Stroke::new(1.5, Color32::from_rgb(60, 140, 255)),
+                Stroke::new(1.5, th.sch_hover),
             );
         }
         if response.secondary_clicked() || response.double_clicked() {
@@ -1053,15 +1046,14 @@ impl SchematicPane {
                 let on = ((t * 6.0) as u32).is_multiple_of(2);
                 if on {
                     let sr = self.rect_to_screen(&r.expand(1.5));
-                    painter.rect_filled(
-                        sr,
-                        2.0,
-                        Color32::from_rgba_unmultiplied(40, 200, 255, 110),
-                    );
+                    painter.rect_filled(sr, 2.0, {
+                        let c = th.sch_flash;
+                        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 110)
+                    });
                     painter.rect_stroke(
                         sr,
                         2.0,
-                        Stroke::new(2.0, Color32::from_rgb(40, 200, 255)),
+                        Stroke::new(2.0, th.sch_flash),
                         egui::StrokeKind::Outside,
                     );
                 }
@@ -1074,7 +1066,7 @@ impl SchematicPane {
                 egui::Align2::LEFT_BOTTOM,
                 e,
                 egui::FontId::proportional(12.0),
-                Color32::from_rgb(230, 80, 60),
+                th.sch_error,
             );
         }
         if self.hover.is_some() {

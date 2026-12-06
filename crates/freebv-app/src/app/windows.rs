@@ -63,7 +63,7 @@ impl FreeBv {
                     ui.label(
                         RichText::new(tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("  "))
                             .small()
-                            .color(Color32::from_rgb(100, 170, 255)),
+                            .color(crate::theme::Theme::of(ui).tag),
                     );
                 }
                 if !ed.photos.is_empty() {

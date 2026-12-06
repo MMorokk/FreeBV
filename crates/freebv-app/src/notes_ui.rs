@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use egui::text::LayoutJob;
-use egui::{Color32, ColorImage, FontId, RichText, TextFormat, TextureHandle};
+use egui::{ColorImage, FontId, RichText, TextFormat, TextureHandle};
 use freebv_store::{BlobId, Id, Note, Photo, Store, Target};
 
 use crate::app::Action;
@@ -175,7 +175,7 @@ pub fn note_job(text: &str, ui: &egui::Ui, wrap: f32) -> LayoutJob {
     let v = ui.visuals();
     let base = FontId::proportional(13.0);
     let col = v.text_color();
-    let tag_col = Color32::from_rgb(100, 170, 255);
+    let tag_col = crate::theme::Theme::of(ui).tag;
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     for (li, line) in text.lines().enumerate() {
