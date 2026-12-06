@@ -51,6 +51,11 @@ the top-left corner. Pages count from 0.
 
 Text is at most 64 KiB. `tags` are the `#tags` in the text, lower case.
 
+`ext` (optional, left out when empty) holds data that extensions keep on
+a note: an object whose keys are `plugin:<plugin id>/<key>` (lower-case
+ASCII, digits, `_`, `-`, `.`; keys may contain `/`) and whose values are
+any JSON, at most 16 KiB in all. Readers keep keys they do not know.
+
 ## Readings and reading sets
 
 ```json
