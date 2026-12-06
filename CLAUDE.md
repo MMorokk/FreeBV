@@ -26,7 +26,7 @@ wgpu), GPL-3.0-or-later. Linux and Windows first, macOS too.
 | Crate | What |
 |---|---|
 | `freebv-core` | board model (mils, `PartId`/`PinId`/`NetId`, `BoardBuilder`) |
-| `freebv-formats` | parsers, format detection, BVR3 export |
+| `freebv-formats` | parsers, format detection (`Registry` of `FormatHandler`s), BVR3 export |
 | `freebv-pdf` | schematic PDFs via pdfium, loaded at run time |
 | `freebv-proto` | notes/readings records shared with FreeBV_SRV (keep its API stable) |
 | `freebv-store` | local store: notes, readings, library, jobs, guides |
@@ -80,7 +80,12 @@ plus MSRV checks: library crates **1.80**, `freebv-app` and `freebv-pdf`
 Community plugins (WASM, permissioned) are planned before 1.0. When adding
 features, prefer open registries keyed by string ids over closed enums and
 if-chains (formats, commands, panels, overlays), keep the board model
-serialisable, and leave `plugin:<id>/<key>` room in notes.
+serialisable (`freebv-core` types derive serde), and leave `plugin:<id>/<key>` room in notes.
+
+A new format is a `FormatHandler` registered in
+`freebv_formats::Registry::with_builtins` (string id, sniff order), not a
+new branch in a detection chain. UI lists of formats and extensions come
+from the registry.
 
 ## Pull requests
 

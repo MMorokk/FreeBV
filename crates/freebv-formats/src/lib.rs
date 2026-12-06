@@ -47,6 +47,7 @@ pub mod ipc2581;
 mod json;
 pub mod kicad;
 pub mod pads;
+pub mod registry;
 mod sexpr;
 mod text;
 pub mod xzz;
@@ -58,6 +59,7 @@ use std::path::Path;
 use freebv_core::Board;
 
 pub use fz::FzKey;
+pub use registry::{FormatHandler, Registry};
 pub use xzz::XzzKey;
 
 /// A file format FreeBV can read.
@@ -187,6 +189,9 @@ pub enum Error {
     },
     #[error("{format}: {message}")]
     Invalid { format: Format, message: String },
+    /// An error from a handler that is not one of the built-in formats.
+    #[error("{format}: {message}")]
+    Handler { format: String, message: String },
     /// The file is an encrypted FZ file and no key was given.
     #[error("this FZ file is encrypted and needs a decryption key")]
     FzKeyRequired,
@@ -210,47 +215,20 @@ impl Error {
     }
 }
 
-/// Guesses the format from the file contents.
+/// Guesses the built-in format from the file contents.
 pub fn detect(bytes: &[u8]) -> Option<Format> {
-    if xzz::is_xzz(bytes) {
-        Some(Format::Xzz)
-    } else if brd::is_brd(bytes) {
-        Some(Format::Brd)
-    } else if brd2::is_brd2(bytes) {
-        Some(Format::Brd2)
-    } else if bvr::is_v3(bytes) {
-        Some(Format::Bvr3)
-    } else if bvr::is_v1(bytes) {
-        Some(Format::Bvr1)
-    } else if kicad::is_kicad(bytes) {
-        Some(Format::KiCad)
-    } else if eagle::is_eagle(bytes) {
-        Some(Format::Eagle)
-    } else if pads::is_pads(bytes) {
-        Some(Format::Pads)
-    } else if allegro::is_allegro(bytes) {
-        Some(Format::Allegro)
-    } else if easyeda::is_easyeda_pro(bytes) {
-        Some(Format::EasyEdaPro)
-    } else if ipc2581::is_ipc2581(bytes) {
-        Some(Format::Ipc2581)
-    } else if hyperlynx::is_hyperlynx(bytes) {
-        Some(Format::HyperLynx)
-    } else if gencad::is_gencad(bytes) {
-        Some(Format::GenCad)
-    } else if fz::is_plain_fz(bytes) {
-        Some(Format::Fz)
-    } else if bdv::is_bdv(bytes) {
-        Some(Format::Bdv)
-    } else {
-        None
-    }
+    Registry::builtin().detect(bytes)?.builtin()
 }
 
 /// A parsed board and the format it was read as.
 #[derive(Debug, Clone)]
 pub struct Loaded {
-    pub format: Format,
+    /// The built-in format, or `None` for a handler added to a [`Registry`].
+    pub format: Option<Format>,
+    /// The handler's id (see [`FormatHandler::id`]).
+    pub format_id: String,
+    /// The handler's name, for people.
+    pub format_name: String,
     pub board: Board,
 }
 
@@ -276,22 +254,46 @@ pub fn load_with(
     extension: Option<&str>,
     options: &LoadOptions,
 ) -> Result<Loaded, Error> {
-    let format = detect(bytes)
+    load_from(Registry::builtin(), bytes, extension, options)
+}
+
+/// Like [`load_with`], with the handlers of `registry`.
+pub fn load_from(
+    registry: &Registry,
+    bytes: &[u8],
+    extension: Option<&str>,
+    options: &LoadOptions,
+) -> Result<Loaded, Error> {
+    let fz = || registry.for_format(Format::Fz);
+    let handler = registry
+        .detect(bytes)
         .or_else(|| {
             let key = options.fz_key.as_ref()?;
-            fz::key_fits(bytes, key).then_some(Format::Fz)
+            fz::key_fits(bytes, key).then(fz).flatten()
         })
         .or_else(|| {
             let ext = extension?.to_ascii_lowercase();
-            (ext == "fz").then_some(Format::Fz)
+            (ext == "fz").then(fz).flatten()
         })
         .ok_or(Error::UnknownFormat)?;
-    let board = format.parse_with(bytes, options)?;
+    let board = handler.parse(bytes, options)?;
     if board.parts.is_empty() && board.pins.is_empty() {
-        return Err(Error::invalid(format, "file contains no parts or pins"));
+        let message = "file contains no parts or pins".to_string();
+        return Err(match handler.builtin() {
+            Some(format) => Error::Invalid { format, message },
+            None => Error::Handler {
+                format: handler.name().to_string(),
+                message,
+            },
+        });
     }
     debug_assert_eq!(board.validate(), Ok(()));
-    Ok(Loaded { format, board })
+    Ok(Loaded {
+        format: handler.builtin(),
+        format_id: handler.id().to_string(),
+        format_name: handler.name().to_string(),
+        board,
+    })
 }
 
 /// Reads and parses a file from disk.
@@ -350,7 +352,7 @@ mod tests {
             ..LoadOptions::default()
         };
         let loaded = load_with(&file, None, &opts).unwrap();
-        assert_eq!(loaded.format, Format::Fz);
+        assert_eq!(loaded.format, Some(Format::Fz));
         assert_eq!(loaded.board.summary().parts, 3);
     }
 

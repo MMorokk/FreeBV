@@ -422,7 +422,7 @@ pub fn load_scene(path: &Path, options: &freebv_formats::LoadOptions) -> LoadRes
         },
         e => LoadError::Message(e.to_string()),
     })?;
-    let scene = Scene::new(loaded.board, path.to_path_buf(), loaded.format);
+    let scene = Scene::new(loaded.board, path.to_path_buf(), loaded.format_name);
     Ok((scene, load_photos(path)))
 }
 

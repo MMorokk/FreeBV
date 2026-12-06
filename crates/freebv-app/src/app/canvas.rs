@@ -405,9 +405,9 @@ impl FreeBv {
             }
             ui.add_space(12.0);
         }
-        let formats: Vec<&str> = freebv_formats::Format::ALL
-            .iter()
-            .map(|f| f.name())
+        let formats: Vec<&str> = freebv_formats::Registry::builtin()
+            .handlers()
+            .map(|h| h.name())
             .collect();
         ui.label(
             RichText::new(format!(

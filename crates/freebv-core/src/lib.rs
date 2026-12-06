@@ -28,7 +28,9 @@ pub use shapes::{circle_points, point_in_polygon, PadShape, Silk, SilkKind, Silk
 use std::fmt;
 
 /// Which side of the board an item is on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum Side {
     #[default]
     Top,
@@ -54,7 +56,9 @@ impl Side {
 }
 
 /// How a part is mounted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum Mount {
     #[default]
     Smd,
@@ -64,7 +68,10 @@ pub enum Mount {
 macro_rules! id_type {
     ($(#[$m:meta])* $name:ident) => {
         $(#[$m])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+        )]
+        #[serde(transparent)]
         pub struct $name(pub u32);
 
         impl $name {
@@ -96,7 +103,7 @@ id_type!(
 );
 
 /// A component on the board (resistor, IC, connector, ...).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Part {
     /// Reference designator, for example `U7000` or `C42`.
     pub name: String,
@@ -118,7 +125,7 @@ pub struct Part {
 }
 
 /// A pad or pin of a part.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pin {
     pub part: PartId,
     /// Pin number or ball name as written in the file (`1`, `A12`, ...).
@@ -141,7 +148,7 @@ pub struct Pin {
 }
 
 /// An electrical net.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Net {
     pub name: String,
     /// Every pin on this net, in pin order.
@@ -205,7 +212,7 @@ pub fn is_nc_name(name: &str) -> bool {
 }
 
 /// A test point ("nail" in bed-of-nails tester terms).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Nail {
     pub probe: u32,
     pub position: Point,
@@ -217,7 +224,7 @@ pub struct Nail {
 pub type Path = Vec<Point>;
 
 /// A loaded board.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Board {
     /// Board outline paths. Usually one closed polygon. When the file has no
     /// outline, [`BoardBuilder::finish`] puts the pin bounding box here and
@@ -401,7 +408,7 @@ impl Board {
 }
 
 /// Counts returned by [`Board::summary`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BoardSummary {
     pub parts: usize,
     pub parts_top: usize,
@@ -440,6 +447,28 @@ impl fmt::Display for BoardSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_round_trips_through_serde() {
+        let mut b = BoardBuilder::new();
+        let r1 = b.add_part(PartSpec::new("R1", Side::Top));
+        b.add_pin(
+            r1,
+            PinSpec {
+                net: Some("VCC".into()),
+                position: Point::new(10.0, 20.0),
+                shape: Some(PadShape::Circle { radius: 5.0 }),
+                ..Default::default()
+            },
+        );
+        b.add_pin(r1, PinSpec::default());
+        b.add_nail(3, Point::new(1.0, 2.0), Side::Bottom, Some("VCC"));
+        let board = b.finish();
+        let json = serde_json::to_string(&board).unwrap();
+        assert!(json.contains("\"part\":0"), "ids are plain numbers: {json}");
+        let back: Board = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, board);
+    }
 
     #[test]
     fn ground_heuristic() {

@@ -194,7 +194,11 @@ mod tests {
         let p = b.add_part(PartSpec::new("R<1>", Side::Top));
         b.add_pin(p, PinSpec::at(Point::new(0.0, 0.0)).net("A&B"));
         b.add_pin(p, PinSpec::at(Point::new(100.0, 0.0)).net("GND"));
-        let scene = Scene::new(b.finish(), "x.brd".into(), freebv_formats::Format::Brd);
+        let scene = Scene::new(
+            b.finish(),
+            "x.brd".into(),
+            freebv_formats::Format::Brd.name(),
+        );
         let s = svg(&scene, Side::Top);
         assert!(s.contains("R&lt;1&gt;"));
         assert!(s.contains("A&amp;B"));

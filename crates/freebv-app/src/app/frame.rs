@@ -359,10 +359,7 @@ impl FreeBv {
                 }
                 SchAction::OpenHit(hit) => {
                     // Open the matching board too, if it is not the one shown.
-                    let exts: Vec<&str> = freebv_formats::Format::ALL
-                        .iter()
-                        .flat_map(|f| f.extensions().iter().copied())
-                        .collect();
+                    let exts: Vec<&str> = freebv_formats::Registry::builtin().extensions();
                     if let Some(board) = freebv_pdf::board_for_schematic(&hit.path, &exts) {
                         let same = self.scene.as_ref().is_some_and(|s| s.path == board);
                         if !same {

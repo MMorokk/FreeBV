@@ -584,7 +584,7 @@ impl FreeBv {
                     if r.clicked() {
                         self.actions.push(Action::OpenFolder);
                     }
-                    ui.label(format!("{}", scene.format));
+                    ui.label(scene.format.as_str());
                     ui.separator();
                     ui.label(self.selection_summary(scene));
                     if let Some(h) = self.hover_board {

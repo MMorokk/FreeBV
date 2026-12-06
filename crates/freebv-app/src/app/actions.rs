@@ -12,10 +12,7 @@ impl FreeBv {
                     return;
                 }
                 let mut dlg = rfd::FileDialog::new().set_title("Open board or PDF");
-                let mut exts: Vec<&str> = freebv_formats::Format::ALL
-                    .iter()
-                    .flat_map(|f| f.extensions().iter().copied())
-                    .collect();
+                let mut exts: Vec<&str> = freebv_formats::Registry::builtin().extensions();
                 exts.sort_unstable();
                 exts.dedup();
                 let mut all = exts.clone();
@@ -429,10 +426,7 @@ impl FreeBv {
                 dlg = if kind.is_pdf() {
                     dlg.add_filter("PDF documents", &["pdf"])
                 } else {
-                    let exts: Vec<&str> = freebv_formats::Format::ALL
-                        .iter()
-                        .flat_map(|f| f.extensions().iter().copied())
-                        .collect();
+                    let exts: Vec<&str> = freebv_formats::Registry::builtin().extensions();
                     dlg.add_filter("Boardview files", &exts)
                 };
                 if let Some(dir) = self.scene.as_ref().and_then(|s| s.path.parent()) {

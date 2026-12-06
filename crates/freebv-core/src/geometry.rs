@@ -4,7 +4,7 @@
 use std::ops::{Add, Sub};
 
 /// A point in mils.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Point {
     pub x: f64,
     pub y: f64,
@@ -45,7 +45,7 @@ impl Sub for Point {
 }
 
 /// Axis-aligned rectangle.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rect {
     pub min: Point,
     pub max: Point,

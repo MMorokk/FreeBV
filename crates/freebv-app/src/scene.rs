@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 
 use freebv_core::{Board, NetId, PadShape, PartId, PinId, Point, Rect, Side, SilkKind};
-use freebv_formats::Format;
 
 /// Pin radius used when a part has a single pin and the file gives none.
 const LONE_PIN_RADIUS: f64 = 12.0;
@@ -206,7 +205,8 @@ impl Grid {
 pub struct Scene {
     pub board: Board,
     pub path: PathBuf,
-    pub format: Format,
+    /// Name of the format the board was read as.
+    pub format: String,
     pub bounds: Rect,
     /// Drawing radius of each pin, in mils. For shaped pads this is the
     /// equivalent radius (labels and markers are sized from it).
@@ -270,7 +270,7 @@ fn label_chars(board: &Board) -> String {
 }
 
 impl Scene {
-    pub fn new(board: Board, path: PathBuf, format: Format) -> Scene {
+    pub fn new(board: Board, path: PathBuf, format: impl Into<String>) -> Scene {
         let bounds = board
             .bounds()
             .unwrap_or(Rect {
@@ -391,7 +391,7 @@ impl Scene {
         Scene {
             board,
             path,
-            format,
+            format: format.into(),
             bounds,
             pin_radius,
             pin_extent,
@@ -921,7 +921,7 @@ mod tests {
                 ..PinSpec::at(Point::new(100.0, 100.0))
             },
         );
-        let scene = Scene::new(b.finish(), PathBuf::from("t"), Format::GenCad);
+        let scene = Scene::new(b.finish(), PathBuf::from("t"), "GenCAD");
 
         // The equivalent radius is 5, but the pad reaches out to x = 40.
         assert_eq!(scene.pin_radius[0], 5.0);
