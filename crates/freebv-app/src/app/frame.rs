@@ -145,11 +145,23 @@ impl FreeBv {
         self.error_window(&ctx);
         self.crash_window(&ctx);
         self.key_window(&ctx);
+        let mut panel_acts = Vec::new();
+        let selection = self.events.current_selection().clone();
+        self.panels.show(
+            &ctx,
+            &mut crate::ext::PanelCtx {
+                scene: self.scene.as_ref(),
+                selection: &selection,
+                actions: &mut panel_acts,
+            },
+        );
+        self.actions.extend(panel_acts);
 
         let actions = std::mem::take(&mut self.actions);
         for a in actions {
             self.apply(&ctx, a);
         }
+        self.dispatch_events();
         if let Some(scene) = &self.scene {
             if let Some(step) = self.text_warm.pop() {
                 crate::render::warm_text_step(&ctx, &scene.label_chars, step);
@@ -160,6 +172,20 @@ impl FreeBv {
             animate(&ctx, self.settings.max_fps);
         }
         self.drop_hint(&ctx);
+    }
+
+    /// Hands this frame's events to panels and overlays.
+    fn dispatch_events(&mut self) {
+        if let Some(scene) = &self.scene {
+            let s = &self.sel;
+            let info = crate::ext::SelectionInfo::new(&scene.board, s.net, s.pin, &s.parts);
+            self.events.selection(info);
+        }
+        let events = self.events.take();
+        if !events.is_empty() {
+            self.panels.dispatch(&events);
+            self.overlays.dispatch(&events);
+        }
     }
 
     /// A PDF is open and no board: the PDF gets the whole window.
@@ -755,38 +781,45 @@ impl FreeBv {
             } else {
                 s.zoom_step
             };
-            acts.push(match cmd {
-                Command::Open => Action::OpenDialog,
-                Command::Search => Action::ShowSearch,
-                Command::Multisearch => Action::ShowMultisearch,
-                Command::Library => Action::ShowLibrary,
-                Command::Jobs => Action::ShowJobs,
-                Command::Guides => Action::ShowGuides,
-                Command::GuidePrevious => Action::GuideStep(-1),
-                Command::GuideNext => Action::GuideStep(1),
-                Command::Settings => Action::ShowSettings,
-                Command::Screenshot => Action::Screenshot,
-                Command::Help => Action::ShowShortcuts,
-                Command::Fit => Action::Fit,
-                Command::ZoomIn => Action::Zoom(zs),
-                Command::ZoomOut => Action::Zoom(1.0 / zs),
-                Command::RotateLeft => Action::Rotate(1),
-                Command::RotateRight => Action::Rotate(-1),
-                Command::Flip => Action::FlipSide(hover),
-                Command::FlipVertical => Action::FlipVertical,
-                Command::Mirror => Action::Mirror,
-                Command::Butterfly => Action::ToggleButterfly,
-                Command::Hidden => Action::CycleHidden,
-                Command::TraceDepth => Action::CycleTraceDepth,
-                Command::Constellation => Action::ToggleConstellation,
-                Command::RecordMeter => Action::RecordMeter,
-                Command::WalkNext => Action::WalkStep(1),
-                Command::WalkPrevious => Action::WalkStep(-1),
-                Command::ClearSelection => Action::ClearSelection,
-            });
+            acts.push(builtin_action(cmd, zs, hover));
         }
         self.actions.extend(acts);
     }
 
     // ------------------------------------------------------------- menu & bars
+}
+
+/// What a built-in command does. `zoom` is the zoom factor per step and
+/// `hover` the pointer, for flips that keep the point under it.
+pub(super) fn builtin_action(cmd: Command, zoom: f64, hover: Option<Pos2>) -> Action {
+    let zs = zoom;
+    match cmd {
+        Command::Open => Action::OpenDialog,
+        Command::Search => Action::ShowSearch,
+        Command::Multisearch => Action::ShowMultisearch,
+        Command::Library => Action::ShowLibrary,
+        Command::Jobs => Action::ShowJobs,
+        Command::Guides => Action::ShowGuides,
+        Command::GuidePrevious => Action::GuideStep(-1),
+        Command::GuideNext => Action::GuideStep(1),
+        Command::Settings => Action::ShowSettings,
+        Command::Screenshot => Action::Screenshot,
+        Command::Help => Action::ShowShortcuts,
+        Command::Fit => Action::Fit,
+        Command::ZoomIn => Action::Zoom(zs),
+        Command::ZoomOut => Action::Zoom(1.0 / zs),
+        Command::RotateLeft => Action::Rotate(1),
+        Command::RotateRight => Action::Rotate(-1),
+        Command::Flip => Action::FlipSide(hover),
+        Command::FlipVertical => Action::FlipVertical,
+        Command::Mirror => Action::Mirror,
+        Command::Butterfly => Action::ToggleButterfly,
+        Command::Hidden => Action::CycleHidden,
+        Command::TraceDepth => Action::CycleTraceDepth,
+        Command::Constellation => Action::ToggleConstellation,
+        Command::RecordMeter => Action::RecordMeter,
+        Command::WalkNext => Action::WalkStep(1),
+        Command::WalkPrevious => Action::WalkStep(-1),
+        Command::ClearSelection => Action::ClearSelection,
+    }
 }

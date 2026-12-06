@@ -82,6 +82,13 @@ features, prefer open registries keyed by string ids over closed enums and
 if-chains (formats, commands, panels, overlays), keep the board model
 serialisable (`freebv-core` types derive serde), and leave `plugin:<id>/<key>` room in notes.
 
+`freebv-app/src/ext/` holds the app-side seams: `CommandRegistry`
+(commands by string id; `Action::RunCommand`), `Panels` (the `Panel`
+trait, shown as windows, listed in View), `Overlays` (board-space
+`DrawList`s painted after the board) and `EventBus` (`AppEvent`s handed
+to panels and overlays once per frame). New windows and board markings
+should use these rather than new fields and branches in `app/`.
+
 A new format is a `FormatHandler` registered in
 `freebv_formats::Registry::with_builtins` (string id, sniff order), not a
 new branch in a detection chain. UI lists of formats and extensions come

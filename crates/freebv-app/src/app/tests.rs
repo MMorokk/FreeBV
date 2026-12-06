@@ -1668,3 +1668,94 @@ fn standalone_pdf_and_pairs() {
         .per_board
         .contains_key(&other.to_string_lossy().into_owned()));
 }
+
+/// Panels, overlays and added commands hear about boards, selections and
+/// commands through the event bus.
+#[test]
+fn extension_points_get_events() {
+    use crate::ext::commands::CommandInfo;
+    use crate::ext::overlay::{DrawList, Overlay};
+    use crate::ext::panels::{Panel, PanelCtx};
+    use crate::ext::AppEvent;
+    use std::sync::{Arc, Mutex};
+
+    type Log = Arc<Mutex<Vec<AppEvent>>>;
+    struct Listen(Log);
+    impl Panel for Listen {
+        fn id(&self) -> &str {
+            "test/listen"
+        }
+        fn title(&self) -> &str {
+            "Listen"
+        }
+        fn on_event(&mut self, e: &AppEvent) {
+            self.0.lock().unwrap().push(e.clone());
+        }
+        fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx<'_>) {
+            ui.label(cx.selection.net.clone().unwrap_or_default());
+        }
+    }
+    struct Drawn(Arc<Mutex<usize>>);
+    impl Overlay for Drawn {
+        fn id(&self) -> &str {
+            "test/drawn"
+        }
+        fn draw(&self, _: &Scene, _: &mut DrawList) {
+            *self.0.lock().unwrap() += 1;
+        }
+    }
+
+    let root = std::env::var_os("FREEBV_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures"));
+    let board = root.join("brd/thunderfly-TFRPM01.brd");
+    if !board.is_file() {
+        eprintln!("skipping: no {}", board.display());
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let log: Log = Default::default();
+    let drawn = Arc::new(Mutex::new(0));
+    app.panels.register(Box::new(Listen(log.clone())));
+    app.overlays.register(Box::new(Drawn(drawn.clone())));
+    app.commands
+        .register(CommandInfo {
+            id: "test/hello".into(),
+            label: "Hello".into(),
+            without_board: true,
+            builtin: None,
+        })
+        .unwrap();
+    let frame = |app: &mut FreeBv| {
+        let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open_now(&board).unwrap();
+    frame(&mut app);
+    let net = (0..app.scene.as_ref().unwrap().board.nets.len())
+        .map(|i| NetId(i as u32))
+        .next()
+        .unwrap();
+    let net_name = app.scene.as_ref().unwrap().board.net(net).name.clone();
+    app.actions.push(Action::SelectNet(net));
+    app.actions.push(Action::RunCommand("test/hello".into()));
+    app.actions.push(Action::RunCommand("fit".into()));
+    app.actions.push(Action::TogglePanel("test/listen".into()));
+    frame(&mut app);
+    frame(&mut app);
+    assert!(app.panels.is_open("test/listen"));
+    assert!(*drawn.lock().unwrap() > 0);
+    let log = log.lock().unwrap();
+    assert!(
+        matches!(&log[0], AppEvent::BoardOpened { format, .. } if format.contains("BRD")),
+        "{log:?}"
+    );
+    assert!(log.contains(&AppEvent::CommandInvoked("test/hello".into())));
+    assert!(log.iter().any(
+        |e| matches!(e, AppEvent::SelectionChanged(s) if s.net.as_deref() == Some(&*net_name))
+    ));
+}
