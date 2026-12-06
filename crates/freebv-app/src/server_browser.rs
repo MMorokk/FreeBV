@@ -31,8 +31,12 @@ pub struct Official {
     pub key: &'static str,
 }
 
-/// `None` until the official list's repository is published.
-pub const OFFICIAL: Option<Official> = None;
+/// The official community list, signed with this key. Mirrors and changed
+/// copies are refused.
+pub const OFFICIAL: Option<Official> = Some(Official {
+    link: "https://github.com/MMorokk/FreeBV-servers",
+    key: "RWTxif5T57Zsh18I+NUedgfOzaSidHPbhvngo32grwHuIxlweP3YOGi2",
+});
 
 /// A list the user imported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -548,6 +552,21 @@ impl Panel for Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_key_is_a_minisign_key() {
+        let o = OFFICIAL.expect("official list");
+        assert_eq!(freebv_client::key_line(o.key).as_deref(), Some(o.key));
+    }
+
+    /// Fetches the published official list and checks its signature.
+    #[test]
+    #[ignore = "network"]
+    fn official_list_verifies() {
+        let o = OFFICIAL.expect("official list");
+        let got = freebv_client::fetch_server_list(o.link, Some(o.key)).unwrap();
+        assert_eq!(got.list.name, "FreeBV community servers");
+    }
 
     fn entry(addr: &str, name: &str, open: bool) -> ListedServer {
         ListedServer {
