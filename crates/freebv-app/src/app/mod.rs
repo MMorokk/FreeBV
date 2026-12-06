@@ -43,6 +43,13 @@ pub enum Action {
     RunCommand(String),
     /// Shows or hides a registered panel by id.
     TogglePanel(String),
+    /// Opens the Servers window on adding this server (from a server list).
+    /// `fingerprint` is the one the signed list gives for a self-signed
+    /// server.
+    AddListedServer {
+        address: String,
+        fingerprint: Option<String>,
+    },
     OpenDialog,
     Open(PathBuf),
     SelectPin(PinId),
@@ -483,6 +490,13 @@ impl FreeBv {
             .as_ref()
             .map(|s| s.dir().join("servers.json"));
         app.jobs.path = app.notes.store.as_ref().map(|s| s.jobs_path());
+        app.panels
+            .register(Box::new(crate::server_browser::Browser::new(
+                app.notes
+                    .store
+                    .as_ref()
+                    .map(|s| s.dir().join("server_lists.json")),
+            )));
         app.updates.startup(&cc.egui_ctx, &app.settings.updates);
         app.guides.dir = app.notes.store.as_ref().map(|s| s.guides_dir());
         crate::perf::mark("app state loaded");

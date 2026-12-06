@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use egui::RichText;
 use freebv_client::api::device::{DeviceList, DeviceQuery, DeviceSummary, SaveDevice, Visibility};
+use freebv_client::api::perm::builtin;
 use freebv_client::api::search::{SearchHit, SearchQuery, SearchResults};
 use freebv_client::api::ErrorCode;
 use freebv_client::ClientError;
@@ -437,6 +438,19 @@ pub fn upload_job(
     move || {
         let res = (|| -> Result<String, String> {
             let c = server.client().map_err(|e| describe(&e))?;
+            if visibility == Visibility::Public {
+                // People who may only submit send it for review instead.
+                let me = c.me().map_err(|e| describe(&e))?;
+                let has = |p: &str| me.permissions.iter().any(|x| x == p);
+                if !has(builtin::UPLOAD) && has(builtin::SUBMIT) {
+                    return crate::server_submit::submit(
+                        &c,
+                        &store,
+                        &device,
+                        &server_name(&server),
+                    );
+                }
+            }
             let mut paths = Vec::new();
             for f in &device.files {
                 let p = store

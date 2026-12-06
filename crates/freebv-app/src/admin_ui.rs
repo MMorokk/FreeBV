@@ -29,6 +29,8 @@ pub enum Tab {
     Roles,
     Invites,
     Joins,
+    Submissions,
+    Blocked,
     Storage,
     Audit,
 }
@@ -41,6 +43,8 @@ impl Tab {
             Tab::Roles => "Roles",
             Tab::Invites => "Invites",
             Tab::Joins => "Join requests",
+            Tab::Submissions => "Submissions",
+            Tab::Blocked => "Blocked files",
             Tab::Storage => "Storage",
             Tab::Audit => "Audit log",
         }
@@ -119,6 +123,9 @@ pub struct AdminUi {
     storage_checked: bool,
     storage_confirm: bool,
     storage_polled: f64,
+    /// The review queue (it loads itself).
+    review: crate::server_submissions::Submissions,
+    blocked: crate::server_blocked::Blocked,
 }
 
 #[derive(Default)]
@@ -174,6 +181,7 @@ impl AdminUi {
             open: true,
             me: Some(me.clone()),
             tab: first,
+            review: crate::server_submissions::Submissions::queue(),
             new_invite: NewInvite {
                 uses: 1,
                 days: 7,
@@ -206,6 +214,10 @@ impl AdminUi {
         }
         if has(builtin::REVIEW) {
             v.push(Tab::Joins);
+            v.push(Tab::Submissions);
+        }
+        if has(builtin::MODERATE) {
+            v.push(Tab::Blocked);
         }
         if has(builtin::MANAGE_STORAGE) {
             v.push(Tab::Storage);
@@ -265,6 +277,8 @@ impl AdminUi {
                 )
             }),
             Tab::Storage => self.run(ctx, server, |c| Reply::Storage(c.storage())),
+            Tab::Submissions => self.review.reset(),
+            Tab::Blocked => self.blocked.reset(),
             Tab::Audit => self.run(ctx, server, |c| {
                 Reply::Audit(c.audit(None, AUDIT_PAGE).map(|v| (v, false)))
             }),
@@ -451,6 +465,8 @@ impl AdminUi {
                     Tab::Roles => self.roles_ui(ui, server),
                     Tab::Invites => self.invites_ui(ui, server),
                     Tab::Joins => self.joins_ui(ui, server),
+                    Tab::Submissions => self.review.ui(ui, server),
+                    Tab::Blocked => self.blocked.ui(ui, server),
                     Tab::Storage => self.storage_ui(ui, server),
                     Tab::Audit => self.audit_ui(ui, server),
                 });
@@ -579,6 +595,38 @@ impl AdminUi {
                 ui.end_row();
                 ui.label("Bonus space per approved submission");
                 mb_drag(ui, &mut s.submission_bonus, 0, " MB");
+                ui.end_row();
+                ui.label("Submissions");
+                ui.horizontal(|ui| {
+                    mb_drag(ui, &mut s.submission_space, 0, " MB waiting each");
+                    ui.add(
+                        egui::DragValue::new(&mut s.open_submissions_per_user)
+                            .range(0..=1000)
+                            .suffix(" open at once"),
+                    );
+                });
+                ui.end_row();
+                ui.label("Keep rejected submissions");
+                ui.add(
+                    egui::DragValue::new(&mut s.rejected_keep_days)
+                        .range(1..=3650)
+                        .suffix(" days"),
+                );
+                ui.end_row();
+                ui.label("Requests per address");
+                ui.horizontal(|ui| {
+                    let mut on = s.requests_per_minute > 0;
+                    if ui.checkbox(&mut on, "Limited").changed() {
+                        s.requests_per_minute = if on { 600 } else { 0 };
+                    }
+                    if on {
+                        ui.add(
+                            egui::DragValue::new(&mut s.requests_per_minute)
+                                .range(30..=1_000_000)
+                                .suffix(" per minute"),
+                        );
+                    }
+                });
                 ui.end_row();
                 ui.label("Sign people out after");
                 let mut days = s.session_idle_secs as f64 / 86_400.0;
@@ -1506,7 +1554,18 @@ impl AdminUi {
         self.tab = t;
     }
     pub(crate) fn test_busy(&self) -> bool {
-        self.task.is_some()
+        self.task.is_some() || self.review.test_busy() || self.blocked.test_busy()
+    }
+    pub(crate) fn test_review_names(&self) -> Vec<String> {
+        self.review.test_names()
+    }
+    pub(crate) fn test_review_pick(
+        &mut self,
+        ctx: &egui::Context,
+        s: &SavedServer,
+        name: &str,
+    ) -> bool {
+        self.review.test_pick(ctx, s, name)
     }
     pub(crate) fn test_error(&self) -> Option<String> {
         self.error.clone()
@@ -1581,13 +1640,15 @@ mod tests {
                 Tab::Roles,
                 Tab::Invites,
                 Tab::Joins,
+                Tab::Submissions,
+                Tab::Blocked,
                 Tab::Storage,
                 Tab::Audit
             ]
         );
         assert_eq!(
             a.tabs_for(&me(&[builtin::REVIEW, builtin::MODERATE_USERS])),
-            vec![Tab::People, Tab::Joins]
+            vec![Tab::People, Tab::Joins, Tab::Submissions]
         );
         assert_eq!(a.tabs_for(&me(&[builtin::INVITE])), vec![Tab::Invites]);
     }

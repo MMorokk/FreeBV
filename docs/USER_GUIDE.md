@@ -332,6 +332,13 @@ licence of each file, then under **Share on a server** pick the server,
 **Upload**. Only files the server doesn't have yet are sent. Uploading the
 same device again updates it.
 
+**Sending a device for review.** On servers where your account may submit
+but not publish, **Public** sends the device, its files and its notes and
+readings to the moderators instead. The server's **Submissions** page shows
+what you sent and its state: waiting, sent back (read the reviewer's
+message, fix it and upload again), approved (it is public now, with you
+credited) or rejected. **Withdraw** takes back one that is still waiting.
+
 **Syncing notes and readings.** On a server's **Account** page, tick **Keep
 my notes and readings in sync with this server**. Every few minutes (or when
 you click **Sync now**) the notes, reading sets and readings you changed go
@@ -355,6 +362,17 @@ the access at once.
 
 ![Groups on a server](screenshots/guide-server-groups.png)
 
+**Finding servers.** **Browse servers…** in the Servers window shows public
+servers from server lists: the official list once it exists, plus any list
+you import by its git repository link (GitHub, GitLab, Codeberg, …) or a
+link to its `servers.json`. Lists are signed; the first time FreeBV shows
+the list's key, and refuses the list later if the key changes. Filter by
+name, open licences only, or servers you can join, see how many devices and
+contributors each has, open its community links, and click **Add** (the
+listed certificate fingerprint is checked for you). To publish a list of
+your own, see
+[server lists](https://github.com/MMorokk/FreeBV_SRV/blob/main/docs/server-lists.md).
+
 **Two-factor sign-in.** Under your account (the **Account** page), enter your password and click
 **Set up…**, scan the QR code with an authenticator app (Aegis, 2FAS, Google
 Authenticator, …) and enter the code it shows. Servers usually require it
@@ -369,8 +387,8 @@ only what your role allows:
 
 - **Settings**: name, description, who can join (private, invite only,
   join requests reviewed, or open), rules, storage limits, the questions
-  people answer when asking to join, and community links (Discord, Matrix,
-  a forum).
+  people answer when asking to join, community links (Discord, Matrix,
+  a forum), submission limits and a per-address request limit.
 - **People**: change someone's role, suspend them, set a new password, or
   reset two-factor sign-in for someone who lost their phone. **Add a
   person** creates an account directly.
@@ -379,6 +397,16 @@ only what your role allows:
   only once) and send it to them.
 - **Join requests**: read the answers, then **Approve** or **Decline**, with
   an optional message.
+- **Submissions**: devices, files, notes and readings people sent for
+  review. Open one to see its files (and whether the server could read
+  them), then **Approve** (it becomes a public device credited to the
+  sender), **Send back** with a message, or **Reject**.
+
+  ![Reviewing a submission](screenshots/guide-server-submissions.png)
+
+- **Blocked files**: block a file by its hash so nobody can upload, submit
+  or download it on this server, optionally taking it out of every device
+  at once.
 - **Storage**: where the server keeps files. To move them to another
   folder on the server or to an S3-compatible bucket (Hetzner, Backblaze
   B2, Cloudflare R2, …), fill in the place, click **Check**, then **Move
