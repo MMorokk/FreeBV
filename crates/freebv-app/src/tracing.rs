@@ -28,6 +28,8 @@ pub struct TraceView {
     pub links: Vec<(PartId, LinkKind, Color32)>,
     /// Constellation paths (start net first), as pins in visiting order.
     pub paths: Vec<(NetId, Vec<PinId>)>,
+    /// Spider web lines (start net first), as pairs of pins.
+    pub tree: Vec<(NetId, Vec<(PinId, PinId)>)>,
 }
 
 /// A stable, readable colour for a net.
@@ -83,8 +85,29 @@ impl TraceView {
         } else {
             Vec::new()
         };
+        let tree = if settings.lines == NetLines::Tree {
+            t.nets
+                .iter()
+                .filter(|tn| !skip(tn.net))
+                .map(|tn| {
+                    let pins = &board.net(tn.net).pins;
+                    if pins.len() > MAX_CONSTELLATION_PADS {
+                        return (tn.net, Vec::new());
+                    }
+                    let pts: Vec<Point> = pins.iter().map(|&p| board.pin(p).position).collect();
+                    let edges = trace::spanning_tree(&pts)
+                        .into_iter()
+                        .map(|(a, b)| (pins[a], pins[b]))
+                        .collect();
+                    (tn.net, edges)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         TraceView {
             start,
+            tree,
             key: (start, *settings, dark),
             trace: t,
             colors,

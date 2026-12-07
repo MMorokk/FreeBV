@@ -701,6 +701,18 @@ fn draw_net_lines(
                 }
                 continue;
             }
+            let tree = trace
+                .filter(|_| settings.trace.lines == NetLines::Tree)
+                .and_then(|t| t.tree.iter().find(|(tn, _)| *tn == n))
+                .map(|(_, e)| e)
+                .filter(|e| !e.is_empty());
+            if let Some(edges) = tree {
+                for &(a, b) in edges {
+                    let (a, b) = (board.pin(a), board.pin(b));
+                    seg(a.position, a.side, b.position, b.side, color);
+                }
+                continue;
+            }
             let from = hl
                 .pin
                 .filter(|p| board.pin(*p).net == Some(n))

@@ -199,7 +199,7 @@ impl FreeBv {
                         }
                         ui.separator();
                         ui.label(RichText::new("Net lines (C)").small());
-                        for m in [NetLines::Web, NetLines::Constellation] {
+                        for m in NetLines::ALL {
                             ui.radio_value(&mut t.lines, m, m.label());
                         }
                         ui.checkbox(&mut t.dashed, "Dashed");

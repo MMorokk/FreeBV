@@ -341,6 +341,48 @@ pub fn constellation(points: &[Point]) -> Vec<usize> {
     order
 }
 
+/// Joins `points` into a tree of the shortest total length (a minimum
+/// spanning tree), so each point links to a near neighbour and the lines
+/// spread like a spider web instead of fanning out from one point.
+/// Returns the edges as index pairs. Prim's algorithm, O(n²) time and
+/// O(n) memory, fine for the few thousand pads of a big rail.
+pub fn spanning_tree(points: &[Point]) -> Vec<(usize, usize)> {
+    let n = points.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    let mut in_tree = vec![false; n];
+    // Distance from each point to the tree so far, and the tree point it
+    // is closest to.
+    let mut best = vec![f64::INFINITY; n];
+    let mut link = vec![0usize; n];
+    let mut edges = Vec::with_capacity(n - 1);
+    let mut cur = 0;
+    in_tree[0] = true;
+    for _ in 1..n {
+        let mut next = usize::MAX;
+        let mut next_d = f64::INFINITY;
+        for i in 0..n {
+            if in_tree[i] {
+                continue;
+            }
+            let d = points[cur].distance(points[i]);
+            if d < best[i] {
+                best[i] = d;
+                link[i] = cur;
+            }
+            if best[i] < next_d {
+                next_d = best[i];
+                next = i;
+            }
+        }
+        in_tree[next] = true;
+        edges.push((link[next], next));
+        cur = next;
+    }
+    edges
+}
+
 /// Total length of a path through `points` in `order`.
 pub fn path_length(points: &[Point], order: &[usize]) -> f64 {
     order
@@ -499,5 +541,32 @@ mod tests {
         assert!((net_hue("PP3V3_S5") - net_hue("PP3V3_S0")).abs() > 0.01);
         let h = net_hue("VBUS");
         assert!((0.0..1.0).contains(&h));
+    }
+
+    #[test]
+    fn spanning_tree_links_neighbours() {
+        // Two clusters far apart: one long edge between them, the rest
+        // short, and every point reached.
+        let mut pts = Vec::new();
+        for i in 0..5 {
+            pts.push(Point::new(i as f64 * 10.0, 0.0));
+            pts.push(Point::new(1000.0 + i as f64 * 10.0, 0.0));
+        }
+        let edges = spanning_tree(&pts);
+        assert_eq!(edges.len(), pts.len() - 1);
+        let long = edges
+            .iter()
+            .filter(|&&(a, b)| pts[a].distance(pts[b]) > 100.0)
+            .count();
+        assert_eq!(long, 1);
+        let total: f64 = edges.iter().map(|&(a, b)| pts[a].distance(pts[b])).sum();
+        assert!((total - (8.0 * 10.0 + 960.0)).abs() < 1e-9, "{total}");
+        let mut seen = vec![false; pts.len()];
+        for (a, b) in edges {
+            seen[a] = true;
+            seen[b] = true;
+        }
+        assert!(seen.iter().all(|&s| s));
+        assert!(spanning_tree(&pts[..1]).is_empty());
     }
 }
