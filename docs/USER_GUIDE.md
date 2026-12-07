@@ -153,6 +153,8 @@ to a near neighbour, the shortest set of lines that reaches every pin; the
 default), a **constellation** (one path that visits every pin in turn) and
 a **star** (every pin joined to the one you clicked).
 
+![Spider web net lines join each pad to a near neighbour](screenshots/net-lines-spider-web.png)
+
 Net lines are dashed, with a soft glow on dark themes, the net's pads take
 the line colour, and the other pads fade back so the net stands out. A
 line to a pad on the other side of the board is fainter and ends in a small
