@@ -97,7 +97,7 @@ impl Command {
             Command::Butterfly => "Butterfly: both sides at once",
             Command::Hidden => "Hidden parts: hide / dim / show",
             Command::TraceDepth => "Net tracing: 0 to 3 links deep",
-            Command::Constellation => "Net lines: web / constellation",
+            Command::Constellation => "Net lines: spider web / constellation / star",
             Command::RecordMeter => "Record the meter reading on the net",
             Command::WalkNext => "Walk: next net",
             Command::WalkPrevious => "Walk: previous net",

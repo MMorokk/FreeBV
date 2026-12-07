@@ -981,8 +981,8 @@ fn pin_label_shots() {
     }
 }
 
-/// Net lines on a medium net: the classic solid look, then the dashed,
-/// glowing one with the other pads faded. Also prints the frame time with
+/// Net lines on a medium net: the classic solid star, the dashed star,
+/// and the dashed spider web (dark and light). Also prints the frame time with
 /// the biggest non-ground net of each board selected.
 #[test]
 #[ignore = "writes screenshots; run by hand"]
@@ -1002,11 +1002,18 @@ fn net_line_shots() {
             eprintln!("skip {board}");
             continue;
         }
-        for (look, dark) in [("classic", true), ("dashed", true), ("dashed-light", false)] {
+        use crate::settings::NetLines;
+        for (look, dark, lines) in [
+            ("classic", true, NetLines::Web),
+            ("star", true, NetLines::Web),
+            ("spider", true, NetLines::Tree),
+            ("spider-light", false, NetLines::Tree),
+        ] {
             let mut app = new_app();
             app.settings.dark = dark;
             let dashed = look != "classic";
             let t = &mut app.settings.trace;
+            t.lines = lines;
             t.dashed = dashed;
             t.glow = dashed;
             t.pins_match_lines = dashed;

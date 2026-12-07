@@ -48,7 +48,7 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 | | `Shift` + right click | Menu, even with a schematic open |
 | `H` | | Hidden parts: hide / dim / show |
 | `T` | | Net tracing: off, or 1 to 3 links deep |
-| `C` | | Net lines: web or constellation |
+| `C` | | Net lines: spider web, constellation or star |
 | `R` | | Record the live meter reading on the selected net |
 | `[` / `]` | | Diagnostic guide: previous / next step |
 

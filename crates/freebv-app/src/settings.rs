@@ -345,6 +345,9 @@ impl Default for MeterSettings {
 /// How the pads of a selected net are joined on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NetLines {
+    /// Each pad joined to a near neighbour: the shortest tree through all
+    /// pads, like a spider web.
+    Tree,
     /// A line from the clicked pad to every other pad.
     Web,
     /// One short path through every pad.
@@ -352,9 +355,12 @@ pub enum NetLines {
 }
 
 impl NetLines {
+    pub const ALL: [NetLines; 3] = [NetLines::Tree, NetLines::Constellation, NetLines::Web];
+
     pub fn label(self) -> &'static str {
         match self {
-            NetLines::Web => "Web (star from the clicked pad)",
+            NetLines::Tree => "Spider web (pad to nearest pad)",
+            NetLines::Web => "Star (clicked pad to every pad)",
             NetLines::Constellation => "Constellation (one path through all pads)",
         }
     }
@@ -364,6 +370,9 @@ impl NetLines {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TraceSettings {
+    /// Stored under a new name so saved settings from before the spider
+    /// web existed start with it.
+    #[serde(rename = "net_lines")]
     pub lines: NetLines,
     /// Line thickness in points.
     pub line_width: f32,
@@ -392,7 +401,7 @@ impl Default for TraceSettings {
     fn default() -> Self {
         let r = freebv_core::trace::LinkRules::default();
         TraceSettings {
-            lines: NetLines::Web,
+            lines: NetLines::Tree,
             line_width: 1.2,
             depth: 0,
             fuses: r.fuses,

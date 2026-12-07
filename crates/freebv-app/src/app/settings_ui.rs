@@ -130,7 +130,7 @@ impl FreeBv {
                             egui::ComboBox::from_id_salt("net_lines")
                                 .selected_text(t.lines.label())
                                 .show_ui(ui, |ui| {
-                                    for m in [NetLines::Web, NetLines::Constellation] {
+                                    for m in NetLines::ALL {
                                         ui.selectable_value(&mut t.lines, m, m.label());
                                     }
                                 });

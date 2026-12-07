@@ -266,8 +266,9 @@ impl FreeBv {
             Action::ToggleConstellation => {
                 let t = &mut self.settings.trace;
                 t.lines = match t.lines {
-                    NetLines::Web => NetLines::Constellation,
+                    NetLines::Tree => NetLines::Constellation,
                     NetLines::Constellation => NetLines::Web,
+                    NetLines::Web => NetLines::Tree,
                 };
                 let label = t.lines.label();
                 self.toast(ctx, format!("Net lines: {label}"));

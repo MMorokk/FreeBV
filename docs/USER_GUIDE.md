@@ -148,9 +148,12 @@ colour, and the parts it crosses are marked.
 Choose which parts count as links in **Settings > Net tracing**: fuses,
 coils and ferrite beads, jumpers, and resistors up to a value you set.
 
-Press `C` to switch the net lines between a **web** (every pin joined to the
-one you clicked) and a **constellation** (the shortest path that visits
-every pin, which is tidier on big nets).
+Press `C` to switch the net lines between a **spider web** (each pin joined
+to a near neighbour, the shortest set of lines that reaches every pin; the
+default), a **constellation** (one path that visits every pin in turn) and
+a **star** (every pin joined to the one you clicked).
+
+![Spider web net lines join each pad to a near neighbour](screenshots/net-lines-spider-web.png)
 
 Net lines are dashed, with a soft glow on dark themes, the net's pads take
 the line colour, and the other pads fade back so the net stands out. A
