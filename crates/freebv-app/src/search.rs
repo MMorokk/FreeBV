@@ -1,5 +1,7 @@
 //! Part and net search, kept free of UI code so it can be tested.
 
+use std::borrow::Cow;
+
 use freebv_core::{Board, NetId, PartId, PinId};
 use serde::{Deserialize, Serialize};
 
@@ -173,31 +175,36 @@ pub fn search(
         return Vec::new();
     }
     let squashed = squash(&q);
-    let mut ranked: Vec<(u32, usize, Hit)> = Vec::new();
+    // Each hit carries its sort key (rank, length, name), the name borrowed
+    // from the board: sorting thousands of hits allocates nothing.
+    let mut ranked: Vec<(u32, usize, Cow<'_, str>, Hit)> = Vec::new();
     if parts {
         if let Some(pin) = pin_query(board, &q) {
-            ranked.push((0, 0, Hit::Pin(pin)));
+            let hit = Hit::Pin(pin);
+            ranked.push((0, 0, Cow::Owned(hit.name(board)), hit));
         }
         for (i, p) in board.parts.iter().enumerate() {
             if let Some(rank) = matches(&p.name, &q, &squashed, mode) {
-                ranked.push((rank, p.name.len(), Hit::Part(PartId(i as u32))));
+                let hit = Hit::Part(PartId(i as u32));
+                ranked.push((rank, p.name.len(), Cow::Borrowed(&p.name), hit));
             }
         }
     }
     if nets {
         for (i, n) in board.nets.iter().enumerate() {
             if let Some(rank) = matches(&n.name, &q, &squashed, mode) {
-                ranked.push((rank, n.name.len(), Hit::Net(NetId(i as u32))));
+                let hit = Hit::Net(NetId(i as u32));
+                ranked.push((rank, n.name.len(), Cow::Borrowed(&n.name), hit));
             }
         }
     }
     ranked.sort_by(|a, b| {
         a.0.cmp(&b.0)
             .then(a.1.cmp(&b.1))
-            .then_with(|| a.2.name(board).cmp(&b.2.name(board)))
+            .then_with(|| a.2.cmp(&b.2))
     });
     ranked.truncate(limit);
-    ranked.into_iter().map(|(_, _, h)| h).collect()
+    ranked.into_iter().map(|(_, _, _, h)| h).collect()
 }
 
 /// Edit distance between two short strings (insert, delete, substitute,

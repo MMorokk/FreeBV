@@ -499,7 +499,9 @@ pub fn draw_board(
                 text.flush(&painter);
                 pending_labels.clear();
             }
-            if let (Some(g), true) = (geom, xf.px(scene.pin_extent[id.index()]) >= 1.5) {
+            // The pad's shape, when it is big enough on screen to draw.
+            let shape = geom.filter(|_| xf.px(scene.pin_extent[id.index()]) >= 1.5);
+            if let Some(g) = shape {
                 draw_pad(&painter, xf, g, color, layers.pin_fill);
                 if ring {
                     let pts: Vec<Pos2> = g.outline.iter().map(|p| xf.to_screen(*p)).collect();
@@ -516,7 +518,7 @@ pub fn draw_board(
             } else {
                 painter.circle_stroke(c, rp, Stroke::new(1.0, color));
             }
-            if ring && geom.is_none() {
+            if ring && shape.is_none() {
                 painter.circle_stroke(c, rp + 2.0, Stroke::new(2.0, pal.pin_hover));
             }
             if let (true, Some(d)) = (layers.drills, pin.drill) {
@@ -604,7 +606,7 @@ pub fn draw_board(
     }
 
     if let Some(net) = hl.net {
-        draw_net_lines(&painter, xf, scene, settings, hl, pal, net);
+        draw_net_lines(&painter, xf, scene, settings, hl, pal, net, &part_state);
     }
 
     if let Some(marks) = hl.notes {
@@ -622,6 +624,7 @@ pub fn draw_board(
 /// it: a web from the clicked pad, or a constellation path. Ground nets
 /// have hundreds of pins and get no lines. Link parts crossed by the trace
 /// get a diamond in the colour of the net they lead to.
+#[allow(clippy::too_many_arguments)]
 fn draw_net_lines(
     painter: &Painter,
     xf: &Xf,
@@ -630,6 +633,7 @@ fn draw_net_lines(
     hl: &Highlight<'_>,
     pal: &Palette,
     net: NetId,
+    part_state: &dyn Fn(PartId) -> Option<f32>,
 ) {
     let board = &scene.board;
     let width = settings.trace.line_width.clamp(0.5, 6.0);
@@ -648,7 +652,17 @@ fn draw_net_lines(
     let mut solid: Vec<Shape> = Vec::new();
     let mut far_ends: Vec<(Pos2, Color32)> = Vec::new();
     let clip = xf.viewport;
-    let mut seg = |a: Point, a_side: Side, b: Point, b_side: Side, color: Color32| {
+    // A pin's part opacity, or None when its part is hidden.
+    let pin_alpha = |p: PinId| part_state(board.pin(p).part);
+    let mut seg = |a: PinId, b: PinId, color: Color32| {
+        // No line to a pad whose part is hidden; a fainter one to a pad
+        // whose part is shown inactive.
+        let (Some(a_alpha), Some(b_alpha)) = (pin_alpha(a), pin_alpha(b)) else {
+            return;
+        };
+        let color = fade(color, a_alpha.min(b_alpha));
+        let (a, b) = (board.pin(a), board.pin(b));
+        let (a, a_side, b, b_side) = (a.position, a.side, b.position, b.side);
         let (pa, pb) = (xf.to_screen(a), xf.to_screen(b));
         let (a_vis, b_vis) = (a_side.visible_from(xf.side), b_side.visible_from(xf.side));
         if a_vis && b_vis {
@@ -696,8 +710,7 @@ fn draw_net_lines(
                 .filter(|p| !p.is_empty());
             if let Some(path) = path {
                 for w in path.windows(2) {
-                    let (a, b) = (board.pin(w[0]), board.pin(w[1]));
-                    seg(a.position, a.side, b.position, b.side, color);
+                    seg(w[0], w[1], color);
                 }
                 continue;
             }
@@ -708,27 +721,30 @@ fn draw_net_lines(
                 .filter(|e| !e.is_empty());
             if let Some(edges) = tree {
                 for &(a, b) in edges {
-                    let (a, b) = (board.pin(a), board.pin(b));
-                    seg(a.position, a.side, b.position, b.side, color);
+                    seg(a, b, color);
                 }
                 continue;
             }
-            let from = hl
+            // The web starts from a pad that is shown, never from one whose
+            // part is hidden.
+            let shown = |p: &PinId| pin_alpha(*p).is_some();
+            let Some(from) = hl
                 .pin
-                .filter(|p| board.pin(*p).net == Some(n))
+                .filter(|p| board.pin(*p).net == Some(n) && shown(p))
                 .or_else(|| {
                     pins.iter()
                         .copied()
-                        .find(|p| board.pin(*p).side.visible_from(xf.side))
+                        .find(|p| shown(p) && board.pin(*p).side.visible_from(xf.side))
                 })
-                .unwrap_or(pins[0]);
-            let a = board.pin(from);
+                .or_else(|| pins.iter().copied().find(shown))
+            else {
+                continue;
+            };
             for &p in pins {
                 if p == from {
                     continue;
                 }
-                let b = board.pin(p);
-                seg(a.position, a.side, b.position, b.side, color);
+                seg(from, p, color);
             }
         }
     }

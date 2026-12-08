@@ -205,12 +205,25 @@ fn description_len(data: &[u8]) -> Option<usize> {
     (len >= 4 && len <= data.len() - 4).then_some(len)
 }
 
+/// The most a stream may inflate to. Real boards are a few MiB; a file
+/// that inflates past this is a zip bomb, not a board.
+const MAX_INFLATED: u64 = 512 * 1024 * 1024;
+
 fn inflate(data: &[u8]) -> Option<Vec<u8>> {
+    inflate_limited(data, MAX_INFLATED)
+}
+
+/// Inflates a zlib stream, or None if it is damaged or would inflate to
+/// more than `limit` bytes.
+fn inflate_limited(data: &[u8], limit: u64) -> Option<Vec<u8>> {
     let mut out = Vec::new();
+    // One byte past the limit tells a stream of exactly `limit` bytes from
+    // a longer one.
     flate2::read::ZlibDecoder::new(data)
+        .take(limit.saturating_add(1))
         .read_to_end(&mut out)
         .ok()?;
-    Some(out)
+    (out.len() as u64 <= limit).then_some(out)
 }
 
 /// Splits a decrypted container into decompressed content and description.
@@ -626,5 +639,16 @@ sIGNORED\tnot used\t1\tU1\t
                 let _ = parse(&d, Some(&key));
             }
         }
+    }
+
+    #[test]
+    fn inflate_stops_at_the_limit() {
+        use std::io::Write;
+        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(&[0u8; 4096]).unwrap();
+        let z = e.finish().unwrap();
+        assert_eq!(inflate_limited(&z, 4096).map(|v| v.len()), Some(4096));
+        assert_eq!(inflate_limited(&z, 4095), None);
+        assert_eq!(inflate(&z).map(|v| v.len()), Some(4096));
     }
 }

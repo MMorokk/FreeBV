@@ -804,23 +804,35 @@ impl SchematicPane {
         let hover = response.hover_pos();
         if let Some(p) = hover {
             let line_px = ui.ctx().options(|o| o.input_options.line_scroll_speed);
-            let (wheel, pinch, scroll, ctrl) = ui.input(|i| {
+            let (wheel, pinch, smooth, raw, ctrl) = ui.input(|i| {
                 let (wheel, pinch) = crate::app::wheel_and_pinch(i, line_px);
-                (wheel, pinch, i.smooth_scroll_delta, i.modifiers.command)
+                (
+                    wheel,
+                    pinch,
+                    i.smooth_scroll_delta,
+                    raw_wheel_delta(i, line_px),
+                    i.modifiers.command,
+                )
             });
+            // A trackpad pinch always zooms. It arrives as its own zoom
+            // event, not as a wheel with Ctrl held.
             if (pinch - 1.0).abs() > 1e-4 {
                 self.zoom_by(pinch, Some(p));
             }
-            // Wheel zoom (Ctrl+wheel, or the plain wheel when set to zoom)
-            // follows the wheel at once; wheel panning keeps egui's
-            // smoothing.
-            if ctrl || s.wheel_zooms {
+            // Wheel zoom follows the wheel at once; wheel panning keeps
+            // egui's smoothing, except with Ctrl held, where egui turns the
+            // wheel into zoom and leaves no scroll delta: then pan by the
+            // raw wheel.
+            if wheel_zooms(s.wheel_zooms, ctrl) {
                 if wheel != 0.0 {
                     self.zoom_by(s.zoom_rate.powf(wheel / 50.0), Some(p));
                 }
-            } else if scroll != Vec2::ZERO {
-                self.center.0 -= scroll.x / self.zoom;
-                self.center.1 -= scroll.y / self.zoom;
+            } else {
+                let scroll = if ctrl { raw } else { smooth };
+                if scroll != Vec2::ZERO {
+                    self.center.0 -= scroll.x / self.zoom;
+                    self.center.1 -= scroll.y / self.zoom;
+                }
             }
         }
         if response.hovered() || response.has_focus() {
@@ -1280,4 +1292,52 @@ fn n_pages_with_hits(hits: &[SearchHit]) -> usize {
     pages.sort_unstable();
     pages.dedup();
     pages.len()
+}
+
+/// Whether the wheel zooms the page: the setting, swapped while the
+/// command key (Ctrl, or Cmd on a Mac) is held.
+fn wheel_zooms(setting: bool, command: bool) -> bool {
+    setting != command
+}
+
+/// This frame's wheel movement in points, both axes, straight from the
+/// wheel events. egui's own scroll delta is empty while Ctrl is held, as
+/// it turns the wheel into zoom. Shift turns a vertical wheel sideways.
+fn raw_wheel_delta(i: &egui::InputState, line_px: f32) -> Vec2 {
+    let mut sum = Vec2::ZERO;
+    for e in &i.events {
+        if let egui::Event::MouseWheel {
+            unit,
+            delta,
+            modifiers,
+            phase: egui::TouchPhase::Move,
+            ..
+        } = e
+        {
+            let d = match unit {
+                egui::MouseWheelUnit::Point => *delta,
+                egui::MouseWheelUnit::Line => *delta * line_px,
+                egui::MouseWheelUnit::Page => *delta * i.viewport_rect().height(),
+            };
+            sum += if modifiers.shift && d.x == 0.0 {
+                Vec2::new(d.y, 0.0)
+            } else {
+                d
+            };
+        }
+    }
+    sum
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::wheel_zooms;
+
+    #[test]
+    fn ctrl_swaps_the_wheel_setting() {
+        assert!(wheel_zooms(true, false));
+        assert!(!wheel_zooms(true, true));
+        assert!(!wheel_zooms(false, false));
+        assert!(wheel_zooms(false, true));
+    }
 }
