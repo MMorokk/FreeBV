@@ -25,13 +25,11 @@ impl FreeBv {
         };
         let mut open = true;
         let (mut save, mut delete, mut cancel) = (false, false, false);
-        // Before the text box sees them: Ctrl+Enter saves, Esc cancels.
-        let (ctrl_enter, esc) = ctx.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::COMMAND, Key::Enter),
-                i.consume_key(Modifiers::NONE, Key::Escape),
-            )
-        });
+        // Before the text box sees it: Ctrl+Enter saves. (Esc cancels, in
+        // `escape`.)
+        let ctrl_enter = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let save_tip =
+            ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter));
         let title = match &ed.target {
             Target::Board => "Note on the board".to_string(),
             t => format!(
@@ -79,7 +77,7 @@ impl FreeBv {
                     });
                 }
                 ui.horizontal(|ui| {
-                    save = ui.button("Save").on_hover_text("Ctrl+Enter").clicked();
+                    save = ui.button("Save").on_hover_text(&save_tip).clicked();
                     cancel = ui.button("Cancel").clicked();
                     attach = ui
                         .button("Attach photo…")
@@ -111,7 +109,7 @@ impl FreeBv {
             if let Some(id) = self.notes.editor.as_ref().and_then(|e| e.id) {
                 self.notes.delete(scene, id);
             }
-        } else if cancel || esc || !open {
+        } else if cancel || !open {
             self.notes.editor = None;
         }
     }
@@ -119,6 +117,7 @@ impl FreeBv {
     pub(super) fn about_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_about;
         egui::Window::new("About FreeBV")
+            .id(egui::Id::unique(frame::ABOUT_WINDOW))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -197,6 +196,18 @@ impl FreeBv {
         let Some((path, err)) = self.error.clone() else {
             return;
         };
+        // The newest recent board that is neither the one that failed nor
+        // the one already open.
+        let open_board = self.scene.as_ref().map(|s| s.path.as_path());
+        let last = self
+            .recent
+            .iter()
+            .find(|r| {
+                **r != path
+                    && Some(r.as_path()) != open_board
+                    && !r.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            })
+            .cloned();
         let mut open = true;
         let mut close = false;
         let name = path
@@ -223,16 +234,22 @@ impl FreeBv {
                         self.actions.push(Action::OpenDialog);
                         close = true;
                     }
-                    if !self.recent.is_empty() && ui.button("Open the last board").clicked() {
-                        self.actions.push(Action::Open(self.recent[0].clone()));
-                        close = true;
+                    if let Some(last) = &last {
+                        if ui
+                            .button("Open the last board")
+                            .on_hover_text(last.display().to_string())
+                            .clicked()
+                        {
+                            self.actions.push(Action::Open(last.clone()));
+                            close = true;
+                        }
                     }
                     if ui.button("Close").clicked() {
                         close = true;
                     }
                 });
             });
-        if !open || close || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !open || close {
             self.error = None;
         }
     }
@@ -293,7 +310,14 @@ impl FreeBv {
                 vec![
                     ("Click pin".into(), "Select its net"),
                     ("Click part".into(), "Select the part"),
-                    ("Ctrl/Shift+click".into(), "Add a part to the selection"),
+                    (
+                        format!(
+                            "{}/{}+click",
+                            ctx.format_modifiers(Modifiers::COMMAND),
+                            ctx.format_modifiers(Modifiers::SHIFT)
+                        ),
+                        "Add a part to the selection",
+                    ),
                     ("Right click".into(), "Find in schematic (Shift: menu)"),
                     k(Command::ClearSelection),
                     ("Up Down Enter".into(), "Pick a search result and jump"),
@@ -336,7 +360,7 @@ impl FreeBv {
                     }
                 });
             });
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !open {
             self.show_shortcuts = false;
         }
     }

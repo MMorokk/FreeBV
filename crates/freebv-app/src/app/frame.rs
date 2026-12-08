@@ -217,6 +217,7 @@ impl FreeBv {
         let ctx = ui.ctx().clone();
         let mut acts = Vec::new();
         self.sch.standalone = true;
+        self.sch_pane_rect = None;
         let sch = &mut self.sch;
         let settings = &mut self.settings.schematic;
         egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -306,6 +307,7 @@ impl FreeBv {
     pub(super) fn schematic_pane(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.sch.standalone = false;
+        self.sch_pane_rect = None;
         let s = &self.settings.schematic;
         // An empty pane only takes room from the board: show it once a PDF
         // is open (or opening). Schematic > Open PDF and the toolbar open one.
@@ -369,6 +371,7 @@ impl FreeBv {
                         .response
                 }
             };
+            self.sch_pane_rect = Some(resp.rect);
             // Remember the split for the next run.
             let frac = match settings.dock {
                 Dock::Bottom => resp.rect.height() / avail.height().max(1.0),
@@ -734,6 +737,16 @@ impl FreeBv {
             }
             return;
         }
+        // Esc closes the frontmost thing only; what it does not close is
+        // left for the key map (Clear selection).
+        let esc_reserved = match self.escape(ctx) {
+            Esc::NotPressed => false,
+            Esc::Used => {
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                false
+            }
+            Esc::Reserved => true,
+        };
         let keys = &self.settings.keys;
         let mut pressed = ctx.input_mut(|i| keys.pressed(i, true));
         let typing = ctx.egui_wants_keyboard_input();
@@ -747,6 +760,10 @@ impl FreeBv {
             if question {
                 pressed.push((Command::Help, false));
             }
+        }
+        if esc_reserved {
+            let esc = crate::keys::Binding::new(Modifiers::NONE, Key::Escape);
+            pressed.retain(|(c, _)| !keys.bindings(*c).contains(&esc));
         }
         let loaded = self.scene.is_some();
         // A value typed with the pointer over a net opens the quick entry
@@ -768,9 +785,14 @@ impl FreeBv {
         let s = &self.settings;
         let vp = self.active_vp.unwrap_or(self.main_vp).0;
         let hover = ctx.input(|i| i.pointer.hover_pos());
+        // The docked schematic pane has its own Home, zoom and panning:
+        // with the pointer over it, the board's view keys stay quiet.
+        let over_schematic = hover
+            .zip(self.sch_pane_rect)
+            .is_some_and(|(p, r)| r.contains(p));
         let mut acts = Vec::new();
         // Arrow keys pan; they are not remappable.
-        if loaded && !typing {
+        if loaded && !typing && !over_schematic {
             ctx.input(|i| {
                 let mult = if i.modifiers.shift {
                     s.pan_shift_multiplier
@@ -792,7 +814,7 @@ impl FreeBv {
             });
         }
         for (cmd, shift) in pressed {
-            if !loaded && !cmd.without_board() {
+            if (!loaded && !cmd.without_board()) || (over_schematic && cmd.board_view()) {
                 continue;
             }
             let zs = if shift {
@@ -805,7 +827,88 @@ impl FreeBv {
         self.actions.extend(acts);
     }
 
+    /// The one place Esc is handled. It closes the frontmost thing: a
+    /// modal prompt or error first, then the shortcuts sheet, then the
+    /// topmost window that closes on Esc. An open menu or popup keeps it
+    /// for egui. With nothing to close it is left for the key map.
+    pub(super) fn escape(&mut self, ctx: &egui::Context) -> Esc {
+        let pressed = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none()
+                )
+            })
+        });
+        if !pressed {
+            return Esc::NotPressed;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            return Esc::Reserved;
+        }
+        if self.notes.editor.is_some() {
+            self.notes.editor = None;
+        } else if self.readings_ui.quick.is_some() {
+            self.readings_ui.quick = None;
+        } else if self.key_prompt.is_some() {
+            self.key_prompt = None;
+        } else if self.error.is_some() {
+            self.error = None;
+        } else if self.crash_report.is_some() {
+            self.crash_report = None;
+        } else if self.show_shortcuts {
+            self.show_shortcuts = false;
+        } else {
+            let open = [
+                (self.search.open, SEARCH_WINDOW),
+                (self.multi.open, MULTISEARCH_WINDOW),
+                (self.show_about, ABOUT_WINDOW),
+            ];
+            let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+            let rank = |id: &str| {
+                let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id));
+                order.iter().position(|l| *l == layer)
+            };
+            let top = open
+                .iter()
+                .filter(|(o, _)| *o)
+                .max_by_key(|(_, id)| rank(id))
+                .map(|(_, id)| *id);
+            match top {
+                Some(SEARCH_WINDOW) => self.search.open = false,
+                Some(MULTISEARCH_WINDOW) => {
+                    self.multi.open = false;
+                    self.extra_parts.clear();
+                }
+                Some(_) => self.show_about = false,
+                None => return Esc::NotPressed,
+            }
+        }
+        Esc::Used
+    }
+
     // ------------------------------------------------------------- menu & bars
+}
+
+/// Ids of the windows Esc closes, to find the topmost.
+pub(super) const SEARCH_WINDOW: &str = "search-window";
+pub(super) const MULTISEARCH_WINDOW: &str = "multisearch-window";
+pub(super) const ABOUT_WINDOW: &str = "about-window";
+
+/// What [`FreeBv::escape`] did with this frame's Esc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Esc {
+    /// No Esc, or nothing for it to close: the key map gets it.
+    NotPressed,
+    /// It closed something and is consumed.
+    Used,
+    /// A menu or popup is open: egui closes it, and nothing else reacts.
+    Reserved,
 }
 
 /// What a built-in command does. `zoom` is the zoom factor per step and

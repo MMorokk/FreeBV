@@ -112,6 +112,24 @@ impl Command {
         matches!(self, Command::ZoomIn | Command::ZoomOut)
     }
 
+    /// Moves or changes the board view. These keys are left alone while
+    /// the pointer is over the schematic pane, which has its own.
+    pub fn board_view(self) -> bool {
+        matches!(
+            self,
+            Command::Fit
+                | Command::ZoomIn
+                | Command::ZoomOut
+                | Command::RotateLeft
+                | Command::RotateRight
+                | Command::Flip
+                | Command::FlipVertical
+                | Command::Mirror
+                | Command::Butterfly
+                | Command::Hidden
+        )
+    }
+
     /// Works without a board open.
     pub fn without_board(self) -> bool {
         matches!(
@@ -139,7 +157,16 @@ impl Command {
             Command::Jobs => vec![cmd(Key::J)],
             Command::Guides => vec![cmd(Key::G)],
             Command::Settings => vec![cmd(Key::Comma)],
-            Command::Screenshot => vec![cmd(Key::PrintScreen), plain(Key::F12)],
+            // Cmd+Shift+S everywhere (Print Screen is missing on Mac
+            // keyboards); F12 too where the system does not take it.
+            Command::Screenshot => {
+                let shot = Binding::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+                if cfg!(target_os = "macos") {
+                    vec![shot]
+                } else {
+                    vec![shot, plain(Key::F12)]
+                }
+            }
             Command::Help => vec![plain(Key::F1)],
             Command::Fit => vec![plain(Key::F), plain(Key::Home)],
             Command::ZoomIn => vec![plain(Key::Plus), plain(Key::Equals)],
@@ -354,6 +381,33 @@ impl KeyMap {
         self.bindings(cmd)
             .first()
             .map(|b| b.text(ctx))
+            .unwrap_or_default()
+    }
+
+    /// The bindings of `cmd` for running text, e.g. `Ctrl+F or /`; empty
+    /// when it has none.
+    pub fn hint(&self, ctx: &egui::Context, cmd: Command) -> String {
+        self.bindings(cmd)
+            .iter()
+            .map(|b| b.text(ctx))
+            .collect::<Vec<_>>()
+            .join(" or ")
+    }
+
+    /// `label (keys)` for a tooltip, or just `label` when `cmd` has no key.
+    pub fn tip(&self, ctx: &egui::Context, label: &str, cmd: Command) -> String {
+        match self.hint(ctx, cmd) {
+            k if k.is_empty() => label.to_string(),
+            k => format!("{label} ({k})"),
+        }
+    }
+
+    /// The first binding of `cmd` with Shift added (the large zoom step);
+    /// empty when it has none.
+    pub fn first_text_shifted(&self, ctx: &egui::Context, cmd: Command) -> String {
+        self.bindings(cmd)
+            .first()
+            .map(|b| Binding { shift: true, ..*b }.text(ctx))
             .unwrap_or_default()
     }
 

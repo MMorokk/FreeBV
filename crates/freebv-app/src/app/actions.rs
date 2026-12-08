@@ -60,8 +60,11 @@ impl FreeBv {
                 }
             }
             Action::SelectNet(net) => {
+                // A net on its own: a part left from before would show in
+                // the info panel as if it belonged to it.
                 self.sel.net = Some(net);
                 self.sel.pin = None;
+                self.sel.parts.clear();
                 self.push_history(HistoryItem::Net(net));
             }
             Action::SelectPart { part, add } => {
@@ -101,15 +104,26 @@ impl FreeBv {
             Action::ZoomNet(net) => {
                 let Some(scene) = &self.scene else { return };
                 let board = &scene.board;
-                let pins = &board.net(net).pins;
-                let Some(r) = Rect::from_points(pins.iter().map(|&p| board.pin(p).position)) else {
+                // Pins, and the vias and test points of the net: some nets
+                // have only those.
+                let pads: Vec<(Point, Side)> = (board.net(net).pins.iter())
+                    .map(|&p| (board.pin(p).position, board.pin(p).side))
+                    .chain(
+                        (board.vias.iter())
+                            .filter(|v| v.net == Some(net))
+                            .map(|v| (v.position, v.side)),
+                    )
+                    .chain(
+                        (board.nails.iter())
+                            .filter(|n| n.net == Some(net))
+                            .map(|n| (n.position, n.side)),
+                    )
+                    .collect();
+                let Some(r) = Rect::from_points(pads.iter().map(|(p, _)| *p)) else {
                     return;
                 };
-                let top = pins
-                    .iter()
-                    .filter(|&&p| board.pin(p).side != Side::Bottom)
-                    .count();
-                let side = if top * 2 >= pins.len() {
+                let top = pads.iter().filter(|(_, s)| *s != Side::Bottom).count();
+                let side = if top * 2 >= pads.len() {
                     Side::Top
                 } else {
                     Side::Bottom

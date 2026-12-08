@@ -21,6 +21,21 @@ impl FreeBv {
         let mut hover_net: Option<NetId> = None;
         let board_hover = self.hover_board;
         let has_sch = self.sch.is_open();
+        // The start hint names the keys as the key map and platform have them.
+        let start_hint = {
+            let ctx = ui.ctx();
+            let keys = &self.settings.keys;
+            let mut t = "Click a pin to select its net, or a part to see its details.".to_string();
+            let find = keys.hint(ctx, Command::Search);
+            if !find.is_empty() {
+                t += &format!(" {find} finds a part, net or pin.");
+            }
+            let help = keys.first_text(ctx, Command::Help);
+            if !help.is_empty() {
+                t += &format!(" {help} lists every shortcut.");
+            }
+            t
+        };
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading(scene.file_name());
@@ -294,7 +309,7 @@ impl FreeBv {
             }
 
             if self.sel.net.is_none() && self.sel.parts.is_empty() {
-                ui.label(RichText::new("Click a pin to select its net, or a part to see its details. Ctrl+F or / finds a part, net or pin. F1 lists every shortcut.").italics());
+                ui.label(RichText::new(&start_hint).italics());
                 ui.separator();
             }
 

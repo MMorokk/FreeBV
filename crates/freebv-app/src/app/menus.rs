@@ -50,8 +50,9 @@ impl FreeBv {
                     {
                         self.actions.push(Action::ShowGuides);
                     }
+                    // The list is pruned of missing files at start and when
+                    // one fails to open, not on every frame the menu shows.
                     ui.menu_button("Open recent", |ui| {
-                        self.prune_recent();
                         if self.recent.is_empty() {
                             ui.label("No recent files");
                         }
@@ -143,52 +144,58 @@ impl FreeBv {
                             acts.push(act);
                         }
                     };
-                    a(ui, "Fit board", "F / Home", Action::Fit);
-                    a(ui, "Zoom in", "+", Action::Zoom(self.settings.zoom_step));
-                    a(
-                        ui,
-                        "Zoom out",
-                        "-",
-                        Action::Zoom(1.0 / self.settings.zoom_step),
-                    );
+                    // Shortcut labels come from the key map, so they are
+                    // the keys that really do it.
+                    let keys = &self.settings.keys;
+                    let ctx = ui.ctx().clone();
+                    let k = |c: Command| keys.first_text(&ctx, c);
+                    let zs = self.settings.zoom_step;
+                    let zl = self.settings.zoom_step_large;
+                    a(ui, "Fit board", &keys.hint(&ctx, Command::Fit), Action::Fit);
+                    a(ui, "Zoom in", &k(Command::ZoomIn), Action::Zoom(zs));
+                    a(ui, "Zoom out", &k(Command::ZoomOut), Action::Zoom(1.0 / zs));
                     a(
                         ui,
                         "Zoom in (large)",
-                        "Shift++",
-                        Action::Zoom(self.settings.zoom_step_large),
+                        &keys.first_text_shifted(&ctx, Command::ZoomIn),
+                        Action::Zoom(zl),
                     );
                     a(
                         ui,
                         "Zoom out (large)",
-                        "Shift+-",
-                        Action::Zoom(1.0 / self.settings.zoom_step_large),
+                        &keys.first_text_shifted(&ctx, Command::ZoomOut),
+                        Action::Zoom(1.0 / zl),
                     );
                     ui.separator();
-                    a(ui, "Rotate left", "<", Action::Rotate(1));
-                    a(ui, "Rotate right", ">", Action::Rotate(-1));
+                    a(ui, "Rotate left", &k(Command::RotateLeft), Action::Rotate(1));
+                    a(ui, "Rotate right", &k(Command::RotateRight), Action::Rotate(-1));
                     a(
                         ui,
                         "Flip side (horizontal)",
-                        "Space",
+                        &k(Command::Flip),
                         Action::FlipSide(None),
                     );
-                    a(ui, "Flip vertical", "V", Action::FlipVertical);
-                    a(ui, "Mirror", "M", Action::Mirror);
+                    a(ui, "Flip vertical", &k(Command::FlipVertical), Action::FlipVertical);
+                    a(ui, "Mirror", &k(Command::Mirror), Action::Mirror);
                     a(
                         ui,
                         self.settings.hidden_mode.label(),
-                        "H",
+                        &k(Command::Hidden),
                         Action::CycleHidden,
                     );
+                    let butterfly_label = keys.tip(&ctx, "Butterfly view", Command::Butterfly);
+                    let trace_label =
+                        keys.tip(&ctx, "Follow the net across links", Command::TraceDepth);
+                    let lines_label = keys.tip(&ctx, "Net lines", Command::Constellation);
                     self.actions.extend(acts);
                     ui.separator();
                     let mut b = self.butterfly;
-                    if ui.checkbox(&mut b, "Butterfly view (B)").changed() {
+                    if ui.checkbox(&mut b, butterfly_label).changed() {
                         self.actions.push(Action::ToggleButterfly);
                     }
                     ui.menu_button("Net tracing", |ui| {
                         let t = &mut self.settings.trace;
-                        ui.label(RichText::new("Follow the net across links (T)").small());
+                        ui.label(RichText::new(&trace_label).small());
                         for (d, label) in [
                             (0, "Off: just the net"),
                             (1, "1 link"),
@@ -198,7 +205,7 @@ impl FreeBv {
                             ui.radio_value(&mut t.depth, d, label);
                         }
                         ui.separator();
-                        ui.label(RichText::new("Net lines (C)").small());
+                        ui.label(RichText::new(&lines_label).small());
                         for m in NetLines::ALL {
                             ui.radio_value(&mut t.lines, m, m.label());
                         }
@@ -275,7 +282,7 @@ impl FreeBv {
                         self.actions.push(Action::ShowMultisearch);
                     }
                     if ui
-                        .add(egui::Button::new("Clear selection").shortcut_text("Esc"))
+                        .add(egui::Button::new("Clear selection").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::ClearSelection)))
                         .clicked()
                     {
                         self.actions.push(Action::ClearSelection);
@@ -389,7 +396,7 @@ impl FreeBv {
                 });
                 ui.menu_button("Help", |ui| {
                     if ui
-                        .add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1"))
+                        .add(egui::Button::new("Keyboard shortcuts").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Help)))
                         .clicked()
                     {
                         self.actions.push(Action::ShowShortcuts);
@@ -416,73 +423,96 @@ impl FreeBv {
                 acts.push(act);
             }
         }
+        // Tooltips name the keys the key map really has, as the platform
+        // writes them (Ctrl+O, ⌘O).
+        let ctx = ui.ctx().clone();
+        let keys = &self.settings.keys;
+        let tip = |label: &str, cmd: Command| keys.tip(&ctx, label, cmd);
         tool(
             &mut acts,
             ui,
             Icon::Open,
-            "Open board (Ctrl+O)",
+            &tip("Open board", Command::Open),
             Action::OpenDialog,
         );
+        let zs = self.settings.zoom_step;
         ui.add_enabled_ui(loaded, |ui| {
             tool(
                 &mut acts,
                 ui,
                 Icon::Search,
-                "Find part, net or pin (Ctrl+F or /)",
+                &tip("Find part, net or pin", Command::Search),
                 Action::ShowSearch,
             );
             ui.separator();
-            tool(&mut acts, ui, Icon::Fit, "Fit board (F)", Action::Fit);
+            tool(
+                &mut acts,
+                ui,
+                Icon::Fit,
+                &tip("Fit board", Command::Fit),
+                Action::Fit,
+            );
             tool(
                 &mut acts,
                 ui,
                 Icon::ZoomIn,
-                "Zoom in (+)",
-                Action::Zoom(self.settings.zoom_step_large),
+                &tip("Zoom in", Command::ZoomIn),
+                Action::Zoom(zs),
             );
             tool(
                 &mut acts,
                 ui,
                 Icon::ZoomOut,
-                "Zoom out (-)",
-                Action::Zoom(1.0 / self.settings.zoom_step_large),
+                &tip("Zoom out", Command::ZoomOut),
+                Action::Zoom(1.0 / zs),
             );
             tool(
                 &mut acts,
                 ui,
                 Icon::RotateLeft,
-                "Rotate left (,)",
+                &tip("Rotate left", Command::RotateLeft),
                 Action::Rotate(1),
             );
             tool(
                 &mut acts,
                 ui,
                 Icon::RotateRight,
-                "Rotate right (.)",
+                &tip("Rotate right", Command::RotateRight),
                 Action::Rotate(-1),
             );
             ui.separator();
+            let flip_keys = match keys.hint(&ctx, Command::Flip) {
+                k if k.is_empty() => "middle click".to_string(),
+                k => format!("{k}, middle click"),
+            };
             tool(
                 &mut acts,
                 ui,
                 Icon::FlipSide,
-                "Flip to the other side (Space, middle click)",
+                &format!("Flip to the other side ({flip_keys})"),
                 Action::FlipSide(None),
             );
             tool(
                 &mut acts,
                 ui,
                 Icon::FlipVertical,
-                "Flip vertical (V)",
+                &tip("Flip vertical", Command::FlipVertical),
                 Action::FlipVertical,
             );
-            if toggle(ui, Icon::Mirror, "Mirror (M)", self.cam.mirror).clicked() {
+            if toggle(
+                ui,
+                Icon::Mirror,
+                &tip("Mirror", Command::Mirror),
+                self.cam.mirror,
+            )
+            .clicked()
+            {
                 acts.push(Action::Mirror);
             }
             if toggle(
                 ui,
                 Icon::Butterfly,
-                "Butterfly: both sides at once (B)",
+                &tip("Butterfly: both sides at once", Command::Butterfly),
                 self.butterfly,
             )
             .clicked()
@@ -495,13 +525,11 @@ impl FreeBv {
                 HiddenMode::ShownInactive => Icon::ShownInactive,
                 HiddenMode::ShownActive => Icon::ShownActive,
             };
-            if button(
-                ui,
-                hidden_icon,
-                &format!("{} (H to change)", self.settings.hidden_mode.label()),
-            )
-            .clicked()
-            {
+            let hidden_tip = match keys.first_text(&ctx, Command::Hidden) {
+                k if k.is_empty() => self.settings.hidden_mode.label().to_string(),
+                k => format!("{} ({k} to change)", self.settings.hidden_mode.label()),
+            };
+            if button(ui, hidden_icon, &hidden_tip).clicked() {
                 acts.push(Action::CycleHidden);
             }
             ui.separator();
@@ -537,7 +565,11 @@ impl FreeBv {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add(egui::Button::new(RichText::new("?").strong()).frame_when_inactive(false))
-                .on_hover_text("Keyboard shortcuts (F1)")
+                .on_hover_text(self.settings.keys.tip(
+                    ui.ctx(),
+                    "Keyboard shortcuts",
+                    Command::Help,
+                ))
                 .clicked()
             {
                 acts.push(Action::ShowShortcuts);
