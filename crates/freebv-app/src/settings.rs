@@ -488,6 +488,8 @@ pub struct SchematicSettings {
     /// Right click on a part or pin searches the schematic (Shift+right
     /// click for the menu). Off: right click always opens the menu.
     pub right_click_search: bool,
+    /// Mark a picked name with a steady highlight instead of a blink.
+    pub reduce_motion: bool,
     /// Schematic chosen for each board, by board path.
     pub per_board: std::collections::BTreeMap<String, std::path::PathBuf>,
 }
@@ -510,6 +512,7 @@ impl Default for SchematicSettings {
             variants: true,
             auto_load: true,
             right_click_search: true,
+            reduce_motion: false,
             per_board: Default::default(),
         }
     }

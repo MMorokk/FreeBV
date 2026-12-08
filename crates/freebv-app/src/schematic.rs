@@ -30,6 +30,12 @@ const DETAIL_DELAY: f64 = 0.12;
 const FLASH_SECONDS: f64 = 1.2;
 /// Page area (points) shown around a hit when zooming to it.
 const HIT_VIEW_PT: f32 = 160.0;
+/// Toolbar button size: at least 24×24 to hit.
+const BUTTON_SIZE: Vec2 = Vec2::new(28.0, 26.0);
+/// Width of the search field.
+const SEARCH_WIDTH: f32 = 150.0;
+/// Pane width from which the search field shares the toolbar row.
+const ONE_ROW_WIDTH: f32 = 600.0;
 
 /// What the pane asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +113,8 @@ pub struct SchematicPane {
     pub variant: Option<String>,
     /// A search asked for before the text was ready.
     pending_search: Option<(String, String)>,
+    /// The last query searched for, for "No matches for …".
+    last_query: String,
     /// Where to go once the document has opened (Part Find hits).
     pending_goto: Option<(usize, PRect)>,
     flash: Option<(usize, PRect, f64)>,
@@ -143,6 +151,7 @@ impl Default for SchematicPane {
             source: String::new(),
             variant: None,
             pending_search: None,
+            last_query: String::new(),
             pending_goto: None,
             flash: None,
             hover: None,
@@ -223,6 +232,7 @@ impl SchematicPane {
         self.note_mode = false;
         self.error = None;
         self.hits.clear();
+        self.last_query.clear();
         self.pending_search = None;
         self.pending_goto = None;
     }
@@ -335,6 +345,7 @@ impl SchematicPane {
     pub fn search(&mut self, query: &str, source: &str, s: &SchematicSettings) {
         self.query = query.to_string();
         self.source = source.to_string();
+        self.last_query = query.to_string();
         let Some(text) = self.text().cloned() else {
             self.pending_search = Some((query.to_string(), source.to_string()));
             self.hits.clear();
@@ -497,157 +508,38 @@ impl SchematicPane {
         popped: bool,
         acts: &mut Vec<SchAction>,
     ) {
-        ui.horizontal(|ui| {
-            let tip = if self.standalone {
-                "Open another PDF"
-            } else {
-                "Open a schematic for this board"
-            };
-            if ui.button("Open PDF…").on_hover_text(tip).clicked() {
-                acts.push(SchAction::OpenDialog);
-            }
-            let standalone = self.standalone;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if standalone {
-                    self.options_button(ui, s);
-                    return;
-                }
-                let (label, tip) = if popped {
-                    ("Dock", "Put the schematic back in the main window")
-                } else {
-                    ("Pop out", "Show the schematic in its own window")
-                };
-                if ui.button(label).on_hover_text(tip).clicked() {
-                    s.popped_out = !popped;
-                }
-                if !popped {
-                    egui::ComboBox::from_id_salt("sch-dock")
-                        .selected_text(s.dock.label())
-                        .width(70.0)
-                        .show_ui(ui, |ui| {
-                            for d in Dock::ALL {
-                                ui.selectable_value(&mut s.dock, d, d.label());
-                            }
-                        })
-                        .response
-                        .on_hover_text("Where the pane docks");
-                }
-                self.options_button(ui, s);
-            });
-        });
-        if let Some(path) = &self.path {
-            ui.add(egui::Label::new(RichText::new(self.file_name()).strong()).truncate())
-                .on_hover_text(path.display().to_string());
-        }
         if self.doc.is_none() {
+            // Nothing to navigate yet: the page area offers Open PDF.
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.more_menu(ui, s, popped, acts);
+                });
+            });
             return;
         }
+        // One row when the pane is wide enough, else search on a row of
+        // its own.
+        let one_row = ui.available_width() >= ONE_ROW_WIDTH;
         ui.horizontal(|ui| {
-            let n = self.page_count();
-            if ui
-                .add_enabled(self.page > 0, egui::Button::new("<"))
-                .on_hover_text("Previous page (PgUp)")
-                .clicked()
-            {
-                self.set_page(self.page.saturating_sub(1));
+            self.view_controls(ui, s);
+            if one_row {
+                ui.add_space(6.0);
+                self.search_controls(ui, s);
             }
-            let mut p = self.page + 1;
-            let r = ui.add(
-                egui::DragValue::new(&mut p)
-                    .range(1..=n.max(1))
-                    .suffix(format!(" / {n}")),
-            );
-            if r.changed() {
-                self.set_page(p.saturating_sub(1));
-            }
-            if ui
-                .add_enabled(self.page + 1 < n, egui::Button::new(">"))
-                .on_hover_text("Next page (PgDn)")
-                .clicked()
-            {
-                self.set_page(self.page + 1);
-            }
-            ui.separator();
-            ui.toggle_value(&mut self.note_mode, "Add note")
-                .on_hover_text("Draw a rectangle on the page to add a note there");
-            if ui.button("Fit").on_hover_text("Fit the page").clicked() {
-                self.fit_page();
-            }
-            if ui
-                .button("Width")
-                .on_hover_text("Fit the page width")
-                .clicked()
-            {
-                self.fit_width();
-            }
-            if ui.button("+").clicked() {
-                self.zoom_by(s.zoom_rate * s.zoom_rate, None);
-            }
-            if ui.button("-").clicked() {
-                self.zoom_by(1.0 / (s.zoom_rate * s.zoom_rate), None);
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.more_menu(ui, s, popped, acts);
+            });
         });
-        ui.horizontal(|ui| {
-            let te = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search the schematic")
-                    .desired_width(150.0),
-            );
-            if self.focus_query {
-                te.request_focus();
-                self.focus_query = false;
-            }
-            let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            if enter || ui.button("Find").clicked() {
-                let q = self.query.clone();
-                if enter && q == self.source && !self.hits.is_empty() {
-                    self.next_hit(s);
-                } else {
-                    self.search(&q, &q, s);
-                }
-                if enter {
-                    te.request_focus();
-                }
-            }
-            let n = self.hits.len();
-            if ui
-                .add_enabled(n > 1, egui::Button::new("Prev"))
-                .on_hover_text("Previous hit (Shift+F3)")
-                .clicked()
-            {
-                self.prev_hit(s);
-            }
-            if ui
-                .add_enabled(n > 1, egui::Button::new("Next"))
-                .on_hover_text("Next hit (F3)")
-                .clicked()
-            {
-                self.next_hit(s);
-            }
-            if n > 0 {
-                ui.label(format!("{} / {n}", self.current + 1));
-            } else if !self.source.is_empty() && self.pending_search.is_none() {
-                ui.label(RichText::new("no hits").italics());
-            }
-        });
-        if let Some(doc) = &self.doc {
-            if doc.text.is_none() && doc.progress.1 > 0 {
-                ui.label(
-                    RichText::new(format!(
-                        "Reading text: page {} of {}",
-                        doc.progress.0, doc.progress.1
-                    ))
-                    .small(),
-                );
+        if !one_row {
+            ui.horizontal(|ui| self.search_controls(ui, s));
+        }
+        if !popped {
+            if let Some(path) = &self.path {
+                ui.add(egui::Label::new(RichText::new(self.file_name()).small().weak()).truncate())
+                    .on_hover_text(path.display().to_string());
             }
         }
-        if let Some(v) = &self.variant {
-            ui.label(
-                RichText::new(format!("{} not found as is; showing {v}", self.source))
-                    .small()
-                    .italics(),
-            );
-        }
+        self.search_status(ui);
         if self.hits.len() > 1 {
             let pages = n_pages_with_hits(&self.hits);
             egui::CollapsingHeader::new(format!(
@@ -675,15 +567,241 @@ impl SchematicPane {
         }
     }
 
-    /// The Options menu is full of checkboxes, a slider and a combo box, so
-    /// it stays open while they are used and closes on a click outside it.
-    fn options_button(&mut self, ui: &mut egui::Ui, s: &mut SchematicSettings) {
-        egui::containers::menu::MenuButton::new("Options")
-            .config(
-                egui::containers::menu::MenuConfig::new()
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+    /// Previous/next page, the page field, zoom and fit, and note mode.
+    fn view_controls(&mut self, ui: &mut egui::Ui, s: &SchematicSettings) {
+        let n = self.page_count();
+        if glyph_button(ui, Glyph::Prev, "Previous page (PgUp)", self.page > 0).clicked() {
+            self.set_page(self.page.saturating_sub(1));
+        }
+        let mut p = self.page + 1;
+        let r = ui
+            .add_enabled(
+                n > 0,
+                egui::DragValue::new(&mut p)
+                    .range(1..=n.max(1))
+                    .suffix(format!(" / {n}")),
             )
-            .ui(ui, |ui| self.options_menu(ui, s));
+            .on_hover_text("Page: drag or type a number");
+        if r.changed() {
+            self.set_page(p.saturating_sub(1));
+        }
+        if glyph_button(ui, Glyph::Next, "Next page (PgDn)", self.page + 1 < n).clicked() {
+            self.set_page(self.page + 1);
+        }
+        ui.add_space(6.0);
+        let has_page = n > 0;
+        if glyph_button(ui, Glyph::ZoomOut, "Zoom out", has_page).clicked() {
+            self.zoom_by(1.0 / (s.zoom_rate * s.zoom_rate), None);
+        }
+        if glyph_button(ui, Glyph::ZoomIn, "Zoom in", has_page).clicked() {
+            self.zoom_by(s.zoom_rate * s.zoom_rate, None);
+        }
+        if glyph_button(ui, Glyph::FitPage, "Fit the page (Home)", has_page).clicked() {
+            self.fit_page();
+        }
+        if glyph_button(ui, Glyph::FitWidth, "Fit the page width", has_page).clicked() {
+            self.fit_width();
+        }
+        ui.add_space(6.0);
+        let tip = if self.note_mode {
+            "Drawing a note: drag a rectangle on the page (click to cancel)"
+        } else {
+            "Add a note: drag a rectangle on the page"
+        };
+        if glyph_toggle(ui, Glyph::Note, tip, has_page, self.note_mode).clicked() {
+            self.note_mode = !self.note_mode;
+        }
+    }
+
+    /// The search field, the hit count and previous/next hit.
+    fn search_controls(&mut self, ui: &mut egui::Ui, s: &SchematicSettings) {
+        let te = ui.add(
+            egui::TextEdit::singleline(&mut self.query)
+                .hint_text("Find in schematic")
+                .desired_width(SEARCH_WIDTH)
+                .margin(egui::Margin {
+                    left: 22,
+                    right: 6,
+                    top: 3,
+                    bottom: 3,
+                }),
+        );
+        let icon = ScreenRect::from_center_size(
+            te.rect.left_center() + Vec2::new(12.0, 0.0),
+            Vec2::splat(11.0),
+        );
+        magnifier(
+            ui.painter(),
+            icon,
+            Stroke::new(1.3, ui.visuals().weak_text_color()),
+        );
+        if self.focus_query {
+            te.request_focus();
+            self.focus_query = false;
+        }
+        let enter = te.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if enter {
+            let q = self.query.trim().to_string();
+            if q.is_empty() {
+                self.clear_search();
+            } else if q == self.source && !self.hits.is_empty() {
+                self.next_hit(s);
+            } else {
+                self.search(&q, &q, s);
+            }
+            te.request_focus();
+        }
+        let n = self.hits.len();
+        let (count, tip) = if n > 0 {
+            (
+                format!("{} of {n}", self.current + 1),
+                "Hit shown of all hits",
+            )
+        } else if self.pending_search.is_some() {
+            (String::new(), "")
+        } else if self.no_matches() {
+            ("0 of 0".to_string(), "No matches")
+        } else {
+            (String::new(), "")
+        };
+        if self.pending_search.is_some() {
+            ui.add(egui::Spinner::new().size(14.0))
+                .on_hover_text("Searching once the text is ready");
+        } else if !count.is_empty() {
+            ui.label(RichText::new(count).monospace().weak())
+                .on_hover_text(tip);
+        }
+        if glyph_button(ui, Glyph::Up, "Previous hit (Shift+F3)", n > 1).clicked() {
+            self.prev_hit(s);
+        }
+        if glyph_button(ui, Glyph::Down, "Next hit (F3)", n > 1).clicked() {
+            self.next_hit(s);
+        }
+    }
+
+    /// A search was run and found nothing.
+    fn no_matches(&self) -> bool {
+        self.hits.is_empty()
+            && self.pending_search.is_none()
+            && !self.last_query.is_empty()
+            && self.text().is_some()
+    }
+
+    fn clear_search(&mut self) {
+        self.hits.clear();
+        self.current = 0;
+        self.variant = None;
+        self.source.clear();
+        self.last_query.clear();
+        self.pending_search = None;
+    }
+
+    /// One line on the search under the toolbar: waiting for the text, no
+    /// matches, a variant shown instead, or the text still being read.
+    fn search_status(&self, ui: &mut egui::Ui) {
+        let progress = self
+            .doc
+            .as_ref()
+            .filter(|d| d.text.is_none())
+            .map(|d| d.progress);
+        let pages = match progress {
+            Some((d, t)) if t > 0 => format!(" ({d}/{t} pages)"),
+            _ => String::new(),
+        };
+        if self.pending_search.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(format!("Searching once text is ready…{pages}")).small());
+            });
+        } else if self.no_matches() {
+            ui.label(
+                RichText::new(format!(
+                    "No matches for \u{201c}{}\u{201d}",
+                    self.last_query
+                ))
+                .small()
+                .color(ui.visuals().warn_fg_color),
+            );
+        } else if let Some(v) = &self.variant {
+            ui.label(
+                RichText::new(format!("{} not found as is; showing {v}", self.source))
+                    .small()
+                    .italics(),
+            );
+        } else if progress.is_some() && !pages.is_empty() {
+            ui.label(
+                RichText::new(format!("Reading text…{pages}"))
+                    .small()
+                    .weak(),
+            );
+        }
+    }
+
+    /// The "…" menu: Open PDF, where the pane goes, the options, Part Find
+    /// and Close. It is full of checkboxes, a slider and a combo box, so it
+    /// stays open while they are used and closes on a click outside it.
+    fn more_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &mut SchematicSettings,
+        popped: bool,
+        acts: &mut Vec<SchAction>,
+    ) {
+        let (resp, _) = egui::containers::menu::MenuButton::from_button(
+            egui::Button::new("")
+                .frame_when_inactive(false)
+                .min_size(BUTTON_SIZE),
+        )
+        .config(
+            egui::containers::menu::MenuConfig::new()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        )
+        .ui(ui, |ui| self.more_menu_items(ui, s, popped, acts));
+        let col = ui.style().interact(&resp).fg_stroke.color;
+        paint_glyph(ui.painter(), resp.rect.shrink(6.0), Glyph::More, col);
+        resp.on_hover_text("Open PDF, dock position and options");
+    }
+
+    fn more_menu_items(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &mut SchematicSettings,
+        popped: bool,
+        acts: &mut Vec<SchAction>,
+    ) {
+        let tip = if self.standalone {
+            "Open another PDF"
+        } else {
+            "Open a schematic for this board"
+        };
+        if ui.button("Open PDF…").on_hover_text(tip).clicked() {
+            acts.push(SchAction::OpenDialog);
+            ui.close();
+        }
+        if !self.standalone {
+            let (label, tip) = if popped {
+                (
+                    "Dock in main window",
+                    "Put the schematic back in the main window",
+                )
+            } else {
+                ("Pop out", "Show the schematic in its own window")
+            };
+            if ui.button(label).on_hover_text(tip).clicked() {
+                s.popped_out = !popped;
+                ui.close();
+            }
+            if !popped {
+                ui.horizontal(|ui| {
+                    ui.label("Dock");
+                    for d in Dock::ALL {
+                        ui.radio_value(&mut s.dock, d, d.label());
+                    }
+                });
+            }
+        }
+        ui.separator();
+        self.options_menu(ui, s);
     }
 
     fn options_menu(&mut self, ui: &mut egui::Ui, s: &mut SchematicSettings) {
@@ -694,6 +812,8 @@ impl SchematicPane {
             ui.radio_value(&mut s.hit_style, HitStyle::Filled, "Filled");
             ui.radio_value(&mut s.hit_style, HitStyle::Outline, "Outline");
         });
+        ui.checkbox(&mut s.reduce_motion, "Reduce motion")
+            .on_hover_text("Mark a picked name with a steady highlight instead of a blink");
         ui.separator();
         ui.checkbox(&mut s.wheel_zooms, "Wheel zooms (Ctrl+wheel scrolls)");
         ui.horizontal(|ui| {
@@ -743,17 +863,24 @@ impl SchematicPane {
         let Some(doc) = &self.doc else {
             let msg = match &self.error {
                 Some(e) => e.clone(),
-                None => "No schematic.\n\nOpen a PDF with the button above, or from the\n\
-                         Schematic menu. A PDF named like the board opens by itself."
-                    .to_string(),
+                None => "No schematic.\n\nA PDF named like the board opens by itself.".to_string(),
             };
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                msg,
-                egui::FontId::proportional(14.0),
-                ui.visuals().weak_text_color(),
+            let weak = ui.visuals().weak_text_color();
+            let mut inner = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink(16.0))
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
             );
+            inner.add_space((rect.height() / 2.0 - 60.0).max(0.0));
+            inner.label(RichText::new(msg).size(14.0).color(weak));
+            inner.add_space(10.0);
+            if inner
+                .button("Open PDF…")
+                .on_hover_text("Open a schematic PDF")
+                .clicked()
+            {
+                acts.push(SchAction::OpenDialog);
+            }
             return;
         };
         let Some(size) = doc.pages.get(self.page).copied() else {
@@ -1054,8 +1181,9 @@ impl SchematicPane {
             if t > 1.0 {
                 self.flash = None;
             } else if page == self.page {
-                // Blink three times.
-                let on = ((t * 6.0) as u32).is_multiple_of(2);
+                // Blink three times, or stay lit with Reduce Motion.
+                let steady = s.reduce_motion || ui.style().animation_time <= 0.0;
+                let on = steady || ((t * 6.0) as u32).is_multiple_of(2);
                 if on {
                     let sr = self.rect_to_screen(&r.expand(1.5));
                     painter.rect_filled(sr, 2.0, {
@@ -1069,7 +1197,14 @@ impl SchematicPane {
                         egui::StrokeKind::Outside,
                     );
                 }
-                ui.ctx().request_repaint();
+                if steady {
+                    // Only the moment the highlight goes away.
+                    let left = (1.0 - t as f64) * FLASH_SECONDS;
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs_f64(left + 0.01));
+                } else {
+                    ui.ctx().request_repaint();
+                }
             }
         }
         if let Some(e) = &self.error {
@@ -1252,6 +1387,187 @@ impl SchematicPane {
             }
         }
         self.part_find.open = open;
+    }
+}
+
+/// The pane's toolbar icons, drawn with the painter like `crate::icons`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Glyph {
+    Prev,
+    Next,
+    Up,
+    Down,
+    ZoomIn,
+    ZoomOut,
+    FitPage,
+    FitWidth,
+    Note,
+    More,
+}
+
+/// A toolbar icon button; greyed out and inert when not `enabled`.
+fn glyph_button(ui: &mut egui::Ui, g: Glyph, tip: &str, enabled: bool) -> egui::Response {
+    glyph_toggle(ui, g, tip, enabled, false)
+}
+
+/// A toolbar icon button that shows whether its mode is `on`.
+fn glyph_toggle(ui: &mut egui::Ui, g: Glyph, tip: &str, enabled: bool, on: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(BUTTON_SIZE, Sense::click());
+        let resp = resp.on_hover_text(tip).on_disabled_hover_text(tip);
+        if ui.is_rect_visible(rect) {
+            let v = ui.style().interact(&resp);
+            let mut col = v.fg_stroke.color;
+            if on {
+                let sel = ui.visuals().selection;
+                ui.painter().rect(
+                    rect,
+                    5.0,
+                    sel.bg_fill,
+                    Stroke::new(1.0, sel.stroke.color.gamma_multiply(0.5)),
+                    egui::StrokeKind::Inside,
+                );
+                col = sel.stroke.color;
+            } else if enabled && (resp.hovered() || resp.is_pointer_button_down_on()) {
+                ui.painter().rect(
+                    rect,
+                    4.0,
+                    v.weak_bg_fill,
+                    v.bg_stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            paint_glyph(ui.painter(), rect.shrink(6.0), g, col);
+        }
+        resp
+    })
+    .inner
+}
+
+fn magnifier(p: &egui::Painter, r: ScreenRect, s: Stroke) -> (Pos2, f32) {
+    let c = r.min + Vec2::new(r.width() * 0.42, r.height() * 0.42);
+    let rad = r.width().min(r.height()) * 0.34;
+    p.circle_stroke(c, rad, s);
+    let a = c + Vec2::splat(rad * 0.72);
+    p.line_segment([a, r.max], Stroke::new(s.width + 0.6, s.color));
+    (c, rad)
+}
+
+fn paint_glyph(p: &egui::Painter, r: ScreenRect, g: Glyph, col: Color32) {
+    use egui::{pos2, Shape};
+    let s = Stroke::new(1.5, col);
+    let c = r.center();
+    let chevron = |pts: [Pos2; 3]| {
+        p.add(Shape::line(pts.to_vec(), Stroke::new(1.8, col)));
+    };
+    let (h, w) = (3.5, 3.0);
+    match g {
+        Glyph::Prev => chevron([
+            pos2(c.x + w / 2.0, c.y - h),
+            pos2(c.x - w / 2.0, c.y),
+            pos2(c.x + w / 2.0, c.y + h),
+        ]),
+        Glyph::Next => chevron([
+            pos2(c.x - w / 2.0, c.y - h),
+            pos2(c.x + w / 2.0, c.y),
+            pos2(c.x - w / 2.0, c.y + h),
+        ]),
+        Glyph::Up => chevron([
+            pos2(c.x - h, c.y + w / 2.0),
+            pos2(c.x, c.y - w / 2.0),
+            pos2(c.x + h, c.y + w / 2.0),
+        ]),
+        Glyph::Down => chevron([
+            pos2(c.x - h, c.y - w / 2.0),
+            pos2(c.x, c.y + w / 2.0),
+            pos2(c.x + h, c.y - w / 2.0),
+        ]),
+        Glyph::ZoomIn | Glyph::ZoomOut => {
+            let (mc, rad) = magnifier(p, r, s);
+            let k = rad * 0.55;
+            p.line_segment([mc - Vec2::new(k, 0.0), mc + Vec2::new(k, 0.0)], s);
+            if g == Glyph::ZoomIn {
+                p.line_segment([mc - Vec2::new(0.0, k), mc + Vec2::new(0.0, k)], s);
+            }
+        }
+        Glyph::FitPage => {
+            // Four corners around a page.
+            let l = 4.0;
+            for (corner, dx, dy) in [
+                (r.left_top(), 1.0, 1.0),
+                (r.right_top(), -1.0, 1.0),
+                (r.left_bottom(), 1.0, -1.0),
+                (r.right_bottom(), -1.0, -1.0),
+            ] {
+                p.add(Shape::line(
+                    vec![
+                        corner + Vec2::new(dx * l, 0.0),
+                        corner,
+                        corner + Vec2::new(0.0, dy * l),
+                    ],
+                    s,
+                ));
+            }
+            p.rect_stroke(
+                ScreenRect::from_center_size(c, Vec2::new(r.width() * 0.4, r.height() * 0.5)),
+                1.0,
+                s,
+                egui::StrokeKind::Middle,
+            );
+        }
+        Glyph::FitWidth => {
+            // A two-way arrow between two edges.
+            p.line_segment([r.left_top(), r.left_bottom()], s);
+            p.line_segment([r.right_top(), r.right_bottom()], s);
+            let (a, b) = (pos2(r.left() + 3.0, c.y), pos2(r.right() - 3.0, c.y));
+            p.line_segment([a, b], s);
+            for (tip, d) in [(a, 1.0), (b, -1.0)] {
+                p.add(Shape::convex_polygon(
+                    vec![
+                        tip,
+                        tip + Vec2::new(d * 3.5, -3.0),
+                        tip + Vec2::new(d * 3.5, 3.0),
+                    ],
+                    col,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        Glyph::Note => {
+            // A note with a folded corner.
+            let f = 4.5;
+            let n = ScreenRect::from_center_size(c, Vec2::new(r.height(), r.height()));
+            p.add(Shape::closed_line(
+                vec![
+                    n.left_top(),
+                    pos2(n.right() - f, n.top()),
+                    pos2(n.right(), n.top() + f),
+                    n.right_bottom(),
+                    n.left_bottom(),
+                ],
+                s,
+            ));
+            p.add(Shape::line(
+                vec![
+                    pos2(n.right() - f, n.top()),
+                    pos2(n.right() - f, n.top() + f),
+                    pos2(n.right(), n.top() + f),
+                ],
+                Stroke::new(1.0, col),
+            ));
+            for i in 0..2 {
+                let y = n.top() + 6.5 + i as f32 * 3.0;
+                p.line_segment(
+                    [pos2(n.left() + 2.5, y), pos2(n.right() - 2.5, y)],
+                    Stroke::new(1.0, col),
+                );
+            }
+        }
+        Glyph::More => {
+            for dx in [-5.0, 0.0, 5.0] {
+                p.circle_filled(c + Vec2::new(dx, 0.0), 1.6, col);
+            }
+        }
     }
 }
 
