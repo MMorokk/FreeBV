@@ -115,7 +115,9 @@ impl FreeBv {
                     let p = scene.board.pin(pin);
                     if nc(p.net) {
                         // Unclickable.
-                    } else if muted(p.net) {
+                    } else if muted(p.net) || add {
+                        // Ctrl/Shift+click adds (or removes) the pin's
+                        // part, as on the part itself.
                         self.actions.push(Action::SelectPart { part: p.part, add });
                     } else {
                         self.actions.push(Action::SelectPin(pin));

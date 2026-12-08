@@ -282,6 +282,11 @@ pub struct FreeBv {
     pub sch: SchematicPane,
     /// A schematic to open on the next frame (needs the egui context).
     pending_schematic: Option<PathBuf>,
+    /// Where the docked schematic pane was last frame, so board keys skip
+    /// it while the pointer is over it.
+    sch_pane_rect: Option<ScreenRect>,
+    /// Settings > Restore defaults asks before resetting.
+    confirm_restore: bool,
     /// Set by tests and headless runs: never open native dialogs.
     pub headless: bool,
     show_shortcuts: bool,
@@ -394,6 +399,8 @@ impl Default for FreeBv {
             hover_since: None,
             sch: SchematicPane::default(),
             pending_schematic: None,
+            sch_pane_rect: None,
+            confirm_restore: false,
             headless: false,
             show_shortcuts: false,
             key_capture: None,
@@ -460,7 +467,9 @@ fn load_photos(path: &Path) -> [Option<ColorImage>; 2] {
         for ext in ["jpg", "jpeg", "png"] {
             let p = dir.join(format!("{stem}-{suffix}.{ext}"));
             if p.is_file() {
-                let img = image::open(&p).ok()?.to_rgba8();
+                // A file that does not decode does not hide the next one.
+                let Ok(img) = image::open(&p) else { continue };
+                let img = img.to_rgba8();
                 let size = [img.width() as usize, img.height() as usize];
                 return Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()));
             }

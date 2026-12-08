@@ -17,17 +17,31 @@ impl FreeBv {
         let mut acts = Vec::new();
         let mut preview: Option<Hit> = None;
         let st = &mut self.search;
-        let (up, down, enter, esc) = ctx.input(|i| {
-            (
-                i.key_pressed(Key::ArrowUp),
-                i.key_pressed(Key::ArrowDown),
-                i.key_pressed(Key::Enter),
-                i.key_pressed(Key::Escape),
-            )
-        });
+        // Up, Down and Enter belong to the search only while one of its
+        // boxes has the keyboard: taken here so nothing else sees them.
+        // (Esc is handled in `escape`.)
+        let focused = ctx.memory(|m| m.focused());
+        let typing_in = (0..st.columns).find(|&c| focused == Some(query_id(c)));
+        let (up, down, enter) = match typing_in {
+            Some(c) => {
+                if st.active != c {
+                    st.active = c;
+                    st.cursor = 0;
+                }
+                ctx.input_mut(|i| {
+                    (
+                        i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                        i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                        i.consume_key(Modifiers::NONE, Key::Enter),
+                    )
+                })
+            }
+            None => (false, false, false),
+        };
         // Top left of the board, away from where a result is zoomed to.
         let at = self.main_vp.0.left_top() + Vec2::new(12.0, 12.0);
         egui::Window::new("Find part, net or pin")
+            .id(egui::Id::unique(frame::SEARCH_WINDOW))
             .open(&mut open)
             .default_pos(at)
             .default_width(400.0)
@@ -37,6 +51,7 @@ impl FreeBv {
                 ui.columns(st.columns, |cols| {
                     for (c, ui) in cols.iter_mut().enumerate() {
                         let edit = egui::TextEdit::singleline(&mut st.queries[c])
+                            .id(query_id(c))
                             .hint_text("R12, PP3V3, U4.37 …")
                             .font(egui::TextStyle::Heading)
                             .desired_width(f32::INFINITY);
@@ -60,7 +75,7 @@ impl FreeBv {
                                 st.mode,
                                 st.parts,
                                 st.nets,
-                                300,
+                                SEARCH_LIMIT + 1,
                             );
                             let near = if hits.is_empty() {
                                 search::did_you_mean(board, &st.queries[c], st.parts, st.nets, 5)
@@ -69,10 +84,14 @@ impl FreeBv {
                             };
                             st.cache[c] = Some((key, hits, near));
                         }
-                        let (hits, near) = st.cache[c]
+                        let (mut hits, near) = st.cache[c]
                             .as_ref()
                             .map(|(_, h, n)| (h.clone(), n.clone()))
                             .unwrap_or_default();
+                        // One more than shown was asked for, to tell
+                        // "exactly the limit" from "more than that".
+                        let more = hits.len() > SEARCH_LIMIT;
+                        hits.truncate(SEARCH_LIMIT);
                         if st.active == c && !hits.is_empty() {
                             if down {
                                 st.cursor = (st.cursor + 1).min(hits.len() - 1);
@@ -88,16 +107,7 @@ impl FreeBv {
                             }
                         }
                         if !st.queries[c].trim().is_empty() {
-                            ui.label(
-                                RichText::new(match hits.len() {
-                                    0 => "No matches".to_string(),
-                                    1 => "1 match".to_string(),
-                                    300 => "300+ matches".to_string(),
-                                    n => format!("{n} matches"),
-                                })
-                                .small()
-                                .weak(),
-                            );
+                            ui.label(RichText::new(match_count(hits.len(), more)).small().weak());
                         }
                         if !near.is_empty() {
                             ui.horizontal_wrapped(|ui| {
@@ -166,9 +176,6 @@ impl FreeBv {
                         .weak(),
                 );
             });
-        if esc {
-            open = false;
-        }
         st.open = open;
         self.hover_search = preview.filter(|_| open);
         self.actions.extend(acts);
@@ -208,6 +215,7 @@ impl FreeBv {
         let mut new_extra = None;
         let m = &mut self.multi;
         egui::Window::new("Multisearch")
+            .id(egui::Id::unique(frame::MULTISEARCH_WINDOW))
             .open(&mut open)
             .default_width(320.0)
             .show(ctx, |ui| {
@@ -262,6 +270,24 @@ impl FreeBv {
             self.extra_parts.clear();
         }
         self.actions.extend(acts);
+    }
+}
+
+/// Results shown per search column.
+const SEARCH_LIMIT: usize = 300;
+
+/// The search box's text edit in column `c`.
+pub(super) fn query_id(c: usize) -> egui::Id {
+    egui::Id::unique(("search-query", c))
+}
+
+/// "12 matches", or "300+ matches" when there were more than shown.
+pub(super) fn match_count(n: usize, more: bool) -> String {
+    match (n, more) {
+        (0, _) => "No matches".to_string(),
+        (1, false) => "1 match".to_string(),
+        (n, true) => format!("{n}+ matches"),
+        (n, false) => format!("{n} matches"),
     }
 }
 

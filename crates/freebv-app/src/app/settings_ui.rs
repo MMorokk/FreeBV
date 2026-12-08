@@ -12,6 +12,7 @@ impl FreeBv {
         let capture = &mut self.key_capture;
         let key_note = &mut self.key_note;
         let s = &mut self.settings;
+        let confirm = &mut self.confirm_restore;
         let assoc = &mut self.assoc;
         let running_ws = self.window_system;
         egui::Window::new("Settings")
@@ -306,7 +307,36 @@ impl FreeBv {
                         }
                     });
                 ui.separator();
-                if ui.button("Restore defaults").clicked() {
+                let mut restore = false;
+                if !*confirm {
+                    if ui.button("Restore defaults…").clicked() {
+                        *confirm = true;
+                    }
+                } else {
+                    ui.label(
+                        "Reset every setting above (view, layers, theme, schematic, \
+                         meter, updates and more) to its default?",
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Kept: the FZ and XZZ decryption keys, your keyboard \
+                             shortcuts, your own board colours and the schematic \
+                             chosen for each board.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Restore defaults").clicked() {
+                            restore = true;
+                            *confirm = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            *confirm = false;
+                        }
+                    });
+                }
+                if restore {
                     // Keep the user's own data: the keys and the schematic
                     // chosen for each board are not preferences.
                     let key = s.fz_key.take();
@@ -321,6 +351,7 @@ impl FreeBv {
         self.show_settings = open;
         if !open {
             self.key_capture = None;
+            self.confirm_restore = false;
         }
     }
 }
