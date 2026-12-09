@@ -262,7 +262,7 @@ fn navigation_tab(ui: &mut egui::Ui, s: &mut Settings) {
     ui.checkbox(&mut t.jumpers, "Jumpers and net ties (JP, XW, SJ)");
     ui.checkbox(
         &mut t.butterfly_links,
-        "Butterfly view: join the net's pads across the two halves",
+        "Butterfly view: join the net across the two halves",
     );
     ui.label("Look:");
     ui.checkbox(&mut t.dashed, "Dashed net lines");

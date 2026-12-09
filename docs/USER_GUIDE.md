@@ -94,6 +94,12 @@ the chip to bring it back (also **View > Minimap**).
 
 ![Butterfly view shows both sides next to each other](screenshots/guide-butterfly.png)
 
+In the butterfly view a selected net is joined across the two halves by a
+single faint line, between its closest pads on the two sides. Point at one
+of its pads and a brighter line shows the nearest pad of the net on the
+other side. Turn the lines off in **Settings > Navigation > Net tracing**
+(**Butterfly view: join the net across the two halves**).
+
 ## Selecting parts, pins and nets
 
 ![A selected net, with the Inspector on the right](screenshots/readme-board.png)

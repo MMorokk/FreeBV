@@ -454,12 +454,32 @@ fn shots() {
         (0..b.nets.len())
             .map(|n| freebv_core::NetId(n as u32))
             .filter(|&n| !sc.ground[n.index()] && b.net(n).pins.len() <= 40)
-            .max_by_key(|&n| crate::tracing::butterfly_pairs(b, n).len())
+            .filter(|&n| crate::tracing::butterfly_link(b, n).is_some())
+            .max_by_key(|&n| b.net(n).pins.len())
             .unwrap()
     };
     app.actions.push(Action::SelectNet(net));
     s.idle(&mut app, 4);
     s.shoot(&mut app, "15-butterfly-links");
+    // The pointer on a bottom pad of the net: its own link across.
+    let at = {
+        let sc = app.scene.as_ref().unwrap();
+        let b = &sc.board;
+        let (vp, side) = app.viewports(app.canvas_rect.unwrap())[1];
+        let xf = Xf::new(app.cam, side, vp);
+        b.net(net)
+            .pins
+            .iter()
+            .filter(|&&p| b.pin(p).side == Side::Bottom)
+            .filter(|&&p| crate::tracing::butterfly_pad_link(b, p).is_some())
+            .map(|&p| xf.to_screen(b.pin(p).position))
+            .max_by(|a, c| a.y.total_cmp(&c.y))
+    };
+    if let Some(at) = at {
+        s.frame(&mut app, vec![Event::PointerMoved(at)]);
+        s.idle(&mut app, 3);
+        s.shoot(&mut app, "15-butterfly-hover");
+    }
 
     // 16. A diagnostic guide on its second step.
     let mut s = Shooter::new(dir.clone());

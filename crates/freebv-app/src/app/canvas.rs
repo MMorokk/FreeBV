@@ -224,21 +224,36 @@ impl FreeBv {
             if !scene.ground[net.index()] && !scene.nc[net.index()] {
                 let xt = Xf::new(self.cam, Side::Top, *tv);
                 let xb = Xf::new(self.cam, Side::Bottom, *bv);
-                let width = (self.settings.trace.line_width * 0.8).clamp(0.5, 4.0);
-                let color = pal.net_web.gamma_multiply(0.55);
+                let base = self.settings.trace.line_width;
                 let p = painter.with_clip_rect(rect);
-                let pairs = crate::tracing::butterfly_pairs(&scene.board, net);
-                if self.settings.trace.dashed {
-                    let style = crate::netlines::DashStyle::for_width(width, false);
-                    let mut batch = crate::netlines::DashBatch::new();
-                    for (a, b) in pairs {
-                        batch.segment(xt.to_screen(a), xb.to_screen(b), color, &style, rect);
+                // One quiet link for the net, and a clear one from the pad
+                // under the pointer to the closest pad on the other side.
+                let net_link = crate::tracing::butterfly_link(&scene.board, net);
+                let pad_link = match hover {
+                    Some(Item::Pin(pin)) if scene.board.pin(pin).net == Some(net) => {
+                        crate::tracing::butterfly_pad_link(&scene.board, pin)
                     }
-                    batch.paint(&p);
-                } else {
-                    let stroke = egui::Stroke::new(width, color);
-                    for (a, b) in pairs {
-                        p.line_segment([xt.to_screen(a), xb.to_screen(b)], stroke);
+                    _ => None,
+                };
+                let links = [
+                    net_link.filter(|l| Some(*l) != pad_link).map(|l| {
+                        (
+                            l,
+                            (base * 0.8).clamp(0.5, 4.0),
+                            pal.net_web.gamma_multiply(0.55),
+                        )
+                    }),
+                    pad_link.map(|l| (l, base.clamp(0.5, 6.0), pal.net_web)),
+                ];
+                for ((a, b), width, color) in links.into_iter().flatten() {
+                    let (a, b) = (xt.to_screen(a), xb.to_screen(b));
+                    if self.settings.trace.dashed {
+                        let style = crate::netlines::DashStyle::for_width(width, false);
+                        let mut batch = crate::netlines::DashBatch::new();
+                        batch.segment(a, b, color, &style, rect);
+                        batch.paint(&p);
+                    } else {
+                        p.line_segment([a, b], egui::Stroke::new(width, color));
                     }
                 }
             }

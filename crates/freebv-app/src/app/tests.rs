@@ -453,26 +453,45 @@ fn remapped_keys() {
     assert_eq!(app.key_capture, None);
     assert_eq!(app.settings.keys, before);
 
-    // Butterfly links: every pair ends on a pad of the net on each side.
+    // Butterfly links: one per net, from a pad seen from the top to one
+    // seen from the bottom; the hovered pad's link starts on that pad.
     let scene = app.scene.as_ref().unwrap();
     let b = &scene.board;
     for n in 0..b.nets.len() {
         let net = NetId(n as u32);
         let pins = &b.net(net).pins;
-        let has_top = pins.iter().any(|&p| b.pin(p).side.visible_from(Side::Top));
-        let below = pins.iter().filter(|&&p| b.pin(p).side != Side::Top).count();
-        let pairs = crate::tracing::butterfly_pairs(b, net);
-        if pins.len() <= 400 {
-            assert_eq!(
-                pairs.len(),
-                if has_top {
-                    below
-                } else {
-                    pins.iter()
-                        .filter(|&&p| b.pin(p).side == Side::Both)
-                        .count()
+        if pins.len() > 400 {
+            continue;
+        }
+        let on = |s: Side, at: Point| {
+            pins.iter()
+                .any(|&p| b.pin(p).side.visible_from(s) && b.pin(p).position == at)
+        };
+        let both_sides = [Side::Top, Side::Bottom]
+            .iter()
+            .all(|&s| pins.iter().any(|&p| b.pin(p).side.visible_from(s)));
+        let link = crate::tracing::butterfly_link(b, net);
+        assert_eq!(link.is_some(), both_sides);
+        if let Some((t, bt)) = link {
+            assert!(on(Side::Top, t) && on(Side::Bottom, bt));
+        }
+        for &p in pins {
+            let pin = b.pin(p);
+            let other = if pin.side == Side::Top {
+                Side::Bottom
+            } else {
+                Side::Top
+            };
+            let far_side = pins.iter().any(|&q| b.pin(q).side.visible_from(other));
+            match crate::tracing::butterfly_pad_link(b, p) {
+                Some((t, bt)) => {
+                    assert_ne!(pin.side, Side::Both);
+                    let mine = if pin.side == Side::Top { t } else { bt };
+                    assert_eq!(mine, pin.position);
+                    assert!(on(Side::Top, t) && on(Side::Bottom, bt));
                 }
-            );
+                None => assert!(pin.side == Side::Both || !far_side),
+            }
         }
     }
 }

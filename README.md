@@ -26,7 +26,7 @@ your computer:
 | Linux (most distributions) | `FreeBV-…-x86_64.AppImage` |
 | Mac (Apple Silicon or Intel) | `freebv-…-macos-universal.dmg` |
 
-The `…` is the version number, for example `0.1.0-alpha.2`. You can ignore
+The `…` is the version number, for example `0.1.0-alpha.8`. You can ignore
 the other files.
 
 ### Install on Windows
@@ -80,21 +80,27 @@ the old one.
 
 ## First steps
 
-1. Start FreeBV and click **Open board…**, or drag a board file onto the
-   window.
-2. **Click a pin** to light up everything it connects to. The panel on the
-   right lists the parts and pins on that net.
-3. Press **Ctrl+F** (or `/`) and type a part name like `U7000` or a net
-   like `PP3V3`. Press **Enter** to jump to it.
-4. Press **Space** to flip to the other side of the board, and **F** to fit
-   the whole board back on screen.
+1. Start FreeBV and click **Open…**, or drag a board file onto the window.
+2. **Click a pin** to light up everything it connects to. The
+   **Inspector** on the right lists the parts and pins on that net and
+   suggests the easiest place to probe it.
+3. Press **Ctrl+F** (**⌘F** on a Mac) or `/` and type a part name like
+   `U7000` or a net like `PP3V3`. Press **Enter** to jump to it.
+4. Use **Top**, **Bottom** and **Both** in the toolbar (or press **Space**
+   and **B**) to look at either side or both at once, and **F** to fit the
+   whole board back on screen. **Back** and **Forward** return to where
+   you were.
 5. Got the schematic? Open the PDF with **Schematic > Open PDF…** (or name it
-   like the board, e.g. `board.pdf`, and it opens by itself). Right-click a
-   part on the board to find it in the schematic.
+   like the board, e.g. `board.pdf`, and it opens by itself). **Alt+click**
+   (**Option-click** on a Mac) a part on the board to find it in the
+   schematic, or right-click it for everything else you can do with it.
 
-Press **F1** in FreeBV to see every keyboard shortcut.
+Scroll or pinch on a trackpad to pan and zoom; a mouse wheel zooms. Press
+**F1** in FreeBV to see every keyboard shortcut.
 
 ![Board and schematic side by side](docs/screenshots/readme-schematic.png)
+
+![Both sides at once, with the selected net joined across them](docs/screenshots/readme-butterfly.png)
 
 ## What it can do
 
@@ -113,9 +119,13 @@ Press **F1** in FreeBV to see every keyboard shortcut.
 - **Step-by-step diagnostic guides** you can write and share as text files.
 - **AI help** (optional, off by default): ask Claude about the open board
   with your own Anthropic API key.
-- Board view, butterfly view (both sides at once), board photos, light,
-  dark or system appearance, colour-blind-safe pin colours, text size
-  and keys you can change.
+- **Butterfly view:** both sides of the board at once. The selected net is
+  joined across the halves by one line, and pointing at a pad shows where
+  it continues on the other side.
+- A labelled toolbar, an Inspector panel, layer presets (Repair,
+  Everything, Minimal), board photos, light, dark or system appearance,
+  colour-blind-safe pin colours with an on-board legend, adjustable text
+  size and keys you can change.
 
 ## Help
 
