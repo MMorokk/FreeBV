@@ -79,8 +79,20 @@ impl FreeBv {
                     if ui.button("Import pack…").on_hover_text("Open a .fbvpack: a device, its files, notes and readings").clicked() {
                         self.actions.push(Action::ImportPackDialog);
                     }
-                    ui.separator();
                     let loaded = self.scene.is_some();
+                    let close_label = if loaded || !self.sch.is_open() { "Close board" } else { "Close PDF" };
+                    if ui
+                        .add_enabled(
+                            loaded || self.sch.is_open(),
+                            egui::Button::new(close_label)
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::CloseBoard)),
+                        )
+                        .on_hover_text("Close the board and its schematic, back to the start page")
+                        .clicked()
+                    {
+                        self.actions.push(Action::CloseBoard);
+                    }
+                    ui.separator();
                     if ui.add_enabled(loaded, egui::Button::new("Device…")).on_hover_text("Every boardview and PDF of this product").clicked() {
                         self.actions.push(Action::ShowDevice);
                     }
@@ -130,11 +142,20 @@ impl FreeBv {
                         self.actions.push(Action::ShowSettings);
                     }
                     ui.separator();
-                    if ui.button("Quit").clicked() {
+                    // On a Mac the system's app menu has Quit on Cmd+Q
+                    // already (it closes the window the same way), so the
+                    // key is only named here, not handled twice.
+                    let quit_key = if cfg!(target_os = "macos") {
+                        ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Q))
+                    } else {
+                        String::new()
+                    };
+                    if ui.add(egui::Button::new("Quit FreeBV").shortcut_text(quit_key)).clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
                 ui.menu_button("View", |ui| {
+                    let mut nav_acts = Vec::new();
                     let mut acts = Vec::new();
                     let mut a = |ui: &mut egui::Ui, label: &str, key: &str, act: Action| {
                         if ui
@@ -151,6 +172,21 @@ impl FreeBv {
                     let k = |c: Command| keys.first_text(&ctx, c);
                     let zs = self.settings.zoom_step;
                     let zl = self.settings.zoom_step_large;
+                    let (can_back, can_fwd) = (self.nav.can_back(), self.nav.can_forward());
+                    if ui
+                        .add_enabled(can_back, egui::Button::new("Back").shortcut_text(k(Command::Back)))
+                        .on_hover_text("The place before the last jump")
+                        .clicked()
+                    {
+                        nav_acts.push(Action::Navigate(-1));
+                    }
+                    if ui
+                        .add_enabled(can_fwd, egui::Button::new("Forward").shortcut_text(k(Command::Forward)))
+                        .clicked()
+                    {
+                        nav_acts.push(Action::Navigate(1));
+                    }
+                    ui.separator();
                     a(ui, "Fit board", &keys.hint(&ctx, Command::Fit), Action::Fit);
                     a(ui, "Zoom in", &k(Command::ZoomIn), Action::Zoom(zs));
                     a(ui, "Zoom out", &k(Command::ZoomOut), Action::Zoom(1.0 / zs));
@@ -188,6 +224,7 @@ impl FreeBv {
                         keys.tip(&ctx, "Follow the net across links", Command::TraceDepth);
                     let lines_label = keys.tip(&ctx, "Net lines", Command::Constellation);
                     self.actions.extend(acts);
+                    self.actions.extend(nav_acts);
                     ui.separator();
                     let mut b = self.butterfly;
                     if ui.checkbox(&mut b, butterfly_label).changed() {
@@ -228,6 +265,15 @@ impl FreeBv {
                             }
                         }
                     });
+                    ui.separator();
+                    let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                    let label = if full { "Exit Full Screen" } else { "Enter Full Screen" };
+                    if ui
+                        .add(egui::Button::new(label).shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::FullScreen)))
+                        .clicked()
+                    {
+                        self.actions.push(Action::ToggleFullScreen);
+                    }
                 });
                 ui.menu_button("Layers", |ui| {
                     let l = &mut self.settings.layers;
@@ -281,6 +327,32 @@ impl FreeBv {
                     {
                         self.actions.push(Action::ShowMultisearch);
                     }
+                    ui.separator();
+                    let a = self.search.active;
+                    let can_step = !self.sch.hits.is_empty()
+                        || self.search.cache[a].as_ref().is_some_and(|(_, h, _)| !h.is_empty());
+                    let step_tip = if self.sch.hits.is_empty() {
+                        "Step through the board search's results"
+                    } else {
+                        "Step through the schematic's hits"
+                    };
+                    if ui
+                        .add_enabled(can_step, egui::Button::new("Find next").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::FindNext)))
+                        .on_hover_text(step_tip)
+                        .on_disabled_hover_text("Search the board or the schematic first")
+                        .clicked()
+                    {
+                        self.actions.push(Action::FindStep(1));
+                    }
+                    if ui
+                        .add_enabled(can_step, egui::Button::new("Find previous").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::FindPrevious)))
+                        .on_hover_text(step_tip)
+                        .on_disabled_hover_text("Search the board or the schematic first")
+                        .clicked()
+                    {
+                        self.actions.push(Action::FindStep(-1));
+                    }
+                    ui.separator();
                     if ui
                         .add(egui::Button::new("Clear selection").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::ClearSelection)))
                         .clicked()
@@ -436,6 +508,27 @@ impl FreeBv {
             Action::OpenDialog,
         );
         let zs = self.settings.zoom_step;
+        // Back and Forward through the places jumped to.
+        let (can_back, can_fwd) = (self.nav.can_back(), self.nav.can_forward());
+        ui.add_enabled_ui(loaded && can_back, |ui| {
+            tool(
+                &mut acts,
+                ui,
+                Icon::Back,
+                &tip("Back", Command::Back),
+                Action::Navigate(-1),
+            );
+        });
+        ui.add_enabled_ui(loaded && can_fwd, |ui| {
+            tool(
+                &mut acts,
+                ui,
+                Icon::Forward,
+                &tip("Forward", Command::Forward),
+                Action::Navigate(1),
+            );
+        });
+        ui.separator();
         ui.add_enabled_ui(loaded, |ui| {
             tool(
                 &mut acts,
@@ -688,11 +781,6 @@ impl FreeBv {
                         }
                         ui.label(rt).on_hover_text(tip);
                         ui.separator();
-                    }
-                    if let Some((msg, t)) = &self.toast {
-                        if ui.input(|i| i.time) - t < 4.0 {
-                            ui.label(RichText::new(msg).italics());
-                        }
                     }
                 });
             });

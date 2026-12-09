@@ -1057,8 +1057,12 @@ fn diagnostic_guides() {
         )
     };
 
-    // Ctrl+G opens the window; an empty folder gets the example guide.
-    frame(&mut app, vec![key(Key::G, Modifiers::COMMAND)]);
+    // Ctrl+Alt+G opens the window (Ctrl+G is Find Next); an empty folder
+    // gets the example guide.
+    frame(
+        &mut app,
+        vec![key(Key::G, Modifiers::COMMAND | Modifiers::ALT)],
+    );
     assert!(app.guides.open);
     assert!(tmp.join("example.txt").is_file());
     std::fs::write(
@@ -1540,7 +1544,7 @@ fn schematic_links_both_ways() {
         .collect();
     assert_eq!(names, ["R2"]);
 
-    // Right click on the board searches the schematic.
+    // Alt+click (Option-click) on the board searches the schematic.
     app.sch.hits.clear();
     let (vp, side) = app.main_vp;
     let xf = Xf::new(app.cam, side, vp);
@@ -1557,11 +1561,16 @@ fn schematic_links_both_ways() {
         })
         .map(|(_, p)| xf.to_screen(p.position));
     if let Some(at) = gnd {
-        frame(&mut app, click(at, PointerButton::Secondary));
+        frame_with(
+            &ctx,
+            &mut app,
+            click(at, PointerButton::Primary),
+            Modifiers::ALT,
+        );
         frame(&mut app, vec![]);
         assert!(
             !app.sch.hits.is_empty(),
-            "GND not found from a board right click"
+            "GND not found from a board Alt+click"
         );
         assert!(app
             .sch
@@ -2091,4 +2100,338 @@ fn match_count_says_plus_only_when_more() {
     assert_eq!(search_ui::match_count(1, false), "1 match");
     assert_eq!(search_ui::match_count(300, false), "300 matches");
     assert_eq!(search_ui::match_count(300, true), "300+ matches");
+}
+
+/// The ALTIMET02 board open in a headless app, settled, with no schematic.
+fn altimet_app(ctx: &egui::Context) -> Option<FreeBv> {
+    let board = altimet()?;
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    // No PDF beside the board: these tests are about the board alone.
+    app.settings.schematic.auto_load = false;
+    app.open_now(&board).unwrap();
+    for _ in 0..3 {
+        frame_with(ctx, &mut app, vec![], Modifiers::NONE);
+    }
+    Some(app)
+}
+
+/// A signal (not ground, not NC) pin on screen and clickable, and where.
+fn signal_pin_on_screen(app: &FreeBv) -> (PinId, Pos2) {
+    let scene = app.scene.as_ref().unwrap();
+    let (vp, side) = app.main_vp;
+    let xf = Xf::new(app.cam, side, vp);
+    scene
+        .board
+        .pins
+        .iter()
+        .enumerate()
+        .find(|(i, p)| {
+            p.net.is_some()
+                && !scene.is_ground(p.net)
+                && !scene.is_nc(p.net)
+                && p.side.visible_from(side)
+                && vp.shrink(40.0).contains(xf.to_screen(p.position))
+                && app.part_active(scene, p.part)
+                && scene.pin_at(p.position, side, 0.0, |_| true) == Some(PinId(*i as u32))
+        })
+        .map(|(i, p)| (PinId(i as u32), xf.to_screen(p.position)))
+        .expect("pin on screen")
+}
+
+fn wheel(unit: egui::MouseWheelUnit, source: egui::MouseWheelSource, delta: Vec2) -> Event {
+    Event::MouseWheel {
+        unit,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// Two fingers on a trackpad pan the board and a pinch zooms; a mouse
+/// wheel zooms. Settings > Navigation > Scroll gesture changes that.
+#[test]
+fn trackpad_scroll_pans_and_mouse_wheel_zooms() {
+    use crate::settings::ScrollGesture;
+    use egui::{MouseWheelSource as Src, MouseWheelUnit as Unit};
+    let ctx = egui::Context::default();
+    let Some(mut app) = altimet_app(&ctx) else {
+        return;
+    };
+    assert_eq!(app.settings.scroll_gesture, ScrollGesture::Automatic);
+    let c = app.main_vp.0.center();
+    let run = |app: &mut FreeBv, e: Option<Event>| {
+        let mut ev = vec![Event::PointerMoved(c)];
+        ev.extend(e);
+        frame_with(&ctx, app, ev, Modifiers::NONE);
+    };
+    run(&mut app, None);
+
+    // Trackpad: the view moves, the scale stays.
+    let before = app.cam;
+    let pad = wheel(Unit::Point, Src::Trackpad, Vec2::new(30.0, -20.0));
+    run(&mut app, Some(pad.clone()));
+    assert_eq!(app.cam.scale, before.scale, "a trackpad scroll zoomed");
+    assert_ne!(
+        app.cam.center, before.center,
+        "a trackpad scroll did not pan"
+    );
+
+    // Without a source, precise (point) deltas count as a trackpad.
+    let before = app.cam;
+    run(
+        &mut app,
+        Some(wheel(Unit::Point, Src::Unknown, Vec2::new(0.0, 25.0))),
+    );
+    assert_eq!(app.cam.scale, before.scale);
+    assert_ne!(app.cam.center, before.center);
+
+    // A mouse wheel notch zooms in at the pointer.
+    let before = app.cam;
+    let notch = wheel(Unit::Line, Src::Wheel, Vec2::new(0.0, 1.0));
+    run(&mut app, Some(notch.clone()));
+    assert!(
+        app.cam.scale > before.scale * 1.05,
+        "the wheel did not zoom"
+    );
+
+    // A pinch zooms.
+    let before = app.cam;
+    run(&mut app, Some(Event::Zoom(1.5)));
+    assert!(app.cam.scale > before.scale * 1.4, "a pinch did not zoom");
+
+    // Always zoom: the trackpad zooms too.
+    app.settings.scroll_gesture = ScrollGesture::AlwaysZoom;
+    let before = app.cam;
+    run(
+        &mut app,
+        Some(wheel(Unit::Point, Src::Trackpad, Vec2::new(0.0, -40.0))),
+    );
+    assert!(
+        app.cam.scale < before.scale,
+        "Always zoom: trackpad did not zoom"
+    );
+
+    // Always pan: the wheel pans too.
+    app.settings.scroll_gesture = ScrollGesture::AlwaysPan;
+    let before = app.cam;
+    run(&mut app, Some(notch));
+    assert_eq!(app.cam.scale, before.scale, "Always pan: the wheel zoomed");
+    assert_ne!(
+        app.cam.center, before.center,
+        "Always pan: the wheel did not pan"
+    );
+}
+
+/// Right click on a pin opens the menu and searches nothing; Alt+click
+/// (Option-click) searches the schematic instead of selecting.
+#[test]
+fn right_click_opens_menu_and_alt_click_searches() {
+    let ctx = egui::Context::default();
+    let Some(mut app) = altimet_app(&ctx) else {
+        return;
+    };
+    let (pin, at) = signal_pin_on_screen(&app);
+    let net = app.scene.as_ref().unwrap().board.pin(pin).net.unwrap();
+    let net_name = app.scene.as_ref().unwrap().board.net(net).name.clone();
+
+    frame_with(
+        &ctx,
+        &mut app,
+        click(at, PointerButton::Secondary),
+        Modifiers::NONE,
+    );
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    assert!(
+        egui::Popup::is_any_open(&ctx),
+        "right click did not open the menu"
+    );
+    assert_eq!(app.context_target, Some(Item::Pin(pin)));
+    assert!(
+        app.toast.is_none(),
+        "right click did something besides the menu"
+    );
+    // Esc closes it.
+    frame_with(
+        &ctx,
+        &mut app,
+        vec![key(Key::Escape, Modifiers::NONE)],
+        Modifiers::NONE,
+    );
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    assert!(!egui::Popup::is_any_open(&ctx));
+
+    // Alt+click: a schematic search for the pin's net. No schematic is
+    // open, so it says so, as a warning, and selects nothing.
+    app.actions.push(Action::ClearSelection);
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    frame_with(
+        &ctx,
+        &mut app,
+        click(at, PointerButton::Primary),
+        Modifiers::ALT,
+    );
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    let t = app.toast.clone().expect("a message");
+    assert!(t.text.contains("No schematic"), "{t:?}");
+    assert_eq!(t.level, super::hud::ToastLevel::Warning);
+    assert_eq!(app.sel.pin, None, "Alt+click selected the pin");
+
+    // With the setting off, Alt+click is a plain click.
+    app.settings.schematic.option_click_search = false;
+    frame_with(
+        &ctx,
+        &mut app,
+        click(at, PointerButton::Primary),
+        Modifiers::ALT,
+    );
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    assert_eq!(app.sel.pin, Some(pin));
+    assert_eq!(app.sel.net, Some(net), "{net_name}");
+}
+
+/// Back and Forward (Cmd+[ / Cmd+], the toolbar, mouse buttons 4 and 5)
+/// return to the view and selection before and after each jump.
+#[test]
+fn back_and_forward_restore_view_and_selection() {
+    let ctx = egui::Context::default();
+    let Some(mut app) = altimet_app(&ctx) else {
+        return;
+    };
+    let run = |app: &mut FreeBv, ev: Vec<Event>| frame_with(&ctx, app, ev, Modifiers::NONE);
+    assert!(!app.nav.can_back());
+    let start = app.cam;
+    let parts = {
+        let b = &app.scene.as_ref().unwrap().board;
+        let top: Vec<PartId> = (0..b.parts.len() as u32)
+            .map(PartId)
+            .filter(|&p| b.part(p).side.visible_from(Side::Top) && b.part(p).pins.len() > 1)
+            .take(2)
+            .collect();
+        top
+    };
+    let (a, b) = (parts[0], parts[1]);
+    let jump = |app: &mut FreeBv, part: PartId| {
+        app.actions.push(Action::SelectPart { part, add: false });
+        app.actions.push(Action::ZoomPart(part));
+        run(app, vec![]);
+    };
+    jump(&mut app, a);
+    let at_a = app.cam;
+    // Panning by hand adds no entry; it is kept in the one left.
+    app.actions.push(Action::Pan(Vec2::new(25.0, 0.0)));
+    run(&mut app, vec![]);
+    let at_a_panned = app.cam;
+    assert_ne!(at_a_panned, at_a);
+    jump(&mut app, b);
+    let at_b = app.cam;
+    assert_ne!(at_b, at_a_panned);
+    assert!(app.nav.can_back() && !app.nav.can_forward());
+
+    let back = key(Key::OpenBracket, Modifiers::COMMAND);
+    let fwd = key(Key::CloseBracket, Modifiers::COMMAND);
+    run(&mut app, vec![back.clone()]);
+    assert_eq!(app.cam, at_a_panned);
+    assert_eq!(app.sel.parts, vec![a]);
+    run(&mut app, vec![back.clone()]);
+    assert_eq!(app.cam, start);
+    assert!(app.sel.parts.is_empty());
+    assert!(!app.nav.can_back());
+    // Back with nowhere to go does nothing.
+    run(&mut app, vec![back]);
+    assert_eq!(app.cam, start);
+
+    run(&mut app, vec![fwd]);
+    assert_eq!(app.cam, at_a_panned);
+    // Mouse button 5 goes forward, 4 back.
+    let c = app.main_vp.0.center();
+    let side_button = |button| {
+        vec![
+            Event::PointerMoved(c),
+            Event::PointerButton {
+                pos: c,
+                button,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: c,
+                button,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    };
+    run(&mut app, side_button(PointerButton::Extra2));
+    assert_eq!(app.cam, at_b);
+    assert_eq!(app.sel.parts, vec![b]);
+    run(&mut app, side_button(PointerButton::Extra1));
+    assert_eq!(app.cam, at_a_panned);
+
+    // A new jump drops what was ahead.
+    app.actions.push(Action::NavMark);
+    app.actions.push(Action::SelectPart {
+        part: b,
+        add: false,
+    });
+    run(&mut app, vec![]);
+    assert!(!app.nav.can_forward());
+    assert!(app.nav.can_back());
+}
+
+/// File > Close board (Cmd+W) closes the board and goes back to the start
+/// page; the key does nothing more there.
+#[test]
+fn close_board_returns_to_the_start_page() {
+    let ctx = egui::Context::default();
+    let Some(mut app) = altimet_app(&ctx) else {
+        return;
+    };
+    let (pin, _) = signal_pin_on_screen(&app);
+    app.actions.push(Action::SelectPin(pin));
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    frame_with(
+        &ctx,
+        &mut app,
+        vec![key(Key::W, Modifiers::COMMAND)],
+        Modifiers::NONE,
+    );
+    assert!(app.scene.is_none(), "Cmd+W did not close the board");
+    assert!(!app.sch.is_open());
+    assert_eq!(app.sel.pin, None);
+    assert!(!app.nav.can_back());
+    assert_eq!(
+        app.recent
+            .first()
+            .map(|p| p.ends_with("mlab-ALTIMET02.brd")),
+        Some(true)
+    );
+    // The start page draws, and Cmd+W again is harmless.
+    frame_with(
+        &ctx,
+        &mut app,
+        vec![key(Key::W, Modifiers::COMMAND)],
+        Modifiers::NONE,
+    );
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    assert!(app.scene.is_none());
+}
+
+/// A two-part board for tests that need a scene but no file.
+pub(super) fn tiny_scene() -> Scene {
+    use freebv_core::{BoardBuilder, PartSpec, PinSpec};
+    let mut b = BoardBuilder::new();
+    for (i, x) in [0.0, 400.0].into_iter().enumerate() {
+        let p = b.add_part(PartSpec::new(format!("U{i}"), Side::Top));
+        b.add_pin(p, PinSpec::at(Point::new(x, 0.0)).net("A"));
+        b.add_pin(p, PinSpec::at(Point::new(x + 50.0, 0.0)).net("B"));
+    }
+    Scene::new(
+        b.finish(),
+        "tiny.brd".into(),
+        freebv_formats::Format::Brd.name(),
+    )
 }

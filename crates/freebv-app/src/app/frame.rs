@@ -10,6 +10,11 @@ impl FreeBv {
             crate::theme::install(&ctx);
             self.themed = true;
         }
+        // Reduce Motion has a copy in the schematic's options; whichever
+        // changed this frame wins.
+        self.settings.schematic.reduce_motion = self.settings.reduce_motion;
+        let reduce_motion = self.settings.reduce_motion;
+        self.sch.gesture = self.settings.scroll_gesture;
         self.poll_background(&ctx);
         self.apply_theme(&ctx);
         self.handle_input(&ctx);
@@ -77,8 +82,10 @@ impl FreeBv {
         self.servers.sync_status.clone_from(&self.notes_sync.status);
         if let Some((srv, id, name)) = self.servers.browse.take_open() {
             match (&self.notes.store, self.device.busy()) {
-                (None, _) => self.toast(&ctx, "FreeBV has no data folder to keep downloads in"),
-                (Some(_), Some(b)) => self.toast(&ctx, format!("Wait for: {b}")),
+                (None, _) => {
+                    self.toast_warn(&ctx, "FreeBV has no data folder to keep downloads in")
+                }
+                (Some(_), Some(b)) => self.toast_warn(&ctx, format!("Wait for: {b}")),
                 (Some(store), None) => {
                     let job = crate::server_devices::download_job(store.clone(), srv, id);
                     self.device.spawn(&format!("Downloading {name}…"), job);
@@ -92,8 +99,10 @@ impl FreeBv {
             .or_else(|| self.servers.admin.take_preview());
         if let Some((srv, sub)) = preview {
             match (&self.notes.store, self.device.busy()) {
-                (None, _) => self.toast(&ctx, "FreeBV has no data folder to keep downloads in"),
-                (Some(_), Some(b)) => self.toast(&ctx, format!("Wait for: {b}")),
+                (None, _) => {
+                    self.toast_warn(&ctx, "FreeBV has no data folder to keep downloads in")
+                }
+                (Some(_), Some(b)) => self.toast_warn(&ctx, format!("Wait for: {b}")),
                 (Some(store), None) => {
                     let name = sub.device.name.clone();
                     let job = crate::server_devices::preview_job(store.clone(), srv, sub);
@@ -177,9 +186,21 @@ impl FreeBv {
         self.actions.extend(panel_acts);
 
         let actions = std::mem::take(&mut self.actions);
+        // A jump records the place before any of the frame's actions
+        // (a search pick selects, then zooms).
+        if actions.iter().any(Action::is_jump) {
+            self.nav_begin();
+        }
         for a in actions {
             self.apply(&ctx, a);
         }
+        self.nav_commit();
+        self.settings.sync_reduce_motion(reduce_motion);
+        let toast_area = match (self.canvas_rect, self.pdf_alone()) {
+            (Some(r), false) => r,
+            _ => ctx.content_rect(),
+        };
+        self.draw_toast(&ctx, toast_area);
         self.dispatch_events();
         if let Some(scene) = &self.scene {
             if let Some(step) = self.text_warm.pop() {
@@ -515,7 +536,7 @@ impl FreeBv {
         if !paths.is_empty() {
             let req = crate::assoc::OpenRequest::from_paths(paths);
             if req.is_empty() {
-                self.toast(ctx, "Nothing to open there (folders can't be opened)");
+                self.toast_warn(ctx, "Nothing to open there (folders can't be opened)");
             } else {
                 self.open_request(req);
             }
@@ -525,7 +546,7 @@ impl FreeBv {
     /// Copies photos into the store and adds them to the note being edited.
     pub fn attach_photos(&mut self, ctx: &egui::Context, files: &[PathBuf]) {
         let Some(store) = self.notes.store.clone() else {
-            self.toast(ctx, "FreeBV has no data folder to keep photos in");
+            self.toast_warn(ctx, "FreeBV has no data folder to keep photos in");
             return;
         };
         for f in files {
@@ -578,7 +599,7 @@ impl FreeBv {
                 );
                 self.sch.open_at(ctx, p, *page as usize, r);
             }
-            None => self.toast(ctx, "The PDF this note is on is not on this computer"),
+            None => self.toast_warn(ctx, "The PDF this note is on is not on this computer"),
         }
     }
 
@@ -591,6 +612,7 @@ impl FreeBv {
             return;
         };
         let pin = crate::readings_ui::probe_pin(scene, net);
+        self.nav_begin();
         self.apply(ctx, Action::SelectNet(net));
         if let Some(p) = pin {
             self.apply(ctx, Action::CentrePin(p));
@@ -638,7 +660,7 @@ impl FreeBv {
             crate::device_ui::TaskResult::Exported(p) => {
                 self.toast(ctx, format!("Saved {}", p.display()));
             }
-            crate::device_ui::TaskResult::Failed(e) => self.toast(ctx, e),
+            crate::device_ui::TaskResult::Failed(e) => self.toast_error(ctx, e),
             crate::device_ui::TaskResult::Uploaded(m) => self.toast(ctx, m),
             crate::device_ui::TaskResult::Downloaded(d) => {
                 self.toast(ctx, format!("Opened {} from {}", d.device.name, d.server));
@@ -689,7 +711,7 @@ impl FreeBv {
         let bytes = match crate::export::png(img) {
             Ok(b) => b,
             Err(e) => {
-                self.toast(ctx, format!("Screenshot failed: {e}"));
+                self.toast_error(ctx, format!("Screenshot failed: {e}"));
                 return;
             }
         };
@@ -824,6 +846,21 @@ impl FreeBv {
             };
             acts.push(builtin_action(cmd, zs, hover));
         }
+        // The mouse's side buttons go back and forward, as in a browser.
+        if loaded {
+            let (back, fwd) = ctx.input(|i| {
+                (
+                    i.pointer.button_pressed(egui::PointerButton::Extra1),
+                    i.pointer.button_pressed(egui::PointerButton::Extra2),
+                )
+            });
+            if back {
+                acts.push(Action::Navigate(-1));
+            }
+            if fwd {
+                acts.push(Action::Navigate(1));
+            }
+        }
         self.actions.extend(acts);
     }
 
@@ -943,5 +980,11 @@ pub(super) fn builtin_action(cmd: Command, zoom: f64, hover: Option<Pos2>) -> Ac
         Command::WalkNext => Action::WalkStep(1),
         Command::WalkPrevious => Action::WalkStep(-1),
         Command::ClearSelection => Action::ClearSelection,
+        Command::CloseBoard => Action::CloseBoard,
+        Command::FindNext => Action::FindStep(1),
+        Command::FindPrevious => Action::FindStep(-1),
+        Command::FullScreen => Action::ToggleFullScreen,
+        Command::Back => Action::Navigate(-1),
+        Command::Forward => Action::Navigate(1),
     }
 }

@@ -23,6 +23,9 @@ pub enum Icon {
     Panel,
     /// A schematic page.
     Schematic,
+    /// Chevrons for Back and Forward.
+    Back,
+    Forward,
 }
 
 /// A toolbar button showing `icon`.
@@ -252,6 +255,24 @@ fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
                     Stroke::new(1.0, s.color),
                 );
             }
+        }
+        Icon::Back | Icon::Forward => {
+            let dx = r.width() * 0.22;
+            let dy = r.height() * 0.4;
+            let x = if icon == Icon::Back {
+                c.x - dx
+            } else {
+                c.x + dx
+            };
+            let back = if icon == Icon::Back { 1.0 } else { -1.0 };
+            p.add(Shape::line(
+                vec![
+                    pos2(x + back * dx * 2.0, c.y - dy),
+                    pos2(x, c.y),
+                    pos2(x + back * dx * 2.0, c.y + dy),
+                ],
+                Stroke::new(s.width + 0.3, s.color),
+            ));
         }
         Icon::Schematic => {
             let page = Rect::from_min_max(

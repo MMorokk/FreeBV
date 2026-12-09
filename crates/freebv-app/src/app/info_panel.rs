@@ -112,6 +112,7 @@ impl FreeBv {
                                         hover_net = Some(tn.net);
                                     }
                                     if r.clicked() {
+                                        acts.push(Action::NavMark);
                                         acts.push(Action::SelectNet(tn.net));
                                     }
                                     let vr = ui.selectable_label(tn.via.is_some_and(|p| board_hover == Some(Item::Part(p))), RichText::new(format!("via {via}")).small());
@@ -144,6 +145,7 @@ impl FreeBv {
                                     hover_net = Some(a);
                                 }
                                 if r.clicked() {
+                                    acts.push(Action::NavMark);
                                     acts.push(Action::SelectNet(a));
                                 }
                             });
@@ -403,6 +405,7 @@ impl FreeBv {
                                     hover_net = Some(n);
                                 }
                                 if r.clicked() {
+                                    acts.push(Action::NavMark);
                                     acts.push(Action::SelectNet(n));
                                 }
                             }

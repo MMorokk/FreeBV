@@ -18,8 +18,8 @@ use crate::scene::Scene;
 use crate::schematic::{SchAction, SchematicPane};
 use crate::search::{self, Hit, MatchMode};
 use crate::settings::{
-    BoardTheme, Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, Settings, ThemeChoice,
-    TraceSettings,
+    BoardTheme, Dock, FlipAnchor, HiddenMode, MinimapPlace, NetLines, ScrollGesture, Settings,
+    ThemeChoice, TraceSettings,
 };
 use crate::tracing::TraceView;
 use freebv_store::{Id, Quantity, Source, Target, ViewState};
@@ -52,6 +52,18 @@ pub enum Action {
     },
     OpenDialog,
     Open(PathBuf),
+    /// File > Close board: the board and its schematic, back to the start
+    /// page.
+    CloseBoard,
+    /// Next (1) or previous (-1) match: the schematic's hits, else the
+    /// board search's results.
+    FindStep(i32),
+    ToggleFullScreen,
+    /// Back (-1) or Forward (1) through the places jumped to.
+    Navigate(i32),
+    /// The actions after this one this frame are a jump Back can return
+    /// from (a pick from a list that only selects).
+    NavMark,
     SelectPin(PinId),
     SelectNet(NetId),
     SelectPart {
@@ -153,6 +165,24 @@ pub enum Action {
         net: NetId,
         quantity: Quantity,
     },
+}
+
+impl Action {
+    /// A jump to a part, net or pin (or a pick from a list) that Back can
+    /// return from.
+    fn is_jump(&self) -> bool {
+        matches!(
+            self,
+            Action::ViewPart(_)
+                | Action::ZoomPart(_)
+                | Action::ZoomNet(_)
+                | Action::CentrePin(_)
+                | Action::ZoomPin(_)
+                | Action::PickFromSchematic(_)
+                | Action::GoToTarget(_)
+                | Action::NavMark
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,7 +306,11 @@ pub struct FreeBv {
     photos: [Option<egui::TextureHandle>; 2],
     pending_photos: [Option<ColorImage>; 2],
     screenshot: Option<Receiver<Arc<ColorImage>>>,
-    toast: Option<(String, f64)>,
+    toast: Option<hud::Toast>,
+    /// Back and Forward.
+    nav: nav::NavHistory,
+    /// The board canvas last frame, where messages are shown.
+    canvas_rect: Option<ScreenRect>,
     actions: Vec<Action>,
     hover_since: Option<(Item, f64)>,
     pub sch: SchematicPane,
@@ -395,6 +429,8 @@ impl Default for FreeBv {
             pending_photos: [None, None],
             screenshot: None,
             toast: None,
+            nav: Default::default(),
+            canvas_rect: None,
             actions: Vec::new(),
             hover_since: None,
             sch: SchematicPane::default(),
@@ -490,6 +526,7 @@ impl FreeBv {
                 app.recent = r;
             }
         }
+        app.settings.migrate();
         app.prune_recent();
         app.notes.store = freebv_store::Store::open_default();
         app.library.index = app.notes.store.as_ref().map(|s| s.library_path());
@@ -677,6 +714,7 @@ impl FreeBv {
         self.sel = Selection::default();
         self.extra_parts.clear();
         self.history.clear();
+        self.nav.clear();
         self.zoom_ring = None;
         self.photos = [None, None];
         self.pending_photos = photos;
@@ -741,10 +779,6 @@ impl FreeBv {
         }
     }
 
-    fn toast(&mut self, ctx: &egui::Context, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), ctx.input(|i| i.time)));
-    }
-
     fn part_active(&self, scene: &Scene, id: PartId) -> bool {
         self.settings.hidden_mode == HiddenMode::ShownActive
             || scene.parts[id.index()]
@@ -790,17 +824,20 @@ impl eframe::App for FreeBv {
 mod actions;
 mod canvas;
 mod frame;
+mod hud;
 mod info_panel;
 mod menus;
+mod nav;
 mod search_ui;
 mod settings_ui;
 mod widgets;
 mod windows;
 
 use self::frame::builtin_action;
+use self::search_ui::SEARCH_LIMIT;
 use self::settings_ui::{files_settings, swatch};
 use self::widgets::*;
-pub(crate) use self::widgets::{open_in_file_manager, wheel_and_pinch};
+pub(crate) use self::widgets::{open_in_file_manager, scroll_input};
 
 #[cfg(test)]
 mod shots;

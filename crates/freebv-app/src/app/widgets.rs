@@ -245,18 +245,27 @@ pub(super) fn context_menu(
     scene: &Scene,
     target: Option<Item>,
     has_sch: bool,
+    alt_hint: Option<&str>,
     acts: &mut Vec<Action>,
 ) {
     let b = &scene.board;
+    // First: find it in the schematic (Alt/Option+click does it directly).
     if let Some(a) = target.and_then(|t| schematic_query(scene, t)) {
         let label = match &a {
             Action::FindInSchematic { source, .. } => format!("Find {source} in schematic"),
             _ => String::new(),
         };
-        if ui.add_enabled(has_sch, egui::Button::new(label)).clicked() {
+        let r = ui
+            .add_enabled(
+                has_sch,
+                egui::Button::new(label).shortcut_text(alt_hint.unwrap_or_default()),
+            )
+            .on_disabled_hover_text("No schematic is open. Open one with Schematic > Open PDF…");
+        if r.clicked() {
             acts.push(a);
             ui.close();
         }
+        ui.separator();
     }
     match target {
         Some(Item::Pin(pin)) => {
@@ -384,39 +393,88 @@ pub(super) fn context_menu(
     }
 }
 
-/// Mouse wheel movement (points, up is positive) and pinch zoom factor
-/// this frame, for zooming the board.
+/// This frame's scrolling and pinching, split into what zooms and what
+/// pans (see [`scroll_input`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Scroll {
+    /// Scrolling that zooms, in points; up is positive (zoom in).
+    pub zoom: f32,
+    /// Scrolling that pans, in points, straight from the events: the
+    /// content follows it.
+    pub pan: Vec2,
+    /// Pinch zoom factor; 1 is none.
+    pub pinch: f32,
+    /// Whether any scroll event came this frame.
+    pub scrolled: bool,
+    /// Whether the last scroll event this frame panned.
+    pub panning: bool,
+}
+
+/// This frame's scroll events, each sent to zooming or panning.
+///
+/// A trackpad (two fingers) pans and a mouse wheel zooms, unless
+/// `gesture` says otherwise. Trackpad scrolling with the command key held
+/// zooms. `wheel_zooms` decides for wheel-like scrolling, given the
+/// modifiers held. A pinch always zooms.
 ///
 /// egui's `smooth_scroll_delta` spreads each wheel notch over about a
 /// tenth of a second, and Ctrl+wheel goes through the same smoothing into
 /// `zoom_delta`. On the board that read as zoom lagging behind the wheel,
 /// so the wheel events are read directly. `line_px` is egui's
-/// `line_scroll_speed`, points per wheel line. Shift+wheel stays unused, as
-/// before.
-pub(crate) fn wheel_and_pinch(i: &egui::InputState, line_px: f32) -> (f32, f32) {
-    let mut scroll = 0.0;
-    let mut pinch = 1.0;
+/// `line_scroll_speed`, points per wheel line.
+pub(crate) fn scroll_input(
+    i: &egui::InputState,
+    line_px: f32,
+    gesture: crate::settings::ScrollGesture,
+    wheel_zooms: impl Fn(Modifiers) -> bool,
+) -> Scroll {
+    let mut s = Scroll {
+        zoom: 0.0,
+        pan: Vec2::ZERO,
+        pinch: 1.0,
+        scrolled: false,
+        panning: false,
+    };
+    // The held modifiers, as egui sees them (synthetic events in tests
+    // carry their own, which may differ).
+    let mods = i.modifiers;
     for e in &i.events {
         match e {
             egui::Event::MouseWheel {
                 unit,
                 delta,
-                modifiers,
                 phase: egui::TouchPhase::Move,
+                source,
                 ..
-            } if !modifiers.shift => {
-                scroll += match unit {
-                    egui::MouseWheelUnit::Point => delta.y,
-                    egui::MouseWheelUnit::Line => delta.y * line_px,
-                    egui::MouseWheelUnit::Page => delta.y * i.viewport_rect().height(),
+            } => {
+                let d = match unit {
+                    egui::MouseWheelUnit::Point => *delta,
+                    egui::MouseWheelUnit::Line => *delta * line_px,
+                    egui::MouseWheelUnit::Page => *delta * i.viewport_rect().height(),
                 };
+                let trackpad = gesture.pans(*source, *unit);
+                let zooms = if trackpad {
+                    mods.command
+                } else {
+                    wheel_zooms(mods)
+                };
+                s.scrolled = true;
+                s.panning = !zooms;
+                if zooms {
+                    s.zoom += d.y;
+                } else if !trackpad && mods.shift && d.x == 0.0 {
+                    // Shift turns a vertical wheel sideways.
+                    s.pan += Vec2::new(d.y, 0.0);
+                } else {
+                    s.pan += d;
+                }
             }
-            egui::Event::Zoom(f) => pinch *= f,
+            egui::Event::Zoom(f) => s.pinch *= f,
             _ => {}
         }
     }
-    let pinch = i.multi_touch().map_or(pinch, |t| t.zoom_delta);
-    (scroll, pinch)
+    s.pinch = i.multi_touch().map_or(s.pinch, |t| t.zoom_delta);
+    s
 }
 
 /// Draws rows `0..n` of a list with `row`, but only the rows inside the

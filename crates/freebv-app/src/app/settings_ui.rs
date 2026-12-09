@@ -23,6 +23,18 @@ impl FreeBv {
                     .default_open(true)
                     .show(ui, |ui| {
                         egui::Grid::new("nav").num_columns(2).show(ui, |ui| {
+                            ui.label("Scroll gesture");
+                            egui::ComboBox::from_id_salt("scroll-gesture")
+                                .selected_text(s.scroll_gesture.label())
+                                .show_ui(ui, |ui| {
+                                    for g in ScrollGesture::ALL {
+                                        ui.selectable_value(&mut s.scroll_gesture, g, g.label())
+                                            .on_hover_text(g.hint());
+                                    }
+                                })
+                                .response
+                                .on_hover_text(s.scroll_gesture.hint());
+                            ui.end_row();
                             ui.label("Zoom step");
                             ui.add(egui::Slider::new(&mut s.zoom_step, 1.05..=2.0));
                             ui.end_row();
@@ -231,6 +243,10 @@ impl FreeBv {
                             ui.label("Board photo opacity");
                             ui.add(egui::Slider::new(&mut s.photo_opacity, 0.0..=1.0));
                         });
+                        ui.checkbox(&mut s.reduce_motion, "Reduce motion").on_hover_text(
+                            "Messages go away without fading; a name picked in the \
+                             schematic gets a steady highlight instead of a blink",
+                        );
                         ui.checkbox(&mut s.show_minimap, "Minimap");
                         egui::ComboBox::from_label("Minimap position")
                             .selected_text(s.minimap_place.label())

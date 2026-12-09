@@ -11,9 +11,11 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 | `Ctrl+O` | Open a board |
 | `Ctrl+L` | Library: find boards and schematics |
 | `Ctrl+J` | Repair jobs |
-| `Ctrl+G` | Diagnostic guides |
+| `Ctrl+Alt+G` | Diagnostic guides |
 | `Ctrl+,` | Settings |
 | `F12` or `Ctrl+Print Screen` | Screenshot of the board view |
+| `Ctrl+W` | Close the board (and its schematic) |
+| `F11` (Mac: `Ctrl+Cmd+F`) | Enter or exit full screen |
 | `F1` | Keyboard shortcuts |
 
 ## Finding things
@@ -23,6 +25,8 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 | `Ctrl+F` or `/` | Find a part, net or pin |
 | `Ctrl+M` | Multisearch: nets shared by several parts |
 | `Up` / `Down`, `Enter` | Pick a search result, jump to it |
+| `Ctrl+G` / `Ctrl+Shift+G` | Next / previous match: the schematic's hits, else the board search's results |
+| `Ctrl+[` / `Ctrl+]` | Back / forward through the places you jumped to (also mouse buttons 4 / 5 and the toolbar arrows) |
 | `Esc` | Clear the selection |
 
 ## Moving around
@@ -30,7 +34,8 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 | Keys | Mouse | Action |
 |---|---|---|
 | arrow keys (Shift: bigger steps) | drag | Pan |
-| `+` / `-` (Shift: bigger steps) | wheel, pinch | Zoom |
+| `+` / `-` (Shift: bigger steps) | mouse wheel, pinch, `Ctrl` + trackpad scroll | Zoom |
+| | two fingers on a trackpad | Pan (Settings > Navigation > Scroll gesture changes what scrolling does) |
 | `F` or `Home` | | Fit the board |
 | `,` / `.` | | Rotate left / right |
 | `Space` | middle click | Flip to the other side |
@@ -44,8 +49,8 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 |---|---|---|
 | | click a pin | Select its net |
 | | click a part, `Ctrl`+click to add | Select parts |
-| | right click | Menu, or find in the schematic when one is open |
-| | `Shift` + right click | Menu, even with a schematic open |
+| | right click | Menu; its first item finds the part or net in the schematic |
+| | `Alt`+click (Mac: Option-click) | Find the part or the pin's net in the schematic |
 | `H` | | Hidden parts: hide / dim / show |
 | `T` | | Net tracing: off, or 1 to 3 links deep |
 | `C` | | Net lines: spider web, constellation or star |
@@ -56,7 +61,7 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 
 | Keys | Mouse | Action |
 |---|---|---|
-| `F3` / `Shift+F3` | | Next / previous place the name appears |
+| `F3` / `Shift+F3`, `Ctrl+G` / `Ctrl+Shift+G` | | Next / previous place the name appears |
 | `Page Down` / `Page Up` | | Next / previous page |
 | | drag, wheel | Pan, zoom |
 | | right click or double click a name | Select it on the board |

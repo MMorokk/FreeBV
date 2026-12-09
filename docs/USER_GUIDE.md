@@ -97,9 +97,9 @@ minimap in the corner shows where you are; click or drag in it to move.
 - **Hover** over anything to see its name in the status bar at the bottom,
   with more detail in a tooltip.
 - **Right-click** for a menu: select the net or part, copy its name, zoom to
-  it, add a note, or find it in the schematic. When a schematic is open,
-  right-click searches the schematic straight away; hold **Shift** while
-  right-clicking to get the menu instead.
+  it, add a note, or find it in the schematic (the first item).
+  **Alt+click** (**Option-click** on a Mac) on a part or pin searches the
+  schematic straight away.
 
 **Ground and not connected pins.** Ground pins are drawn gray, and clicking
 one selects its part rather than the huge ground net. Pins that connect to
@@ -256,7 +256,7 @@ jobs.
 
 ![A diagnostic guide, one step at a time](screenshots/guide-guides.png)
 
-**File > Diagnostic guides…** (**Ctrl+G**) shows step-by-step checks for
+**File > Diagnostic guides…** (**Ctrl+Alt+G**) shows step-by-step checks for
 the open board. Each step can point at a net, part or pin, which FreeBV
 shows on the board. Use `[` and `]` to go to the previous and next step.
 

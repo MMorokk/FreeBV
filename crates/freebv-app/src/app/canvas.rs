@@ -26,6 +26,7 @@ impl FreeBv {
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let pal = Palette::for_settings(&self.settings);
         let painter = ui.painter_at(rect);
+        self.canvas_rect = Some(rect);
         let Some(scene) = &self.scene else {
             painter.rect_filled(rect, 0.0, pal.background);
             self.pointer_board = None;
@@ -60,11 +61,17 @@ impl FreeBv {
             self.cam.pan_pixels(aside, avp, response.drag_delta());
         }
         if let Some(p) = hover_pos {
+            // A trackpad pans and a pinch zooms at the pointer; a mouse
+            // wheel zooms (Settings > Navigation > Scroll gesture).
             let line_px = ui.ctx().options(|o| o.input_options.line_scroll_speed);
-            let (scroll, zoom) = ui.input(|i| wheel_and_pinch(i, line_px));
-            let mut factor = zoom as f64;
-            if scroll != 0.0 {
-                factor *= self.settings.zoom_step.powf(scroll as f64 / 50.0);
+            let gesture = self.settings.scroll_gesture;
+            let sc = ui.input(|i| scroll_input(i, line_px, gesture, |m| !m.shift));
+            if sc.pan != Vec2::ZERO {
+                self.cam.pan_pixels(aside, avp, sc.pan);
+            }
+            let mut factor = sc.pinch as f64;
+            if sc.zoom != 0.0 {
+                factor *= self.settings.zoom_step.powf(sc.zoom as f64 / 50.0);
             }
             if (factor - 1.0).abs() > 1e-6 {
                 self.cam.zoom_at(factor, aside, avp, p);
@@ -98,7 +105,17 @@ impl FreeBv {
         });
         self.hover_board = hit;
 
-        if response.clicked() {
+        // Alt+click (Option-click) on a part or pin searches the
+        // schematic for it.
+        let alt_search = response.clicked()
+            && self.settings.schematic.option_click_search
+            && ui.input(|i| i.modifiers.alt);
+        let alt_query = hit
+            .filter(|_| alt_search)
+            .and_then(|h| schematic_query(scene, h));
+        if let Some(a) = alt_query {
+            self.actions.push(a);
+        } else if response.clicked() {
             let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
             // With muted ground on, a click on ground never selects the
             // ground net: a ground pin selects its part instead, and ground
@@ -141,19 +158,9 @@ impl FreeBv {
                 }
             }
         }
-        // Right click on a part or pin searches the schematic, when one is
-        // open; Shift+right click (or right click on empty board) still
-        // opens the menu.
-        let mut suppress_menu = false;
+        // Right click always opens the menu, for what is under it.
         if response.secondary_clicked() {
             self.context_target = hit;
-            let shift = ui.input(|i| i.modifiers.shift);
-            if self.settings.schematic.right_click_search && self.sch.is_open() && !shift {
-                if let Some(a) = hit.and_then(|h| schematic_query(scene, h)) {
-                    self.actions.push(a);
-                    suppress_menu = true;
-                }
-            }
         }
 
         // Draw each side.
@@ -269,11 +276,14 @@ impl FreeBv {
         let target = self.context_target;
         let mut acts = Vec::new();
         let has_sch = self.sch.is_open();
-        if !suppress_menu {
-            response.context_menu(|ui| {
-                context_menu(ui, scene, target, has_sch, &mut acts);
-            });
-        }
+        let alt_hint = self
+            .settings
+            .schematic
+            .option_click_search
+            .then(crate::keys::alt_click);
+        response.context_menu(|ui| {
+            context_menu(ui, scene, target, has_sch, alt_hint, &mut acts);
+        });
         self.actions.extend(acts);
 
         if self.settings.show_minimap {

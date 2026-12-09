@@ -42,10 +42,16 @@ pub enum Command {
     GuidePrevious,
     GuideNext,
     ClearSelection,
+    CloseBoard,
+    FindNext,
+    FindPrevious,
+    FullScreen,
+    Back,
+    Forward,
 }
 
 impl Command {
-    pub const ALL: [Command; 27] = [
+    pub const ALL: [Command; 33] = [
         Command::Open,
         Command::Search,
         Command::Multisearch,
@@ -73,6 +79,12 @@ impl Command {
         Command::GuidePrevious,
         Command::GuideNext,
         Command::ClearSelection,
+        Command::CloseBoard,
+        Command::FindNext,
+        Command::FindPrevious,
+        Command::FullScreen,
+        Command::Back,
+        Command::Forward,
     ];
 
     pub fn label(self) -> &'static str {
@@ -104,6 +116,12 @@ impl Command {
             Command::GuidePrevious => "Guide: previous step",
             Command::GuideNext => "Guide: next step",
             Command::ClearSelection => "Clear the selection",
+            Command::CloseBoard => "Close the board",
+            Command::FindNext => "Find next (schematic, else board search)",
+            Command::FindPrevious => "Find previous (schematic, else board search)",
+            Command::FullScreen => "Enter or exit full screen",
+            Command::Back => "Back to the previous place",
+            Command::Forward => "Forward again",
         }
     }
 
@@ -143,6 +161,10 @@ impl Command {
                 | Command::Settings
                 | Command::Screenshot
                 | Command::Help
+                | Command::CloseBoard
+                | Command::FindNext
+                | Command::FindPrevious
+                | Command::FullScreen
         )
     }
 
@@ -155,7 +177,8 @@ impl Command {
             Command::Multisearch => vec![cmd(Key::M)],
             Command::Library => vec![cmd(Key::L)],
             Command::Jobs => vec![cmd(Key::J)],
-            Command::Guides => vec![cmd(Key::G)],
+            // Cmd+G is Find Next in every Mac app, so guides take Alt.
+            Command::Guides => vec![Binding::new(Modifiers::COMMAND | Modifiers::ALT, Key::G)],
             Command::Settings => vec![cmd(Key::Comma)],
             // Cmd+Shift+S everywhere (Print Screen is missing on Mac
             // keyboards); F12 too where the system does not take it.
@@ -186,6 +209,21 @@ impl Command {
             Command::GuidePrevious => vec![plain(Key::OpenBracket)],
             Command::GuideNext => vec![plain(Key::CloseBracket)],
             Command::ClearSelection => vec![plain(Key::Escape)],
+            Command::CloseBoard => vec![cmd(Key::W)],
+            Command::FindNext => vec![cmd(Key::G)],
+            Command::FindPrevious => {
+                vec![Binding::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)]
+            }
+            // Control+Cmd+F on a Mac, F11 elsewhere.
+            Command::FullScreen => {
+                if MAC {
+                    vec![Binding::new(Modifiers::COMMAND | Modifiers::CTRL, Key::F)]
+                } else {
+                    vec![plain(Key::F11)]
+                }
+            }
+            Command::Back => vec![cmd(Key::OpenBracket)],
+            Command::Forward => vec![cmd(Key::CloseBracket)],
         }
     }
 }
@@ -198,15 +236,27 @@ pub struct Binding {
     pub command: bool,
     pub shift: bool,
     pub alt: bool,
+    /// The Control key on a Mac, where it is not the command key
+    /// (Control+Cmd+F). Always false elsewhere.
+    pub ctrl: bool,
+}
+
+/// Cmd and Control are different keys on a Mac only.
+const MAC: bool = cfg!(target_os = "macos");
+
+/// Whether the command key (Ctrl, or Cmd on a Mac) is held.
+fn command_held(m: Modifiers) -> bool {
+    m.command || m.mac_cmd || (!MAC && m.ctrl)
 }
 
 impl Binding {
     pub fn new(m: Modifiers, key: Key) -> Binding {
         Binding {
             key,
-            command: m.command || m.ctrl,
+            command: command_held(m),
             shift: m.shift,
             alt: m.alt,
+            ctrl: MAC && m.ctrl,
         }
     }
 
@@ -221,13 +271,16 @@ impl Binding {
         if self.alt {
             m |= Modifiers::ALT;
         }
+        if self.ctrl {
+            m |= Modifiers::CTRL;
+        }
         m
     }
 
     /// Handled even while a text box has the keyboard: it has a modifier
     /// or is a function key, so it cannot be typing.
     pub fn is_global(self) -> bool {
-        self.command || self.alt || is_function_key(self.key)
+        self.command || self.alt || self.ctrl || is_function_key(self.key)
     }
 
     /// As the platform writes it (`Ctrl+F`, `⌘F`).
@@ -242,6 +295,7 @@ impl Binding {
             command: false,
             shift: false,
             alt: false,
+            ctrl: false,
         };
         let parts: Vec<&str> = s.split('+').map(str::trim).collect();
         let (key, mods) = parts.split_last()?;
@@ -250,6 +304,9 @@ impl Binding {
                 "ctrl" | "cmd" | "command" => b.command = true,
                 "shift" => b.shift = true,
                 "alt" | "option" => b.alt = true,
+                // The Mac Control key; elsewhere Control is the command key.
+                "control" if MAC => b.ctrl = true,
+                "control" => b.command = true,
                 _ => return None,
             }
         }
@@ -259,7 +316,8 @@ impl Binding {
 
     fn matches(self, cmd: Command, key: Key, m: Modifiers) -> bool {
         self.key == key
-            && self.command == (m.command || m.ctrl)
+            && self.command == command_held(m)
+            && self.ctrl == (MAC && m.ctrl)
             && self.alt == m.alt
             && (self.shift == m.shift || (!self.shift && cmd.shift_free()))
     }
@@ -267,6 +325,9 @@ impl Binding {
 
 impl fmt::Display for Binding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.ctrl {
+            f.write_str("Control+")?;
+        }
         if self.command {
             f.write_str("Ctrl+")?;
         }
@@ -290,6 +351,15 @@ impl<'de> Deserialize<'de> for Binding {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Binding, D::Error> {
         let s = String::deserialize(d)?;
         Binding::parse(&s).ok_or_else(|| serde::de::Error::custom(format!("unknown key {s:?}")))
+    }
+}
+
+/// "Option-click" on a Mac, "Alt+click" elsewhere.
+pub fn alt_click() -> &'static str {
+    if MAC {
+        "Option-click"
+    } else {
+        "Alt+click"
     }
 }
 
@@ -507,6 +577,48 @@ mod tests {
                 assert!(seen.insert(b), "{b} is used twice");
             }
         }
+    }
+
+    #[test]
+    fn platform_menu_keys() {
+        let k = KeyMap::default();
+        let first = |c| k.bindings(c)[0];
+        assert_eq!(first(Command::FindNext), Binding::parse("Ctrl+G").unwrap());
+        assert_eq!(
+            first(Command::FindPrevious),
+            Binding::parse("Ctrl+Shift+G").unwrap()
+        );
+        assert_eq!(
+            first(Command::CloseBoard),
+            Binding::parse("Ctrl+W").unwrap()
+        );
+        assert_eq!(
+            first(Command::Back),
+            Binding::parse("Ctrl+OpenBracket").unwrap()
+        );
+        assert_eq!(
+            first(Command::Forward),
+            Binding::parse("Ctrl+CloseBracket").unwrap()
+        );
+        assert_eq!(
+            first(Command::Guides),
+            Binding::parse("Ctrl+Alt+G").unwrap()
+        );
+        let full = first(Command::FullScreen);
+        if MAC {
+            assert!(full.ctrl && full.command && full.key == Key::F);
+            assert_eq!(Binding::parse(&full.to_string()), Some(full));
+        } else {
+            assert_eq!(full, Binding::parse("F11").unwrap());
+        }
+        // Cmd+[ is not the guide's plain [.
+        let m = Modifiers::COMMAND;
+        assert!(first(Command::Back).matches(Command::Back, Key::OpenBracket, m));
+        assert!(!first(Command::GuidePrevious).matches(
+            Command::GuidePrevious,
+            Key::OpenBracket,
+            m
+        ));
     }
 
     #[test]

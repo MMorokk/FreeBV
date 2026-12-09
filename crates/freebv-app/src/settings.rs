@@ -40,6 +40,66 @@ pub enum FlipAnchor {
     ViewCentre,
 }
 
+/// What scrolling (a mouse wheel or two fingers on a trackpad) does on the
+/// board and the schematic. A pinch always zooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ScrollGesture {
+    /// A trackpad pans and a mouse wheel zooms.
+    #[default]
+    Automatic,
+    /// Both zoom, as a mouse wheel does.
+    AlwaysZoom,
+    /// Both pan, as a trackpad does.
+    AlwaysPan,
+}
+
+impl ScrollGesture {
+    pub const ALL: [ScrollGesture; 3] = [
+        ScrollGesture::Automatic,
+        ScrollGesture::AlwaysZoom,
+        ScrollGesture::AlwaysPan,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ScrollGesture::Automatic => "Automatic",
+            ScrollGesture::AlwaysZoom => "Always zoom",
+            ScrollGesture::AlwaysPan => "Always pan",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            ScrollGesture::Automatic => {
+                "Two fingers on a trackpad pan, a mouse wheel zooms. Pinch, or scroll \
+                 with the command key held, to zoom on a trackpad."
+            }
+            ScrollGesture::AlwaysZoom => "A trackpad zooms too, like a mouse wheel.",
+            ScrollGesture::AlwaysPan => {
+                "A mouse wheel pans too (Shift: sideways). Pinch, or scroll with the \
+                 command key held, to zoom."
+            }
+        }
+    }
+
+    /// Whether a scroll event moves the view like a trackpad does (pans),
+    /// rather than like a mouse wheel.
+    pub fn pans(self, source: egui::MouseWheelSource, unit: egui::MouseWheelUnit) -> bool {
+        use egui::{MouseWheelSource as S, MouseWheelUnit as U};
+        match self {
+            ScrollGesture::AlwaysZoom => false,
+            ScrollGesture::AlwaysPan => true,
+            ScrollGesture::Automatic => match source {
+                S::Trackpad | S::Momentum => true,
+                S::Wheel => false,
+                // The platform doesn't say: precise deltas come from
+                // trackpads, whole lines from wheels.
+                _ => unit == U::Point,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MinimapPlace {
     TopLeft,
@@ -157,6 +217,12 @@ pub struct Settings {
     /// Multiplier on the pan step while Shift is held.
     pub pan_shift_multiplier: f32,
     pub flip_anchor: FlipAnchor,
+    /// What scrolling does on the board and the schematic.
+    pub scroll_gesture: ScrollGesture,
+    /// Steady highlights instead of blinks, and messages that go away
+    /// without fading. Older settings kept this in `schematic` only; see
+    /// [`Settings::migrate`].
+    pub reduce_motion: bool,
     pub tooltip_delay: f32,
     /// Pin labels appear once a pin is this many pixels in radius.
     pub pin_label_px: f32,
@@ -485,10 +551,13 @@ pub struct SchematicSettings {
     pub variants: bool,
     /// Open a PDF named like the board when the board opens.
     pub auto_load: bool,
-    /// Right click on a part or pin searches the schematic (Shift+right
-    /// click for the menu). Off: right click always opens the menu.
-    pub right_click_search: bool,
-    /// Mark a picked name with a steady highlight instead of a blink.
+    /// Alt+click (Option+click on a Mac) on a part or pin searches the
+    /// schematic. Right click always opens the menu, whose first item does
+    /// the same. Was `right_click_search`, when right click searched.
+    #[serde(alias = "right_click_search")]
+    pub option_click_search: bool,
+    /// Mark a picked name with a steady highlight instead of a blink. Kept
+    /// equal to [`Settings::reduce_motion`], which older settings lacked.
     pub reduce_motion: bool,
     /// Schematic chosen for each board, by board path.
     pub per_board: std::collections::BTreeMap<String, std::path::PathBuf>,
@@ -511,7 +580,7 @@ impl Default for SchematicSettings {
             case_sensitive: false,
             variants: true,
             auto_load: true,
-            right_click_search: true,
+            option_click_search: true,
             reduce_motion: false,
             per_board: Default::default(),
         }
@@ -528,6 +597,8 @@ impl Default for Settings {
             pan_step: 0.1,
             pan_shift_multiplier: 4.0,
             flip_anchor: FlipAnchor::Pointer,
+            scroll_gesture: ScrollGesture::Automatic,
+            reduce_motion: false,
             tooltip_delay: 0.4,
             pin_label_px: 9.0,
             net_label_px: 30.0,
@@ -567,6 +638,26 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Brings settings saved by an older version up to date.
+    pub fn migrate(&mut self) {
+        // Reduce Motion lived in the schematic's options only.
+        if self.schematic.reduce_motion {
+            self.reduce_motion = true;
+        }
+        self.schematic.reduce_motion = self.reduce_motion;
+    }
+
+    /// Keeps the schematic's copy of Reduce Motion equal to the general
+    /// one. `before` is the general setting at the start of the frame:
+    /// whichever copy changed since wins.
+    pub fn sync_reduce_motion(&mut self, before: bool) {
+        if self.reduce_motion != before {
+            self.schematic.reduce_motion = self.reduce_motion;
+        } else {
+            self.reduce_motion = self.schematic.reduce_motion;
+        }
+    }
+
     pub fn hide_rules(&self) -> HideRules {
         HideRules {
             mechanical: self.hide_mechanical,
@@ -599,6 +690,44 @@ mod tests {
         );
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.plugins, s.plugins);
+    }
+
+    #[test]
+    fn older_settings_carry_over() {
+        // Right click search became Option-click search.
+        let old: Settings =
+            serde_json::from_str(r#"{"schematic":{"right_click_search":false}}"#).unwrap();
+        assert!(!old.schematic.option_click_search);
+        assert!(Settings::default().schematic.option_click_search);
+        assert_eq!(old.scroll_gesture, ScrollGesture::Automatic);
+        // Reduce Motion moved from the schematic to the general settings.
+        let mut old: Settings =
+            serde_json::from_str(r#"{"schematic":{"reduce_motion":true}}"#).unwrap();
+        old.migrate();
+        assert!(old.reduce_motion && old.schematic.reduce_motion);
+        // Turned off from Settings > Look, the schematic follows.
+        old.reduce_motion = false;
+        old.sync_reduce_motion(true);
+        assert!(!old.schematic.reduce_motion);
+        // Turned on from the schematic's options, the general one follows.
+        old.schematic.reduce_motion = true;
+        old.sync_reduce_motion(false);
+        assert!(old.reduce_motion);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert_eq!(back, old);
+    }
+
+    #[test]
+    fn scroll_gesture_sorts_trackpads_from_wheels() {
+        use egui::{MouseWheelSource as S, MouseWheelUnit as U};
+        let a = ScrollGesture::Automatic;
+        assert!(a.pans(S::Trackpad, U::Point));
+        assert!(a.pans(S::Momentum, U::Point));
+        assert!(!a.pans(S::Wheel, U::Line));
+        assert!(a.pans(S::Unknown, U::Point));
+        assert!(!a.pans(S::Unknown, U::Line));
+        assert!(!ScrollGesture::AlwaysZoom.pans(S::Trackpad, U::Point));
+        assert!(ScrollGesture::AlwaysPan.pans(S::Wheel, U::Line));
     }
 
     #[test]

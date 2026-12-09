@@ -129,6 +129,11 @@ pub struct SchematicPane {
     /// Region notes on this PDF: id, page, rectangle fractions, first line.
     pub regions: Vec<(freebv_store::Id, usize, [f32; 4], String)>,
     note_drag: Option<Pos2>,
+    /// What scrolling does (Settings > Navigation), set by the app.
+    pub gesture: crate::settings::ScrollGesture,
+    /// The last scroll panned rather than zoomed: egui's smoothing
+    /// carries it on for a few frames.
+    wheel_pans: bool,
 }
 
 impl Default for SchematicPane {
@@ -166,6 +171,8 @@ impl Default for SchematicPane {
             note_mode: false,
             regions: Vec::new(),
             note_drag: None,
+            gesture: Default::default(),
+            wheel_pans: false,
         }
     }
 }
@@ -815,7 +822,7 @@ impl SchematicPane {
         ui.checkbox(&mut s.reduce_motion, "Reduce motion")
             .on_hover_text("Mark a picked name with a steady highlight instead of a blink");
         ui.separator();
-        ui.checkbox(&mut s.wheel_zooms, "Wheel zooms (Ctrl+wheel scrolls)");
+        ui.checkbox(&mut s.wheel_zooms, "Mouse wheel zooms (Ctrl+wheel scrolls)");
         ui.horizontal(|ui| {
             ui.label("Zoom rate");
             ui.add(egui::Slider::new(&mut s.zoom_rate, 1.05..=2.0));
@@ -837,8 +844,14 @@ impl SchematicPane {
         ui.separator();
         ui.checkbox(&mut s.auto_load, "Open a same-named PDF with the board");
         ui.checkbox(
-            &mut s.right_click_search,
-            "Right click on the board searches here (Shift+right click: menu)",
+            &mut s.option_click_search,
+            format!(
+                "{} on a board part or pin searches here",
+                crate::keys::alt_click()
+            ),
+        )
+        .on_hover_text(
+            "Right click on the board always opens its menu; its first item searches here too",
         );
         ui.separator();
         if ui.button("Part Find…").clicked() {
@@ -931,31 +944,35 @@ impl SchematicPane {
         let hover = response.hover_pos();
         if let Some(p) = hover {
             let line_px = ui.ctx().options(|o| o.input_options.line_scroll_speed);
-            let (wheel, pinch, smooth, raw, ctrl) = ui.input(|i| {
-                let (wheel, pinch) = crate::app::wheel_and_pinch(i, line_px);
-                (
-                    wheel,
-                    pinch,
-                    i.smooth_scroll_delta,
-                    raw_wheel_delta(i, line_px),
-                    i.modifiers.command,
-                )
+            // Two fingers on a trackpad pan (command key: zoom); a mouse
+            // wheel follows "Wheel zooms", which Ctrl swaps. The scroll
+            // gesture setting can make either act like the other.
+            let wheel_setting = s.wheel_zooms;
+            let gesture = self.gesture;
+            let (sc, smooth, ctrl) = ui.input(|i| {
+                let sc = crate::app::scroll_input(i, line_px, gesture, |m| {
+                    !m.shift && wheel_zooms(wheel_setting, m.command)
+                });
+                (sc, i.smooth_scroll_delta, i.modifiers.command)
             });
             // A trackpad pinch always zooms. It arrives as its own zoom
             // event, not as a wheel with Ctrl held.
-            if (pinch - 1.0).abs() > 1e-4 {
-                self.zoom_by(pinch, Some(p));
+            if (sc.pinch - 1.0).abs() > 1e-4 {
+                self.zoom_by(sc.pinch, Some(p));
             }
-            // Wheel zoom follows the wheel at once; wheel panning keeps
-            // egui's smoothing, except with Ctrl held, where egui turns the
-            // wheel into zoom and leaves no scroll delta: then pan by the
-            // raw wheel.
-            if wheel_zooms(s.wheel_zooms, ctrl) {
-                if wheel != 0.0 {
-                    self.zoom_by(s.zoom_rate.powf(wheel / 50.0), Some(p));
-                }
-            } else {
-                let scroll = if ctrl { raw } else { smooth };
+            // Wheel zoom follows the wheel at once.
+            if sc.zoom != 0.0 {
+                self.zoom_by(s.zoom_rate.powf(sc.zoom / 50.0), Some(p));
+            }
+            // Panning keeps egui's smoothing, which goes on for a few
+            // frames after the wheel stops, except with Ctrl held, where
+            // egui turns the wheel into zoom and leaves no scroll delta:
+            // then pan by the raw wheel.
+            if sc.scrolled {
+                self.wheel_pans = sc.panning;
+            }
+            if self.wheel_pans {
+                let scroll = if ctrl { sc.pan } else { smooth };
                 if scroll != Vec2::ZERO {
                     self.center.0 -= scroll.x / self.zoom;
                     self.center.1 -= scroll.y / self.zoom;
@@ -1614,35 +1631,6 @@ fn n_pages_with_hits(hits: &[SearchHit]) -> usize {
 /// command key (Ctrl, or Cmd on a Mac) is held.
 fn wheel_zooms(setting: bool, command: bool) -> bool {
     setting != command
-}
-
-/// This frame's wheel movement in points, both axes, straight from the
-/// wheel events. egui's own scroll delta is empty while Ctrl is held, as
-/// it turns the wheel into zoom. Shift turns a vertical wheel sideways.
-fn raw_wheel_delta(i: &egui::InputState, line_px: f32) -> Vec2 {
-    let mut sum = Vec2::ZERO;
-    for e in &i.events {
-        if let egui::Event::MouseWheel {
-            unit,
-            delta,
-            modifiers,
-            phase: egui::TouchPhase::Move,
-            ..
-        } = e
-        {
-            let d = match unit {
-                egui::MouseWheelUnit::Point => *delta,
-                egui::MouseWheelUnit::Line => *delta * line_px,
-                egui::MouseWheelUnit::Page => *delta * i.viewport_rect().height(),
-            };
-            sum += if modifiers.shift && d.x == 0.0 {
-                Vec2::new(d.y, 0.0)
-            } else {
-                d
-            };
-        }
-    }
-    sum
 }
 
 #[cfg(test)]

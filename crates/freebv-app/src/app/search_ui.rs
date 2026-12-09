@@ -257,6 +257,7 @@ impl FreeBv {
                             let txt =
                                 format!("{}  ({count} of {})", board.net(net).name, parts.len());
                             if ui.selectable_label(false, txt).clicked() {
+                                acts.push(Action::NavMark);
                                 acts.push(Action::SelectNet(net));
                             }
                         }
@@ -274,7 +275,7 @@ impl FreeBv {
 }
 
 /// Results shown per search column.
-const SEARCH_LIMIT: usize = 300;
+pub(super) const SEARCH_LIMIT: usize = 300;
 
 /// The search box's text edit in column `c`.
 pub(super) fn query_id(c: usize) -> egui::Id {

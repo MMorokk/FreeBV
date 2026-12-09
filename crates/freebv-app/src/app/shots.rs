@@ -519,6 +519,51 @@ fn shots() {
     s.idle(&mut app, 5);
     s.shoot(&mut app, "19-file-types");
 
+    // 40. A jump (Back lights up), with its message over the board; then a
+    // warning; then the menu on a right click.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    let u3 = (app.scene.as_ref().unwrap().board.parts.iter())
+        .position(|p| p.name == "U3")
+        .map(|i| PartId(i as u32));
+    if let Some(part) = u3 {
+        app.actions.push(Action::SelectPart { part, add: false });
+        app.actions.push(Action::ZoomPart(part));
+        app.actions.push(Action::Copy("U3".into()));
+    }
+    s.idle(&mut app, 25);
+    s.shoot(&mut app, "40-hud-and-back");
+    app.actions.push(Action::FindInSchematic {
+        text: "U3".into(),
+        source: "Part U3".into(),
+    });
+    s.idle(&mut app, 3);
+    s.shoot(&mut app, "41-hud-warning");
+    if let Some(at) = pin_on_screen(&app, "U3") {
+        s.frame(&mut app, vec![Event::PointerMoved(at)]);
+        s.frame(
+            &mut app,
+            vec![
+                Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        s.idle(&mut app, 3);
+        s.shoot(&mut app, "42-context-menu");
+    }
+
     readings_v2_shots(&dir);
     notes_v2_shots(&dir);
     ai_shots(&dir);
@@ -1114,9 +1159,11 @@ fn ui_symbols_have_glyphs() {
         include_str!("actions.rs"),
         include_str!("canvas.rs"),
         include_str!("frame.rs"),
+        include_str!("hud.rs"),
         include_str!("info_panel.rs"),
         include_str!("menus.rs"),
         include_str!("mod.rs"),
+        include_str!("nav.rs"),
         include_str!("search_ui.rs"),
         include_str!("settings_ui.rs"),
         include_str!("widgets.rs"),
@@ -1132,6 +1179,7 @@ fn ui_symbols_have_glyphs() {
         include_str!("../readings_ui.rs"),
         include_str!("../render.rs"),
         include_str!("../schematic.rs"),
+        include_str!("../settings.rs"),
         include_str!("../search.rs"),
         include_str!("../servers_ui.rs"),
         include_str!("../server_blocked.rs"),
