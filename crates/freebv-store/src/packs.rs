@@ -86,6 +86,9 @@ pub fn import(store: &Store, r: impl Read, limits: &Limits) -> Result<Imported, 
         store: &'a Store,
         out: Imported,
         names: Vec<(BlobId, String)>,
+        /// Merged only once the whole pack has checked out, so a pack that
+        /// fails part way leaves the saved notes and readings untouched.
+        records: Vec<BoardRecords>,
     }
     impl PackSink for Sink<'_> {
         fn manifest(&mut self, m: &Manifest) -> io::Result<()> {
@@ -94,27 +97,8 @@ pub fn import(store: &Store, r: impl Read, limits: &Limits) -> Result<Imported, 
         }
 
         fn records(&mut self, rec: BoardRecords) -> io::Result<()> {
-            let Some(board) = rec.board else {
-                return Ok(());
-            };
-            let name = self
-                .names
-                .iter()
-                .find(|(b, _)| *b == board)
-                .map(|(_, n)| freebv_proto::safe_file_name(n));
-            let path = self.store.state_path_for(&board);
-            let mut st: BoardState = fs::read(&path)
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
-            st.records.board = Some(board);
-            self.out.changed += st.records.merge(rec);
-            if st.file_name.is_empty() {
-                st.file_name = name.unwrap_or_default();
-            }
-            st.version = crate::FORMAT_VERSION;
-            let json = serde_json::to_vec_pretty(&st).map_err(io::Error::other)?;
-            write_atomic(&path, &json)
+            self.records.push(rec);
+            Ok(())
         }
 
         fn file(&mut self, f: &PackFile, data: &mut dyn Read) -> io::Result<()> {
@@ -126,7 +110,14 @@ pub fn import(store: &Store, r: impl Read, limits: &Limits) -> Result<Imported, 
                 licence: Default::default(),
                 label: String::new(),
             };
-            if let Some(p) = self.store.locate(&df) {
+            // `locate` goes by size only; a file edited in place since it
+            // was indexed would stand in for the pack's copy.
+            let same = |p: &PathBuf| {
+                fs::File::open(p)
+                    .and_then(|r| BlobId::of_reader(io::BufReader::new(r)))
+                    .is_ok_and(|b| b == f.blob)
+            };
+            if let Some(p) = self.store.locate(&df).filter(same) {
                 // Already here: still read it through to check the pack.
                 io::copy(data, &mut io::sink())?;
                 self.out.files.push((f.clone(), p));
@@ -158,15 +149,49 @@ pub fn import(store: &Store, r: impl Read, limits: &Limits) -> Result<Imported, 
         store,
         out: Imported::default(),
         names: Vec::new(),
+        records: Vec::new(),
     };
     let manifest = pack::read_pack(r, limits, &mut sink)?;
     let mut out = sink.out;
+    for rec in sink.records {
+        out.changed += merge_records(store, &sink.names, rec)?;
+    }
     if let Some(d) = &manifest.device {
         out.device = Some(store.merge_device(d.clone())?);
         store.link_boards(d)?;
     }
     out.manifest = Some(manifest);
     Ok(out)
+}
+
+/// Merges one board's notes and readings from a pack into its saved
+/// state. Returns how many records were added or changed.
+fn merge_records(
+    store: &Store,
+    names: &[(BlobId, String)],
+    rec: BoardRecords,
+) -> io::Result<usize> {
+    let Some(board) = rec.board else {
+        return Ok(0);
+    };
+    let name = names
+        .iter()
+        .find(|(b, _)| *b == board)
+        .map(|(_, n)| freebv_proto::safe_file_name(n));
+    let path = store.state_path_for(&board);
+    let mut st: BoardState = fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    st.records.board = Some(board);
+    let changed = st.records.merge(rec);
+    if st.file_name.is_empty() {
+        st.file_name = name.unwrap_or_default();
+    }
+    st.version = crate::FORMAT_VERSION;
+    let json = serde_json::to_vec_pretty(&st).map_err(io::Error::other)?;
+    write_atomic(&path, &json)?;
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -227,6 +252,39 @@ mod tests {
             .unwrap()
             .flatten()
             .all(|e| !e.file_name().to_string_lossy().ends_with(".part")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_import_keeps_saved_records() {
+        let root = std::env::temp_dir().join(format!("freebv-pack-cut-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let a = Store::at(root.join("a"));
+        let board = root.join("logic.brd");
+        // Incompressible, so the cut lands inside the file's data, after
+        // the records entry has been read.
+        let data: Vec<u8> = (0..200_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(&board, &data).unwrap();
+        let mut st = a.load(&board);
+        st.add_note(Target::part("U1"), "reflowed");
+        a.save(&board, &st).unwrap();
+        let fb = a.describe_file(&board, FileKind::Boardview).unwrap();
+        let spec = Export {
+            files: vec![(fb.clone(), board.clone())],
+            boards: vec![(fb.blob, st.records.clone())],
+            ..Default::default()
+        };
+        let mut bytes = Vec::new();
+        export(&spec, "test", 3, &mut bytes).unwrap();
+
+        let b = Store::at(root.join("b"));
+        let cut = &bytes[..bytes.len() * 3 / 4];
+        assert!(import(&b, cut, &Limits::default()).is_err());
+        // Nothing from the broken pack was merged.
+        assert!(!b.state_path_for(&fb.blob).exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

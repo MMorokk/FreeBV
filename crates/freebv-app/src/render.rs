@@ -45,6 +45,16 @@ pub struct Palette {
     pub net_web: Color32,
     pub note: Color32,
     pub reading: Color32,
+    /// Readings against a reference set: within 10%, 10 to 30% off, and
+    /// beyond. Unset (transparent, as in custom palettes saved before
+    /// these existed) means the built-in colours for a dark or light
+    /// background.
+    #[serde(default = "unset_color")]
+    pub reading_good: Color32,
+    #[serde(default = "unset_color")]
+    pub reading_off: Color32,
+    #[serde(default = "unset_color")]
+    pub reading_bad: Color32,
     pub nail: Color32,
     pub via: Color32,
     pub drill: Color32,
@@ -87,6 +97,9 @@ impl Palette {
             net_web: Color32::from_rgba_unmultiplied(40, 215, 255, 235),
             note: Color32::from_rgb(255, 196, 64),
             reading: Color32::from_rgb(80, 220, 200),
+            reading_good: Color32::from_rgb(60, 207, 127),
+            reading_off: Color32::from_rgb(240, 165, 48),
+            reading_bad: Color32::from_rgb(255, 92, 117),
             // Violet: apart from the cyan of a selected net, and a diamond.
             nail: Color32::from_rgb(186, 150, 255),
             via: Color32::from_rgb(170, 140, 70),
@@ -121,6 +134,9 @@ impl Palette {
             net_web: Color32::from_rgba_unmultiplied(0, 125, 165, 235),
             note: Color32::from_rgb(230, 150, 0),
             reading: Color32::from_rgb(0, 140, 130),
+            reading_good: Color32::from_rgb(10, 138, 74),
+            reading_off: Color32::from_rgb(184, 110, 0),
+            reading_bad: Color32::from_rgb(200, 30, 58),
             nail: Color32::from_rgb(124, 72, 200),
             via: Color32::from_rgb(150, 115, 30),
             drill: Color32::from_rgb(250, 250, 250),
@@ -184,13 +200,14 @@ impl Palette {
             BoardTheme::Classic => Palette::light(),
             BoardTheme::Olive => Palette::olive(),
             BoardTheme::Retro => Palette::retro(),
-            BoardTheme::Custom => s.custom_palette.unwrap_or_else(|| {
-                if s.dark {
-                    Palette::dark()
-                } else {
-                    Palette::light()
+            BoardTheme::Custom => match s.custom_palette {
+                Some(mut p) => {
+                    p.fill_unset();
+                    p
                 }
-            }),
+                None if s.dark => Palette::dark(),
+                None => Palette::light(),
+            },
         }
     }
 }
@@ -214,6 +231,11 @@ pub struct Highlight<'a> {
     pub notes: Option<&'a std::collections::HashSet<Item>>,
     /// Reading labels of measured nets.
     pub readings: Option<&'a std::collections::HashMap<NetId, crate::notes::ReadingMark>>,
+    /// Drawn as one half of the butterfly view. The other half shows the
+    /// far side's pads, so net lines to them are left out here: clipped at
+    /// the divider, each would meet its mirror image from the other half
+    /// and read as one line running across both.
+    pub butterfly: bool,
 }
 
 fn fade(c: Color32, a: f32) -> Color32 {
@@ -674,7 +696,7 @@ fn draw_net_lines(
             } else {
                 solid.push(Shape::line_segment([pa, pb], Stroke::new(width, color)));
             }
-        } else {
+        } else if !hl.butterfly {
             batch.segment(pa, pb, fade(color, 0.6), &hidden_style, clip);
             if dashed {
                 for (p, vis) in [(pa, a_vis), (pb, b_vis)] {
@@ -1564,17 +1586,39 @@ pub fn side_label(painter: &Painter, xf: &Xf, pal: &Palette) {
 /// reading colour when there is nothing to compare with.
 pub fn deviation_color(d: Option<freebv_store::Deviation>, pal: &Palette) -> Color32 {
     use freebv_store::Deviation;
-    let bg = pal.background;
-    let light = bg.r() as u32 + bg.g() as u32 + bg.b() as u32 > 384;
-    match (d, light) {
-        (None, _) => pal.reading,
-        (Some(Deviation::Good), false) => Color32::from_rgb(60, 207, 127),
-        (Some(Deviation::Off), false) => Color32::from_rgb(240, 165, 48),
-        (Some(Deviation::Bad), false) => Color32::from_rgb(255, 92, 117),
-        (Some(Deviation::Good), true) => Color32::from_rgb(10, 138, 74),
-        (Some(Deviation::Off), true) => Color32::from_rgb(184, 110, 0),
-        (Some(Deviation::Bad), true) => Color32::from_rgb(200, 30, 58),
+    match d {
+        None => pal.reading,
+        Some(Deviation::Good) => pal.reading_good,
+        Some(Deviation::Off) => pal.reading_off,
+        Some(Deviation::Bad) => pal.reading_bad,
     }
+}
+
+impl Palette {
+    /// Gives colours a custom palette saved before they existed the
+    /// built-in ones for its background, dark or light.
+    pub fn fill_unset(&mut self) {
+        let bg = self.background;
+        let base = if bg.r() as u32 + bg.g() as u32 + bg.b() as u32 > 384 {
+            Palette::light()
+        } else {
+            Palette::dark()
+        };
+        for (c, b) in [
+            (&mut self.reading_good, base.reading_good),
+            (&mut self.reading_off, base.reading_off),
+            (&mut self.reading_bad, base.reading_bad),
+        ] {
+            if *c == unset_color() {
+                *c = b;
+            }
+        }
+    }
+}
+
+/// Marks a palette colour as not set (see [`Palette::reading_good`]).
+fn unset_color() -> Color32 {
+    Color32::TRANSPARENT
 }
 
 #[cfg(test)]

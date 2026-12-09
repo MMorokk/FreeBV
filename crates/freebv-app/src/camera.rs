@@ -180,10 +180,12 @@ impl Camera {
         self.pin_point(self.side, viewport, b, anchor);
     }
 
-    pub fn toggle_mirror(&mut self, viewport: ScreenRect, anchor: Pos2) {
-        let b = Xf::new(*self, self.side, viewport).to_board(anchor);
+    /// Mirrors the view, keeping the board point under `anchor` still in
+    /// `viewport`, which shows `side`.
+    pub fn toggle_mirror(&mut self, side: Side, viewport: ScreenRect, anchor: Pos2) {
+        let b = Xf::new(*self, side, viewport).to_board(anchor);
         self.mirror = !self.mirror;
-        self.pin_point(self.side, viewport, b, anchor);
+        self.pin_point(side, viewport, b, anchor);
     }
 }
 

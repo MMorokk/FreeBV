@@ -760,14 +760,7 @@ impl FreeBv {
             format: scene.format.clone(),
         });
         self.scene = Some(scene);
-        self.search.cache = Default::default();
-        self.net_lists = None;
-        self.trace = None;
-        self.sel = Selection::default();
-        self.extra_parts.clear();
-        self.history.clear();
-        self.nav.clear();
-        self.zoom_ring = None;
+        self.forget_board_items();
         self.photos = [None, None];
         self.pending_photos = photos;
         self.pending_fit = true;

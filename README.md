@@ -26,7 +26,7 @@ your computer:
 | Linux (most distributions) | `FreeBV-…-x86_64.AppImage` |
 | Mac (Apple Silicon or Intel) | `freebv-…-macos-universal.dmg` |
 
-The `…` is the version number, for example `0.1.0-alpha.8`. You can ignore
+The `…` is the version number, for example `0.1.0-alpha.9`. You can ignore
 the other files.
 
 ### Install on Windows

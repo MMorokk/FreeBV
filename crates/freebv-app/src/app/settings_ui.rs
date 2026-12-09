@@ -569,10 +569,11 @@ pub(super) fn keys_editor(
 /// Colour pickers for the custom board theme.
 pub(super) fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
     let pal = s.custom_palette.get_or_insert_with(Palette::dark);
+    pal.fill_unset();
     egui::Grid::new("custom-theme")
         .num_columns(4)
         .show(ui, |ui| {
-            let rows: [(&str, &mut Color32); 16] = [
+            let rows: [(&str, &mut Color32); 19] = [
                 ("Background", &mut pal.background),
                 ("Board", &mut pal.board_fill),
                 ("Board outline", &mut pal.board_outline),
@@ -589,6 +590,9 @@ pub(super) fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
                 ("Vias", &mut pal.via),
                 ("Test points", &mut pal.nail),
                 ("Readings", &mut pal.reading),
+                ("Reading near reference", &mut pal.reading_good),
+                ("Reading somewhat off", &mut pal.reading_off),
+                ("Reading far off", &mut pal.reading_bad),
             ];
             for (i, (label, c)) in rows.into_iter().enumerate() {
                 ui.color_edit_button_srgba(c);

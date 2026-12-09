@@ -188,6 +188,22 @@ pub fn clip_segment(a: Pos2, b: Pos2, r: Rect) -> Option<(f32, f32)> {
     (t0 < t1).then_some((t0, t1))
 }
 
+/// The pieces of a butterfly link from `a` (in the top half, `top`) to `b`
+/// (in the bottom half, `bottom`) that may be drawn: the part left of the
+/// divider inside the top half, and the part right of it inside the bottom
+/// half. Nothing when an end lies behind the other half (panned past the
+/// divider), where the line would cross that half and point at nothing.
+pub fn butterfly_link_pieces(a: Pos2, b: Pos2, top: Rect, bottom: Rect) -> Vec<(Pos2, Pos2)> {
+    if a.x > top.max.x || b.x < bottom.min.x {
+        return Vec::new();
+    }
+    [top, bottom]
+        .into_iter()
+        .filter_map(|r| clip_segment(a, b, r))
+        .map(|(t0, t1)| (a + (b - a) * t0, a + (b - a) * t1))
+        .collect()
+}
+
 /// A small hollow ring at a pad that sits on the other side of the board,
 /// so a line that ends there reads as "continues underneath".
 pub fn other_side_marker(painter: &egui::Painter, at: Pos2, color: Color32, bg: Color32) {
@@ -277,5 +293,25 @@ mod tests {
         assert_eq!(b.dash_count(), MAX_DASHES);
         // 60k dash quads plus at most 100 solid ones.
         assert!(b.dashes.vertices.len() <= (MAX_DASHES + 100) * 4);
+    }
+
+    #[test]
+    fn butterfly_link_stays_in_its_halves() {
+        let top = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(98.0, 100.0));
+        let bottom = Rect::from_min_max(Pos2::new(102.0, 0.0), Pos2::new(200.0, 100.0));
+        // Ends in their own halves: two pieces, none inside the gap.
+        let p = butterfly_link_pieces(Pos2::new(50.0, 50.0), Pos2::new(150.0, 50.0), top, bottom);
+        assert_eq!(p.len(), 2);
+        assert!(p[0].1.x <= 98.0 + 1e-3 && p[1].0.x >= 102.0 - 1e-3);
+        // The top end panned behind the bottom half: nothing drawn over it.
+        let p = butterfly_link_pieces(Pos2::new(160.0, 50.0), Pos2::new(150.0, 50.0), top, bottom);
+        assert!(p.is_empty());
+        // The bottom end behind the top half: likewise.
+        let p = butterfly_link_pieces(Pos2::new(20.0, 50.0), Pos2::new(60.0, 50.0), top, bottom);
+        assert!(p.is_empty());
+        // An end off screen on its own side: clipped, still drawn.
+        let p = butterfly_link_pieces(Pos2::new(-500.0, 50.0), Pos2::new(150.0, 50.0), top, bottom);
+        assert_eq!(p.len(), 2);
+        assert!(p[0].0.x >= -1e-3);
     }
 }

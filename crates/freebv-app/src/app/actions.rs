@@ -84,6 +84,14 @@ impl FreeBv {
                 if add {
                     if let Some(i) = self.sel.parts.iter().position(|p| *p == part) {
                         self.sel.parts.remove(i);
+                        // The selected pin goes with its part; its net
+                        // stays selected on its own.
+                        let pin_part = (self.scene.as_ref())
+                            .zip(self.sel.pin)
+                            .map(|(s, pin)| s.board.pin(pin).part);
+                        if pin_part == Some(part) {
+                            self.sel.pin = None;
+                        }
                     } else {
                         self.sel.parts.push(part);
                     }
@@ -181,10 +189,11 @@ impl FreeBv {
                 self.toast(ctx, format!("Copied {text}"));
             }
             Action::Fit => self.fit(),
-            Action::Rotate(q) => {
-                let anchor = if self.butterfly { vp.center() } else { centre };
-                self.cam.rotate(q, vside, vp, anchor);
-            }
+            Action::Rotate(q) => self.cam.rotate(q, vside, vp, centre),
+            // The butterfly view shows both sides already, each half with a
+            // fixed side: turning the board over there would only move the
+            // camera sideways.
+            Action::FlipSide(_) | Action::FlipVertical if self.butterfly => {}
             Action::FlipSide(at) => {
                 let anchor = match (self.settings.flip_anchor, at) {
                     (FlipAnchor::Pointer, Some(p)) => p,
@@ -195,9 +204,12 @@ impl FreeBv {
             Action::FlipVertical => self
                 .cam
                 .flip_vertical(self.main_vp.0, self.main_vp.0.center()),
-            Action::Mirror => self
-                .cam
-                .toggle_mirror(self.main_vp.0, self.main_vp.0.center()),
+            Action::Mirror => {
+                // The side the main half really shows (always the top in
+                // the butterfly view, whatever `cam.side` says).
+                let (mvp, mside) = self.main_vp;
+                self.cam.toggle_mirror(mside, mvp, mvp.center());
+            }
             Action::ToggleButterfly => {
                 self.butterfly = !self.butterfly;
                 self.pending_fit = true;
@@ -802,14 +814,24 @@ impl FreeBv {
         self.notes.readings.clear();
         self.notes.editor = None;
         self.device.device = None;
-        self.readings_ui.walk = None;
-        self.readings_ui.quick = None;
         if self.sch.is_open() || self.sch.path.is_some() {
             self.sch.close();
         }
         self.pdf_without_board = false;
         self.pdf_for_board = None;
         self.pending_schematic = None;
+        self.forget_board_items();
+        self.search.open = false;
+        self.multi.open = false;
+        self.photos = [None, None];
+        self.cam = Camera::default();
+        self.butterfly = false;
+    }
+
+    /// Drops everything that holds part, pin or net ids of the current
+    /// board. Ids are indices: kept across a board change they point at
+    /// other items of the new board, or past its end.
+    pub(super) fn forget_board_items(&mut self) {
         self.sel = Selection::default();
         self.extra_parts.clear();
         self.history.clear();
@@ -818,15 +840,14 @@ impl FreeBv {
         self.trace = None;
         self.hover_board = None;
         self.hover_panel = None;
+        self.hover_panel_net = None;
         self.hover_search = None;
-        self.search.open = false;
-        self.search.cache = Default::default();
-        self.multi.open = false;
-        self.photos = [None, None];
-        self.zoom_ring = None;
+        self.hover_since = None;
         self.context_target = None;
-        self.cam = Camera::default();
-        self.butterfly = false;
+        self.search.cache = Default::default();
+        self.readings_ui.walk = None;
+        self.readings_ui.quick = None;
+        self.zoom_ring = None;
     }
 
     /// Find Next / Previous: the schematic's hits when there are any, else
@@ -877,10 +898,8 @@ impl FreeBv {
 
     /// Makes sure `side` is the one shown (single view only).
     pub(super) fn show_side(&mut self, side: Side) {
-        if !self.butterfly && side != Side::Both && side != self.cam.side {
-            let c = self.cam.center;
+        if !self.butterfly && side != Side::Both {
             self.cam.side = side;
-            self.cam.center = c;
         }
     }
 
