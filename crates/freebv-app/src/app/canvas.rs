@@ -26,6 +26,7 @@ impl FreeBv {
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let pal = Palette::for_settings(&self.settings);
         let painter = ui.painter_at(rect);
+        self.canvas_rect = Some(rect);
         let Some(scene) = &self.scene else {
             painter.rect_filled(rect, 0.0, pal.background);
             self.pointer_board = None;
@@ -60,11 +61,17 @@ impl FreeBv {
             self.cam.pan_pixels(aside, avp, response.drag_delta());
         }
         if let Some(p) = hover_pos {
+            // A trackpad pans and a pinch zooms at the pointer; a mouse
+            // wheel zooms (Settings > Navigation > Scroll gesture).
             let line_px = ui.ctx().options(|o| o.input_options.line_scroll_speed);
-            let (scroll, zoom) = ui.input(|i| wheel_and_pinch(i, line_px));
-            let mut factor = zoom as f64;
-            if scroll != 0.0 {
-                factor *= self.settings.zoom_step.powf(scroll as f64 / 50.0);
+            let gesture = self.settings.scroll_gesture;
+            let sc = ui.input(|i| scroll_input(i, line_px, gesture, |m| !m.shift));
+            if sc.pan != Vec2::ZERO {
+                self.cam.pan_pixels(aside, avp, sc.pan);
+            }
+            let mut factor = sc.pinch as f64;
+            if sc.zoom != 0.0 {
+                factor *= self.settings.zoom_step.powf(sc.zoom as f64 / 50.0);
             }
             if (factor - 1.0).abs() > 1e-6 {
                 self.cam.zoom_at(factor, aside, avp, p);
@@ -98,7 +105,17 @@ impl FreeBv {
         });
         self.hover_board = hit;
 
-        if response.clicked() {
+        // Alt+click (Option-click) on a part or pin searches the
+        // schematic for it.
+        let alt_search = response.clicked()
+            && self.settings.schematic.option_click_search
+            && ui.input(|i| i.modifiers.alt);
+        let alt_query = hit
+            .filter(|_| alt_search)
+            .and_then(|h| schematic_query(scene, h));
+        if let Some(a) = alt_query {
+            self.actions.push(a);
+        } else if response.clicked() {
             let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
             // With muted ground on, a click on ground never selects the
             // ground net: a ground pin selects its part instead, and ground
@@ -115,7 +132,9 @@ impl FreeBv {
                     let p = scene.board.pin(pin);
                     if nc(p.net) {
                         // Unclickable.
-                    } else if muted(p.net) {
+                    } else if muted(p.net) || add {
+                        // Ctrl/Shift+click adds (or removes) the pin's
+                        // part, as on the part itself.
                         self.actions.push(Action::SelectPart { part: p.part, add });
                     } else {
                         self.actions.push(Action::SelectPin(pin));
@@ -139,19 +158,9 @@ impl FreeBv {
                 }
             }
         }
-        // Right click on a part or pin searches the schematic, when one is
-        // open; Shift+right click (or right click on empty board) still
-        // opens the menu.
-        let mut suppress_menu = false;
+        // Right click always opens the menu, for what is under it.
         if response.secondary_clicked() {
             self.context_target = hit;
-            let shift = ui.input(|i| i.modifiers.shift);
-            if self.settings.schematic.right_click_search && self.sch.is_open() && !shift {
-                if let Some(a) = hit.and_then(|h| schematic_query(scene, h)) {
-                    self.actions.push(a);
-                    suppress_menu = true;
-                }
-            }
         }
 
         // Draw each side.
@@ -184,7 +193,8 @@ impl FreeBv {
             if let Some(o) = &overlay {
                 o.paint(&p, &xf, side);
             }
-            if self.settings.layers.side_label {
+            // Each half of the butterfly view says which side it is.
+            if self.settings.layers.side_label || self.butterfly {
                 render::side_label(&p, &xf, &pal);
             }
             if let Some((c, r, t0)) = self.zoom_ring {
@@ -267,13 +277,39 @@ impl FreeBv {
         let target = self.context_target;
         let mut acts = Vec::new();
         let has_sch = self.sch.is_open();
-        if !suppress_menu {
-            response.context_menu(|ui| {
-                context_menu(ui, scene, target, has_sch, &mut acts);
-            });
-        }
+        let alt_hint = self
+            .settings
+            .schematic
+            .option_click_search
+            .then(crate::keys::alt_click);
+        response.context_menu(|ui| {
+            context_menu(ui, scene, target, has_sch, alt_hint, &mut acts);
+        });
         self.actions.extend(acts);
 
+        if self.settings.layers.legend {
+            // Bottom left, or top left when the minimap is down there.
+            let minimap_left = self.settings.show_minimap
+                && self.settings.minimap_place == MinimapPlace::BottomLeft;
+            let p = painter.with_clip_rect(rect);
+            let (at, anchor) = if minimap_left {
+                let label = if self.settings.layers.side_label {
+                    34.0
+                } else {
+                    0.0
+                };
+                (
+                    rect.left_top() + Vec2::new(8.0, 8.0 + label),
+                    egui::Align2::LEFT_TOP,
+                )
+            } else {
+                (
+                    rect.left_bottom() + Vec2::new(8.0, -8.0),
+                    egui::Align2::LEFT_BOTTOM,
+                )
+            };
+            render::pin_legend(&p, at, anchor, &self.settings, &pal);
+        }
         if self.settings.show_minimap {
             self.minimap(ui, rect, &pal);
         }
@@ -371,10 +407,7 @@ impl FreeBv {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let dir = p
-                    .parent()
-                    .map(|d| d.display().to_string())
-                    .unwrap_or_default();
+                let dir = p.parent().map(crate::paths::display).unwrap_or_default();
                 let mut job = egui::text::LayoutJob::default();
                 job.append(
                     &name,
@@ -394,17 +427,30 @@ impl FreeBv {
                         ..Default::default()
                     },
                 );
-                job.wrap = egui::text::TextWrapping::truncate_at_width(width - 20.0);
+                // Name and folder, one line each; a long folder ends in "…".
+                job.wrap = egui::text::TextWrapping {
+                    max_rows: 2,
+                    break_anywhere: true,
+                    ..egui::text::TextWrapping::truncate_at_width(width - 20.0)
+                };
                 let r = ui
                     .add(
                         egui::Button::new(job)
                             .frame_when_inactive(false)
                             .min_size(Vec2::new(width, 36.0)),
                     )
-                    .on_hover_text(p.display().to_string());
+                    .on_hover_text(crate::paths::display(p));
                 if r.clicked() {
                     self.actions.push(Action::Open(p.clone()));
                 }
+                r.context_menu(|ui| {
+                    if ui.button("Remove from Recents").clicked() {
+                        self.actions.push(Action::RemoveRecent(p.clone()));
+                    }
+                    if ui.button(crate::paths::reveal_label()).clicked() {
+                        self.actions.push(Action::RevealInFolder(p.clone()));
+                    }
+                });
                 let _ = i;
             }
             ui.add_space(12.0);
@@ -425,7 +471,7 @@ impl FreeBv {
             ui.label(
                 RichText::new(
                     "Dropping files onto the window doesn't work on Wayland yet. \
-                     Settings > Files can switch FreeBV to X11, where it does.",
+                     Settings > Advanced > Files can switch FreeBV to X11, where it does.",
                 )
                 .small()
                 .weak(),
@@ -540,13 +586,19 @@ impl FreeBv {
                 });
         } else {
             let margin = 8.0;
+            // Collapsed, it is a small chip in the same corner.
             let full = if collapsed {
-                Vec2::new(100.0, 22.0)
+                Vec2::new(76.0, 22.0)
             } else {
-                size + Vec2::new(0.0, 22.0)
+                size
+            };
+            let top_gap = if self.settings.layers.side_label {
+                34.0
+            } else {
+                0.0
             };
             let min = match place {
-                MinimapPlace::TopLeft => canvas.left_top() + Vec2::new(margin, margin + 30.0),
+                MinimapPlace::TopLeft => canvas.left_top() + Vec2::new(margin, margin + top_gap),
                 MinimapPlace::TopRight => {
                     Pos2::new(canvas.right() - full.x - margin, canvas.top() + margin)
                 }
@@ -559,24 +611,43 @@ impl FreeBv {
                 ),
             };
             let area = ScreenRect::from_min_size(min, full);
-            let header = ScreenRect::from_min_size(min, Vec2::new(full.x, 20.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-            child.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
-                let label = if collapsed {
-                    "Show minimap"
-                } else {
-                    "Hide minimap"
-                };
-                if ui
-                    .add(egui::Button::new(RichText::new(label).small()).frame_when_inactive(false))
+            if collapsed {
+                let chip = egui::Button::new(RichText::new("Minimap").small())
+                    .min_size(full)
+                    .fill(pal.background.gamma_multiply(0.92))
+                    .stroke(egui::Stroke::new(1.0, pal.part_outline));
+                if child
+                    .put(area, chip)
+                    .on_hover_text("Show minimap")
                     .clicked()
                 {
-                    collapsed = !collapsed;
+                    collapsed = false;
                 }
-            });
-            if !collapsed {
-                let body = ScreenRect::from_min_size(min + Vec2::new(0.0, 22.0), size);
-                draw(&mut child, body);
+            } else {
+                draw(&mut child, area);
+                // A small collapse control in the frame's corner.
+                let b = ScreenRect::from_min_size(
+                    Pos2::new(area.right() - 20.0, area.top() + 2.0),
+                    Vec2::splat(18.0),
+                );
+                let r = child
+                    .interact(b, child.scope_id().with("minimap-hide"), Sense::click())
+                    .on_hover_text("Hide minimap");
+                let fg = if r.hovered() {
+                    (child.painter()).rect_filled(b, 4.0, pal.part_outline.gamma_multiply(0.35));
+                    pal.text
+                } else {
+                    pal.part_outline
+                };
+                let c = b.center();
+                child.painter().line_segment(
+                    [c - Vec2::new(4.5, 0.0), c + Vec2::new(4.5, 0.0)],
+                    egui::Stroke::new(1.5, fg),
+                );
+                if r.clicked() {
+                    collapsed = true;
+                }
             }
         }
         self.settings.minimap_collapsed = collapsed;

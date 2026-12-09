@@ -6,7 +6,20 @@ impl FreeBv {
     pub(super) fn apply(&mut self, ctx: &egui::Context, action: Action) {
         let (vp, vside) = self.active_vp.unwrap_or(self.main_vp);
         let centre = vp.center();
+        // Jumps to a part, net or pin start a new Back / Forward entry
+        // (normally caught for the whole frame, in `show`).
+        if action.is_jump() {
+            self.nav_begin();
+        }
         match action {
+            Action::NavMark => {}
+            Action::Navigate(d) => self.nav_go(d),
+            Action::CloseBoard => self.close_board(),
+            Action::FindStep(d) => self.find_step(ctx, d),
+            Action::ToggleFullScreen => {
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+            }
             Action::RunCommand(id) => match self.commands.get(&id).map(|c| c.builtin) {
                 Some(Some(cmd)) => {
                     if self.scene.is_some() || cmd.without_board() {
@@ -60,8 +73,11 @@ impl FreeBv {
                 }
             }
             Action::SelectNet(net) => {
+                // A net on its own: a part left from before would show in
+                // the info panel as if it belonged to it.
                 self.sel.net = Some(net);
                 self.sel.pin = None;
+                self.sel.parts.clear();
                 self.push_history(HistoryItem::Net(net));
             }
             Action::SelectPart { part, add } => {
@@ -101,15 +117,26 @@ impl FreeBv {
             Action::ZoomNet(net) => {
                 let Some(scene) = &self.scene else { return };
                 let board = &scene.board;
-                let pins = &board.net(net).pins;
-                let Some(r) = Rect::from_points(pins.iter().map(|&p| board.pin(p).position)) else {
+                // Pins, and the vias and test points of the net: some nets
+                // have only those.
+                let pads: Vec<(Point, Side)> = (board.net(net).pins.iter())
+                    .map(|&p| (board.pin(p).position, board.pin(p).side))
+                    .chain(
+                        (board.vias.iter())
+                            .filter(|v| v.net == Some(net))
+                            .map(|v| (v.position, v.side)),
+                    )
+                    .chain(
+                        (board.nails.iter())
+                            .filter(|n| n.net == Some(net))
+                            .map(|n| (n.position, n.side)),
+                    )
+                    .collect();
+                let Some(r) = Rect::from_points(pads.iter().map(|(p, _)| *p)) else {
                     return;
                 };
-                let top = pins
-                    .iter()
-                    .filter(|&&p| board.pin(p).side != Side::Bottom)
-                    .count();
-                let side = if top * 2 >= pins.len() {
+                let top = pads.iter().filter(|(_, s)| *s != Side::Bottom).count();
+                let side = if top * 2 >= pads.len() {
                     Side::Top
                 } else {
                     Side::Bottom
@@ -174,6 +201,40 @@ impl FreeBv {
             Action::ToggleButterfly => {
                 self.butterfly = !self.butterfly;
                 self.pending_fit = true;
+            }
+            Action::ShowView(v) => {
+                let side = match v {
+                    SideView::Both => {
+                        if !self.butterfly {
+                            self.butterfly = true;
+                            self.pending_fit = true;
+                        }
+                        return;
+                    }
+                    SideView::Top => Side::Top,
+                    SideView::Bottom => Side::Bottom,
+                };
+                if self.butterfly {
+                    // Out of butterfly: the chosen side, fitted.
+                    self.butterfly = false;
+                    self.cam.side = side;
+                    self.pending_fit = true;
+                } else if self.cam.side != side {
+                    self.cam.flip_side(self.main_vp.0, self.main_vp.0.center());
+                }
+            }
+            Action::ToggleInspector => {
+                self.settings.show_info_panel = !self.settings.show_info_panel;
+            }
+            Action::RemoveRecent(p) => self.remove_recent(&p),
+            Action::RevealInFolder(p) => {
+                let dir = p.parent().map(Path::to_path_buf).unwrap_or(p);
+                if self.headless {
+                    return;
+                }
+                if let Err(e) = open_in_file_manager(&dir) {
+                    self.toast(ctx, format!("Could not open folder: {e}"));
+                }
             }
             Action::Zoom(f) => self.cam.zoom_at(f, vside, vp, centre),
             Action::Pan(d) => self.cam.pan_pixels(vside, vp, d),
@@ -279,7 +340,7 @@ impl FreeBv {
                 let now = ctx.input(|i| i.time);
                 let live = self.meter.live(now, self.settings.meter.window);
                 let (Some(scene), Some(net)) = (&self.scene, self.sel.net) else {
-                    self.toast(ctx, "Select a net first, then record the reading");
+                    self.toast_warn(ctx, "Select a net first, then record the reading");
                     return;
                 };
                 match live {
@@ -302,8 +363,10 @@ impl FreeBv {
                         self.toast(ctx, msg);
                         self.walk_recorded(ctx, net);
                     }
-                    Some(_) => self.toast(ctx, "The meter reading is not stable yet"),
-                    None => self.toast(ctx, "No meter reading (Settings > Multimeter)"),
+                    Some(_) => self.toast_warn(ctx, "The meter reading is not stable yet"),
+                    None => {
+                        self.toast_warn(ctx, "No meter reading (Settings > Advanced > Multimeter)")
+                    }
                 }
             }
             Action::RecordReading {
@@ -347,7 +410,7 @@ impl FreeBv {
                     None if matches!(target, Target::Pdf { .. }) => {
                         self.goto_pdf_note(ctx, &target)
                     }
-                    _ => self.toast(ctx, format!("{} is not on this board", target.label())),
+                    _ => self.toast_warn(ctx, format!("{} is not on this board", target.label())),
                 }
             }
             Action::CycleHidden => {
@@ -367,7 +430,7 @@ impl FreeBv {
             Action::ShowFileTypes => self.assoc.window = true,
             Action::FindInSchematic { text, source } => {
                 if !self.sch.is_open() {
-                    self.toast(ctx, "No schematic open: use Schematic > Open PDF");
+                    self.toast_warn(ctx, "No schematic open: use Schematic > Open PDF");
                     return;
                 }
                 self.settings.schematic.show = true;
@@ -458,7 +521,7 @@ impl FreeBv {
             }
             Action::OpenDeviceFile(f) => {
                 let Some(p) = self.notes.store.as_ref().and_then(|s| s.locate(&f)) else {
-                    self.toast(ctx, format!("{} is not on this computer", f.name));
+                    self.toast_warn(ctx, format!("{} is not on this computer", f.name));
                     return;
                 };
                 if f.kind.is_pdf() || crate::assoc::is_pdf(&p) {
@@ -555,11 +618,11 @@ impl FreeBv {
             }
             Action::ImportPack(p) => {
                 let Some(store) = self.notes.store.clone() else {
-                    self.toast(ctx, "FreeBV has no data folder to import into");
+                    self.toast_warn(ctx, "FreeBV has no data folder to import into");
                     return;
                 };
                 if self.device.busy().is_some() {
-                    self.toast(ctx, "Wait for the current import or export to finish");
+                    self.toast_warn(ctx, "Wait for the current import or export to finish");
                     return;
                 }
                 // Save first so the import merges with the latest state.
@@ -695,7 +758,7 @@ impl FreeBv {
     /// name, else a net, else a net matching one of the name's variants.
     pub(super) fn pick_from_schematic(&mut self, ctx: &egui::Context, name: &str) {
         let Some(scene) = &self.scene else {
-            self.toast(ctx, format!("{name}: no board open"));
+            self.toast_warn(ctx, format!("{name}: no board open"));
             return;
         };
         match find_on_board(&scene.board, name) {
@@ -715,7 +778,100 @@ impl FreeBv {
                 };
                 self.toast(ctx, msg);
             }
-            None => self.toast(ctx, format!("{name} is not on this board")),
+            None => self.toast_warn(ctx, format!("{name} is not on this board")),
+        }
+    }
+
+    /// File > Close board: saves its state and closes it and its
+    /// schematic (or a PDF open on its own), back to the start page.
+    pub(super) fn close_board(&mut self) {
+        if self.scene.is_none() && !self.sch.is_open() {
+            return;
+        }
+        self.save_board_state();
+        self.notes.save();
+        if let Some(scene) = self.scene.take() {
+            self.events.emit(crate::ext::AppEvent::BoardClosed {
+                path: scene.path.clone(),
+            });
+        }
+        self.notes.board = None;
+        self.notes.state = Default::default();
+        self.notes.marks.clear();
+        self.notes.net_marks.clear();
+        self.notes.readings.clear();
+        self.notes.editor = None;
+        self.device.device = None;
+        self.readings_ui.walk = None;
+        self.readings_ui.quick = None;
+        if self.sch.is_open() || self.sch.path.is_some() {
+            self.sch.close();
+        }
+        self.pdf_without_board = false;
+        self.pdf_for_board = None;
+        self.pending_schematic = None;
+        self.sel = Selection::default();
+        self.extra_parts.clear();
+        self.history.clear();
+        self.nav.clear();
+        self.net_lists = None;
+        self.trace = None;
+        self.hover_board = None;
+        self.hover_panel = None;
+        self.hover_search = None;
+        self.search.open = false;
+        self.search.cache = Default::default();
+        self.multi.open = false;
+        self.photos = [None, None];
+        self.zoom_ring = None;
+        self.context_target = None;
+        self.cam = Camera::default();
+        self.butterfly = false;
+    }
+
+    /// Find Next / Previous: the schematic's hits when there are any, else
+    /// the board search's results.
+    pub(super) fn find_step(&mut self, ctx: &egui::Context, d: i32) {
+        if !self.sch.hits.is_empty() {
+            self.settings.schematic.show = true;
+            if d < 0 {
+                self.sch.prev_hit(&self.settings.schematic);
+            } else {
+                self.sch.next_hit(&self.settings.schematic);
+            }
+            return;
+        }
+        let a = self.search.active;
+        let hits: Vec<Hit> = self.search.cache[a]
+            .as_ref()
+            .map(|(_, h, _)| h.iter().take(SEARCH_LIMIT).copied().collect())
+            .unwrap_or_default();
+        if hits.is_empty() || self.scene.is_none() {
+            self.toast_warn(ctx, "Nothing to step through: search first");
+            return;
+        }
+        let n = hits.len() as i64;
+        let cur = (self.search.cursor as i64 + d as i64).rem_euclid(n) as usize;
+        self.search.cursor = cur;
+        let h = hits[cur];
+        let acts = match h {
+            Hit::Part(p) => [
+                Action::SelectPart {
+                    part: p,
+                    add: false,
+                },
+                Action::ZoomPart(p),
+            ],
+            Hit::Net(n) => [Action::SelectNet(n), Action::ZoomNet(n)],
+            Hit::Pin(p) => [Action::SelectPin(p), Action::ZoomPin(p)],
+        };
+        self.nav_begin();
+        for a in acts {
+            self.apply(ctx, a);
+        }
+        if let Some(scene) = &self.scene {
+            let name = h.name(&scene.board);
+            self.toast(ctx, format!("{name}  ({} of {n})", cur + 1));
         }
     }
 

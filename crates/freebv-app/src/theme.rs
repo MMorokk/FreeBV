@@ -53,14 +53,14 @@ impl Theme {
     };
 
     pub const LIGHT: Theme = Theme {
-        accent: Color32::from_rgb(196, 104, 0),
-        part: Color32::from_rgb(176, 92, 0),
+        accent: Color32::from_rgb(154, 78, 0),
+        part: Color32::from_rgb(160, 82, 0),
         net: Color32::from_rgb(20, 100, 200),
         pin: Color32::from_rgb(190, 40, 40),
         danger: Color32::from_rgb(190, 40, 30),
         tag: Color32::from_rgb(20, 100, 200),
         expected: Color32::from_rgb(20, 100, 200),
-        ok: Color32::from_rgb(20, 140, 60),
+        ok: Color32::from_rgb(16, 122, 52),
         sch_backdrop: Color32::from_gray(200),
         sch_hit: Color32::from_rgb(255, 170, 0),
         sch_hit_current: Color32::from_rgb(255, 60, 40),
@@ -106,7 +106,24 @@ fn dark() -> Visuals {
     w.active.bg_fill = Color32::from_rgb(76, 62, 40);
     w.active.bg_stroke = Stroke::new(1.0, t.accent);
     w.open.weak_bg_fill = Color32::from_rgb(52, 56, 65);
+    v.weak_text_color = Some(DARK_WEAK_TEXT);
+    disabled_look(&mut v);
     v
+}
+
+/// Secondary text: at least 4.5:1 on every panel and window background
+/// (WCAG AA for body text; see the tests).
+const DARK_WEAK_TEXT: Color32 = Color32::from_rgb(152, 157, 165);
+const LIGHT_WEAK_TEXT: Color32 = Color32::from_rgb(96, 96, 94);
+
+/// How much of a disabled widget shows. Low enough that its fill all but
+/// disappears into the background and its text is clearly dimmer than
+/// an enabled button's, so "can't click this" reads at a glance.
+const DISABLED_ALPHA: f32 = 0.38;
+
+/// Disabled widgets: lower contrast text and no visible fill.
+fn disabled_look(v: &mut Visuals) {
+    v.disabled_alpha = DISABLED_ALPHA;
 }
 
 fn light() -> Visuals {
@@ -131,6 +148,10 @@ fn light() -> Visuals {
     w.active.weak_bg_fill = Color32::from_rgb(246, 210, 160);
     w.active.bg_fill = Color32::from_rgb(246, 210, 160);
     w.active.bg_stroke = Stroke::new(1.0, t.accent);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(52, 52, 50));
+    w.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(40, 40, 38));
+    v.weak_text_color = Some(LIGHT_WEAK_TEXT);
+    disabled_look(&mut v);
     v
 }
 
@@ -181,4 +202,102 @@ pub fn install(ctx: &egui::Context) {
         ]
         .into();
     });
+}
+
+#[cfg(test)]
+/// WCAG contrast ratio of two opaque colours (1 to 21).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    fn lum(c: Color32) -> f32 {
+        let ch = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+    }
+    let (la, lb) = (lum(a), lum(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+#[cfg(test)]
+/// `fg` painted at `alpha` over `bg`, as egui's disabled widgets are.
+pub fn over(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
+    let mix = |f: u8, b: u8| (f as f32 * alpha + b as f32 * (1.0 - alpha)).round() as u8;
+    Color32::from_rgb(
+        mix(fg.r(), bg.r()),
+        mix(fg.g(), bg.g()),
+        mix(fg.b(), bg.b()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every background text sits on in a theme.
+    fn backgrounds(v: &Visuals) -> [(&'static str, Color32); 4] {
+        [
+            ("panel", v.panel_fill),
+            ("window", v.window_fill),
+            ("faint", v.faint_bg_color),
+            ("button", v.widgets.inactive.weak_bg_fill),
+        ]
+    }
+
+    #[test]
+    fn text_meets_wcag_aa() {
+        for (name, v, t) in [
+            ("dark", dark(), Theme::DARK),
+            ("light", light(), Theme::LIGHT),
+        ] {
+            let body = [
+                ("text", v.text_color()),
+                ("weak text", v.weak_text_color()),
+                ("button text", v.widgets.inactive.fg_stroke.color),
+                ("accent", t.accent),
+                ("part", t.part),
+                ("net", t.net),
+                ("pin", t.pin),
+                ("danger", t.danger),
+                ("tag", t.tag),
+                ("expected", t.expected),
+                ("ok", t.ok),
+            ];
+            for (bg_name, bg) in backgrounds(&v) {
+                for (fg_name, fg) in body {
+                    // Coloured tags are small text on panels and windows;
+                    // buttons only carry the plain text colours.
+                    if bg_name == "button" && !fg_name.contains("text") {
+                        continue;
+                    }
+                    let c = contrast(fg, bg);
+                    assert!(c >= 4.5, "{name}: {fg_name} on {bg_name} is {c:.2}:1");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_buttons_look_disabled() {
+        for (name, v) in [("dark", dark()), ("light", light())] {
+            let bg = v.panel_fill;
+            let a = v.disabled_alpha;
+            let text = v.widgets.inactive.fg_stroke.color;
+            let fill = v.widgets.inactive.weak_bg_fill;
+            // An enabled button's fill stands out from the panel; a
+            // disabled one's barely does.
+            let on = contrast(fill, bg);
+            let off = contrast(over(fill, a, bg), bg);
+            assert!(off < 1.1, "{name}: disabled fill {off:.3}:1");
+            assert!(on > off + 0.1, "{name}: fill {on:.2} vs {off:.2}");
+            // Disabled text is clearly dimmer, yet still readable.
+            let t_on = contrast(text, fill);
+            let t_off = contrast(over(text, a, bg), bg);
+            assert!(t_off < t_on * 0.5, "{name}: text {t_on:.2} vs {t_off:.2}");
+            assert!(t_off >= 1.8, "{name}: disabled text {t_off:.2}:1");
+        }
+    }
 }

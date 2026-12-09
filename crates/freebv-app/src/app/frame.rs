@@ -10,6 +10,11 @@ impl FreeBv {
             crate::theme::install(&ctx);
             self.themed = true;
         }
+        // Reduce Motion has a copy in the schematic's options; whichever
+        // changed this frame wins.
+        self.settings.schematic.reduce_motion = self.settings.reduce_motion;
+        let reduce_motion = self.settings.reduce_motion;
+        self.sch.gesture = self.settings.scroll_gesture;
         self.poll_background(&ctx);
         self.apply_theme(&ctx);
         self.handle_input(&ctx);
@@ -77,8 +82,10 @@ impl FreeBv {
         self.servers.sync_status.clone_from(&self.notes_sync.status);
         if let Some((srv, id, name)) = self.servers.browse.take_open() {
             match (&self.notes.store, self.device.busy()) {
-                (None, _) => self.toast(&ctx, "FreeBV has no data folder to keep downloads in"),
-                (Some(_), Some(b)) => self.toast(&ctx, format!("Wait for: {b}")),
+                (None, _) => {
+                    self.toast_warn(&ctx, "FreeBV has no data folder to keep downloads in")
+                }
+                (Some(_), Some(b)) => self.toast_warn(&ctx, format!("Wait for: {b}")),
                 (Some(store), None) => {
                     let job = crate::server_devices::download_job(store.clone(), srv, id);
                     self.device.spawn(&format!("Downloading {name}…"), job);
@@ -92,8 +99,10 @@ impl FreeBv {
             .or_else(|| self.servers.admin.take_preview());
         if let Some((srv, sub)) = preview {
             match (&self.notes.store, self.device.busy()) {
-                (None, _) => self.toast(&ctx, "FreeBV has no data folder to keep downloads in"),
-                (Some(_), Some(b)) => self.toast(&ctx, format!("Wait for: {b}")),
+                (None, _) => {
+                    self.toast_warn(&ctx, "FreeBV has no data folder to keep downloads in")
+                }
+                (Some(_), Some(b)) => self.toast_warn(&ctx, format!("Wait for: {b}")),
                 (Some(store), None) => {
                     let name = sub.device.name.clone();
                     let job = crate::server_devices::preview_job(store.clone(), srv, sub);
@@ -177,13 +186,37 @@ impl FreeBv {
         self.actions.extend(panel_acts);
 
         let actions = std::mem::take(&mut self.actions);
+        // A jump records the place before any of the frame's actions
+        // (a search pick selects, then zooms).
+        if actions.iter().any(Action::is_jump) {
+            self.nav_begin();
+        }
         for a in actions {
             self.apply(&ctx, a);
         }
+        self.nav_commit();
+        self.settings.sync_reduce_motion(reduce_motion);
+        let toast_area = match (self.canvas_rect, self.pdf_alone()) {
+            (Some(r), false) => r,
+            _ => ctx.content_rect(),
+        };
+        self.draw_toast(&ctx, toast_area);
         self.dispatch_events();
         if let Some(scene) = &self.scene {
             if let Some(step) = self.text_warm.pop() {
                 crate::render::warm_text_step(&ctx, &scene.label_chars, step);
+                // The status bar's pointer readout first shows on the
+                // first move or zoom; rasterise its characters now, or
+                // they can drag a wide strip of the atlas into that
+                // frame's upload.
+                let mono = egui::TextStyle::Monospace.resolve(&ctx.global_style());
+                ctx.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        "0123456789.,-() milmpx/in".into(),
+                        mono,
+                        egui::Color32::WHITE,
+                    )
+                });
                 ctx.request_repaint();
             }
         }
@@ -217,6 +250,7 @@ impl FreeBv {
         let ctx = ui.ctx().clone();
         let mut acts = Vec::new();
         self.sch.standalone = true;
+        self.sch_pane_rect = None;
         let sch = &mut self.sch;
         let settings = &mut self.settings.schematic;
         egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -306,6 +340,7 @@ impl FreeBv {
     pub(super) fn schematic_pane(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.sch.standalone = false;
+        self.sch_pane_rect = None;
         let s = &self.settings.schematic;
         // An empty pane only takes room from the board: show it once a PDF
         // is open (or opening). Schematic > Open PDF and the toolbar open one.
@@ -369,6 +404,7 @@ impl FreeBv {
                         .response
                 }
             };
+            self.sch_pane_rect = Some(resp.rect);
             // Remember the split for the next run.
             let frac = match settings.dock {
                 Dock::Bottom => resp.rect.height() / avail.height().max(1.0),
@@ -436,15 +472,27 @@ impl FreeBv {
         }
     }
 
-    pub(super) fn apply_theme(&self, ctx: &egui::Context) {
-        let theme = if self.settings.dark {
+    pub(super) fn apply_theme(&mut self, ctx: &egui::Context) {
+        // Appearance > System follows the system's light or dark setting
+        // as it changes; `dark` is what the board colours go by.
+        let dark = self.settings.appearance.is_dark(ctx.system_theme());
+        self.settings.dark = dark;
+        ctx.set_theme(if dark {
             egui::Theme::Dark
         } else {
             egui::Theme::Light
-        };
-        ctx.set_theme(theme);
+        });
         let delay = self.settings.tooltip_delay;
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = delay);
+        // Text size scales the whole window (egui's zoom). It is applied
+        // relative to the zoom already there, so the system's own scaling
+        // (or egui's zoom keys) stays.
+        let scale = crate::settings::clamp_text_scale(self.settings.text_scale);
+        if (scale - self.text_scale_applied).abs() > 1e-4 {
+            let base = ctx.zoom_factor() / self.text_scale_applied;
+            ctx.set_zoom_factor(base * scale);
+            self.text_scale_applied = scale;
+        }
     }
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
@@ -462,7 +510,8 @@ impl FreeBv {
                 Ok(Err(LoadError::Message(e))) => {
                     let p = path.clone();
                     self.loading = None;
-                    self.recent.retain(|r| r != &p || r.is_file());
+                    let n = crate::paths::normalise(&p);
+                    self.recent.retain(|r| (*r != p && *r != n) || r.is_file());
                     self.error = Some((p, e));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -512,7 +561,7 @@ impl FreeBv {
         if !paths.is_empty() {
             let req = crate::assoc::OpenRequest::from_paths(paths);
             if req.is_empty() {
-                self.toast(ctx, "Nothing to open there (folders can't be opened)");
+                self.toast_warn(ctx, "Nothing to open there (folders can't be opened)");
             } else {
                 self.open_request(req);
             }
@@ -522,7 +571,7 @@ impl FreeBv {
     /// Copies photos into the store and adds them to the note being edited.
     pub fn attach_photos(&mut self, ctx: &egui::Context, files: &[PathBuf]) {
         let Some(store) = self.notes.store.clone() else {
-            self.toast(ctx, "FreeBV has no data folder to keep photos in");
+            self.toast_warn(ctx, "FreeBV has no data folder to keep photos in");
             return;
         };
         for f in files {
@@ -575,7 +624,7 @@ impl FreeBv {
                 );
                 self.sch.open_at(ctx, p, *page as usize, r);
             }
-            None => self.toast(ctx, "The PDF this note is on is not on this computer"),
+            None => self.toast_warn(ctx, "The PDF this note is on is not on this computer"),
         }
     }
 
@@ -588,6 +637,7 @@ impl FreeBv {
             return;
         };
         let pin = crate::readings_ui::probe_pin(scene, net);
+        self.nav_begin();
         self.apply(ctx, Action::SelectNet(net));
         if let Some(p) = pin {
             self.apply(ctx, Action::CentrePin(p));
@@ -635,7 +685,7 @@ impl FreeBv {
             crate::device_ui::TaskResult::Exported(p) => {
                 self.toast(ctx, format!("Saved {}", p.display()));
             }
-            crate::device_ui::TaskResult::Failed(e) => self.toast(ctx, e),
+            crate::device_ui::TaskResult::Failed(e) => self.toast_error(ctx, e),
             crate::device_ui::TaskResult::Uploaded(m) => self.toast(ctx, m),
             crate::device_ui::TaskResult::Downloaded(d) => {
                 self.toast(ctx, format!("Opened {} from {}", d.device.name, d.server));
@@ -686,7 +736,7 @@ impl FreeBv {
         let bytes = match crate::export::png(img) {
             Ok(b) => b,
             Err(e) => {
-                self.toast(ctx, format!("Screenshot failed: {e}"));
+                self.toast_error(ctx, format!("Screenshot failed: {e}"));
                 return;
             }
         };
@@ -734,6 +784,16 @@ impl FreeBv {
             }
             return;
         }
+        // Esc closes the frontmost thing only; what it does not close is
+        // left for the key map (Clear selection).
+        let esc_reserved = match self.escape(ctx) {
+            Esc::NotPressed => false,
+            Esc::Used => {
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                false
+            }
+            Esc::Reserved => true,
+        };
         let keys = &self.settings.keys;
         let mut pressed = ctx.input_mut(|i| keys.pressed(i, true));
         let typing = ctx.egui_wants_keyboard_input();
@@ -747,6 +807,10 @@ impl FreeBv {
             if question {
                 pressed.push((Command::Help, false));
             }
+        }
+        if esc_reserved {
+            let esc = crate::keys::Binding::new(Modifiers::NONE, Key::Escape);
+            pressed.retain(|(c, _)| !keys.bindings(*c).contains(&esc));
         }
         let loaded = self.scene.is_some();
         // A value typed with the pointer over a net opens the quick entry
@@ -768,9 +832,14 @@ impl FreeBv {
         let s = &self.settings;
         let vp = self.active_vp.unwrap_or(self.main_vp).0;
         let hover = ctx.input(|i| i.pointer.hover_pos());
+        // The docked schematic pane has its own Home, zoom and panning:
+        // with the pointer over it, the board's view keys stay quiet.
+        let over_schematic = hover
+            .zip(self.sch_pane_rect)
+            .is_some_and(|(p, r)| r.contains(p));
         let mut acts = Vec::new();
         // Arrow keys pan; they are not remappable.
-        if loaded && !typing {
+        if loaded && !typing && !over_schematic {
             ctx.input(|i| {
                 let mult = if i.modifiers.shift {
                     s.pan_shift_multiplier
@@ -792,7 +861,7 @@ impl FreeBv {
             });
         }
         for (cmd, shift) in pressed {
-            if !loaded && !cmd.without_board() {
+            if (!loaded && !cmd.without_board()) || (over_schematic && cmd.board_view()) {
                 continue;
             }
             let zs = if shift {
@@ -802,10 +871,106 @@ impl FreeBv {
             };
             acts.push(builtin_action(cmd, zs, hover));
         }
+        // The mouse's side buttons go back and forward, as in a browser.
+        if loaded {
+            let (back, fwd) = ctx.input(|i| {
+                (
+                    i.pointer.button_pressed(egui::PointerButton::Extra1),
+                    i.pointer.button_pressed(egui::PointerButton::Extra2),
+                )
+            });
+            if back {
+                acts.push(Action::Navigate(-1));
+            }
+            if fwd {
+                acts.push(Action::Navigate(1));
+            }
+        }
         self.actions.extend(acts);
     }
 
+    /// The one place Esc is handled. It closes the frontmost thing: a
+    /// modal prompt or error first, then the shortcuts sheet, then the
+    /// topmost window that closes on Esc. An open menu or popup keeps it
+    /// for egui. With nothing to close it is left for the key map.
+    pub(super) fn escape(&mut self, ctx: &egui::Context) -> Esc {
+        let pressed = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none()
+                )
+            })
+        });
+        if !pressed {
+            return Esc::NotPressed;
+        }
+        if egui::Popup::is_any_open(ctx) {
+            return Esc::Reserved;
+        }
+        if self.notes.editor.is_some() {
+            self.notes.editor = None;
+        } else if self.readings_ui.quick.is_some() {
+            self.readings_ui.quick = None;
+        } else if self.key_prompt.is_some() {
+            self.key_prompt = None;
+        } else if self.error.is_some() {
+            self.error = None;
+        } else if self.crash_report.is_some() {
+            self.crash_report = None;
+        } else if self.show_shortcuts {
+            self.show_shortcuts = false;
+        } else {
+            let open = [
+                (self.search.open, SEARCH_WINDOW),
+                (self.multi.open, MULTISEARCH_WINDOW),
+                (self.show_about, ABOUT_WINDOW),
+            ];
+            let order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+            let rank = |id: &str| {
+                let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id));
+                order.iter().position(|l| *l == layer)
+            };
+            let top = open
+                .iter()
+                .filter(|(o, _)| *o)
+                .max_by_key(|(_, id)| rank(id))
+                .map(|(_, id)| *id);
+            match top {
+                Some(SEARCH_WINDOW) => self.search.open = false,
+                Some(MULTISEARCH_WINDOW) => {
+                    self.multi.open = false;
+                    self.extra_parts.clear();
+                }
+                Some(_) => self.show_about = false,
+                None => return Esc::NotPressed,
+            }
+        }
+        Esc::Used
+    }
+
     // ------------------------------------------------------------- menu & bars
+}
+
+/// Ids of the windows Esc closes, to find the topmost.
+pub(super) const SEARCH_WINDOW: &str = "search-window";
+pub(super) const MULTISEARCH_WINDOW: &str = "multisearch-window";
+pub(super) const ABOUT_WINDOW: &str = "about-window";
+
+/// What [`FreeBv::escape`] did with this frame's Esc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Esc {
+    /// No Esc, or nothing for it to close: the key map gets it.
+    NotPressed,
+    /// It closed something and is consumed.
+    Used,
+    /// A menu or popup is open: egui closes it, and nothing else reacts.
+    Reserved,
 }
 
 /// What a built-in command does. `zoom` is the zoom factor per step and
@@ -840,5 +1005,12 @@ pub(super) fn builtin_action(cmd: Command, zoom: f64, hover: Option<Pos2>) -> Ac
         Command::WalkNext => Action::WalkStep(1),
         Command::WalkPrevious => Action::WalkStep(-1),
         Command::ClearSelection => Action::ClearSelection,
+        Command::CloseBoard => Action::CloseBoard,
+        Command::FindNext => Action::FindStep(1),
+        Command::FindPrevious => Action::FindStep(-1),
+        Command::FullScreen => Action::ToggleFullScreen,
+        Command::Back => Action::Navigate(-1),
+        Command::Forward => Action::Navigate(1),
+        Command::Inspector => Action::ToggleInspector,
     }
 }

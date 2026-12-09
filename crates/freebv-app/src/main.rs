@@ -40,6 +40,7 @@ mod netlines;
 mod notes;
 mod notes_sync;
 mod notes_ui;
+mod paths;
 mod perf;
 mod readings_ui;
 mod render;

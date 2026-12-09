@@ -50,8 +50,9 @@ impl FreeBv {
                     {
                         self.actions.push(Action::ShowGuides);
                     }
+                    // The list is pruned of missing files at start and when
+                    // one fails to open, not on every frame the menu shows.
                     ui.menu_button("Open recent", |ui| {
-                        self.prune_recent();
                         if self.recent.is_empty() {
                             ui.label("No recent files");
                         }
@@ -62,7 +63,7 @@ impl FreeBv {
                                 .unwrap_or_default();
                             if ui
                                 .button(name)
-                                .on_hover_text(p.display().to_string())
+                                .on_hover_text(crate::paths::display(&p))
                                 .clicked()
                             {
                                 self.actions.push(Action::Open(p));
@@ -78,8 +79,20 @@ impl FreeBv {
                     if ui.button("Import pack…").on_hover_text("Open a .fbvpack: a device, its files, notes and readings").clicked() {
                         self.actions.push(Action::ImportPackDialog);
                     }
-                    ui.separator();
                     let loaded = self.scene.is_some();
+                    let close_label = if loaded || !self.sch.is_open() { "Close board" } else { "Close PDF" };
+                    if ui
+                        .add_enabled(
+                            loaded || self.sch.is_open(),
+                            egui::Button::new(close_label)
+                                .shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::CloseBoard)),
+                        )
+                        .on_hover_text("Close the board and its schematic, back to the start page")
+                        .clicked()
+                    {
+                        self.actions.push(Action::CloseBoard);
+                    }
+                    ui.separator();
                     if ui.add_enabled(loaded, egui::Button::new("Device…")).on_hover_text("Every boardview and PDF of this product").clicked() {
                         self.actions.push(Action::ShowDevice);
                     }
@@ -129,11 +142,20 @@ impl FreeBv {
                         self.actions.push(Action::ShowSettings);
                     }
                     ui.separator();
-                    if ui.button("Quit").clicked() {
+                    // On a Mac the system's app menu has Quit on Cmd+Q
+                    // already (it closes the window the same way), so the
+                    // key is only named here, not handled twice.
+                    let quit_key = if cfg!(target_os = "macos") {
+                        ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Q))
+                    } else {
+                        String::new()
+                    };
+                    if ui.add(egui::Button::new("Quit FreeBV").shortcut_text(quit_key)).clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
                 ui.menu_button("View", |ui| {
+                    let mut nav_acts = Vec::new();
                     let mut acts = Vec::new();
                     let mut a = |ui: &mut egui::Ui, label: &str, key: &str, act: Action| {
                         if ui
@@ -143,52 +165,75 @@ impl FreeBv {
                             acts.push(act);
                         }
                     };
-                    a(ui, "Fit board", "F / Home", Action::Fit);
-                    a(ui, "Zoom in", "+", Action::Zoom(self.settings.zoom_step));
-                    a(
-                        ui,
-                        "Zoom out",
-                        "-",
-                        Action::Zoom(1.0 / self.settings.zoom_step),
-                    );
+                    // Shortcut labels come from the key map, so they are
+                    // the keys that really do it.
+                    let keys = &self.settings.keys;
+                    let ctx = ui.ctx().clone();
+                    let k = |c: Command| keys.first_text(&ctx, c);
+                    let zs = self.settings.zoom_step;
+                    let zl = self.settings.zoom_step_large;
+                    let (can_back, can_fwd) = (self.nav.can_back(), self.nav.can_forward());
+                    if ui
+                        .add_enabled(can_back, egui::Button::new("Back").shortcut_text(k(Command::Back)))
+                        .on_hover_text("The place before the last jump")
+                        .clicked()
+                    {
+                        nav_acts.push(Action::Navigate(-1));
+                    }
+                    if ui
+                        .add_enabled(can_fwd, egui::Button::new("Forward").shortcut_text(k(Command::Forward)))
+                        .clicked()
+                    {
+                        nav_acts.push(Action::Navigate(1));
+                    }
+                    ui.separator();
+                    a(ui, "Fit board", &keys.hint(&ctx, Command::Fit), Action::Fit);
+                    a(ui, "Zoom in", &k(Command::ZoomIn), Action::Zoom(zs));
+                    a(ui, "Zoom out", &k(Command::ZoomOut), Action::Zoom(1.0 / zs));
                     a(
                         ui,
                         "Zoom in (large)",
-                        "Shift++",
-                        Action::Zoom(self.settings.zoom_step_large),
+                        &keys.first_text_shifted(&ctx, Command::ZoomIn),
+                        Action::Zoom(zl),
                     );
                     a(
                         ui,
                         "Zoom out (large)",
-                        "Shift+-",
-                        Action::Zoom(1.0 / self.settings.zoom_step_large),
+                        &keys.first_text_shifted(&ctx, Command::ZoomOut),
+                        Action::Zoom(1.0 / zl),
                     );
                     ui.separator();
-                    a(ui, "Rotate left", "<", Action::Rotate(1));
-                    a(ui, "Rotate right", ">", Action::Rotate(-1));
+                    a(ui, "Rotate left", &k(Command::RotateLeft), Action::Rotate(1));
+                    a(ui, "Rotate right", &k(Command::RotateRight), Action::Rotate(-1));
                     a(
                         ui,
                         "Flip side (horizontal)",
-                        "Space",
+                        &k(Command::Flip),
                         Action::FlipSide(None),
                     );
-                    a(ui, "Flip vertical", "V", Action::FlipVertical);
-                    a(ui, "Mirror", "M", Action::Mirror);
-                    a(
-                        ui,
-                        self.settings.hidden_mode.label(),
-                        "H",
-                        Action::CycleHidden,
-                    );
+                    a(ui, "Flip vertical", &k(Command::FlipVertical), Action::FlipVertical);
+                    a(ui, "Mirror", &k(Command::Mirror), Action::Mirror);
+                    let hidden_label = keys.tip(&ctx, "Hidden parts", Command::Hidden);
+                    let butterfly_label = keys.tip(&ctx, "Butterfly view", Command::Butterfly);
+                    let trace_label =
+                        keys.tip(&ctx, "Follow the net across links", Command::TraceDepth);
+                    let lines_label = keys.tip(&ctx, "Net lines", Command::Constellation);
                     self.actions.extend(acts);
+                    self.actions.extend(nav_acts);
                     ui.separator();
                     let mut b = self.butterfly;
-                    if ui.checkbox(&mut b, "Butterfly view (B)").changed() {
+                    if ui.checkbox(&mut b, butterfly_label).changed() {
                         self.actions.push(Action::ToggleButterfly);
                     }
+                    ui.menu_button(hidden_label, |ui| {
+                        for m in HiddenMode::ALL {
+                            ui.radio_value(&mut self.settings.hidden_mode, m, m.short())
+                                .on_hover_text(m.hint());
+                        }
+                    });
                     ui.menu_button("Net tracing", |ui| {
                         let t = &mut self.settings.trace;
-                        ui.label(RichText::new("Follow the net across links (T)").small());
+                        ui.label(RichText::new(&trace_label).small());
                         for (d, label) in [
                             (0, "Off: just the net"),
                             (1, "1 link"),
@@ -198,22 +243,43 @@ impl FreeBv {
                             ui.radio_value(&mut t.depth, d, label);
                         }
                         ui.separator();
-                        ui.label(RichText::new("Net lines (C)").small());
+                        ui.label(RichText::new(&lines_label).small());
                         for m in NetLines::ALL {
                             ui.radio_value(&mut t.lines, m, m.label());
                         }
                         ui.checkbox(&mut t.dashed, "Dashed");
                         ui.checkbox(&mut t.dim_others, "Fade other pads");
                     });
-                    ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
+                    let mut inspector = self.settings.show_info_panel;
+                    if ui
+                        .add(
+                            egui::Checkbox::new(&mut inspector, "Inspector"),
+                        )
+                        .on_hover_text(self.settings.keys.tip(ui.ctx(), "Details of the selection beside the board", Command::Inspector))
+                        .changed()
+                    {
+                        self.actions.push(Action::ToggleInspector);
+                    }
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
+                    ui.checkbox(&mut self.settings.layers.legend, "Pin colour legend")
+                        .on_hover_text("A key to the pin colours in the board's corner");
+                    ui.checkbox(&mut self.settings.toolbar_labels, "Toolbar labels")
+                        .on_hover_text("Small text under the toolbar's icons");
                     // Registered panels (AI help, later plugins).
                     for (id, title, open) in self.panels.list() {
                         if ui.selectable_label(open, title).clicked() {
                             self.actions.push(Action::TogglePanel(id.to_owned()));
                         }
                     }
-                    ui.menu_button("Theme", |ui| {
+                    ui.menu_button("Appearance", |ui| {
+                        let system = ui.ctx().system_theme();
+                        for a in crate::settings::Appearance::ALL {
+                            if ui.radio(self.settings.appearance == a, a.label()).clicked() {
+                                self.settings.set_appearance(a, system);
+                            }
+                        }
+                    });
+                    ui.menu_button("Board colours", |ui| {
                         let cur = self.settings.theme();
                         for t in ThemeChoice::ALL {
                             if ui.radio(cur == t, t.label()).clicked() {
@@ -221,40 +287,17 @@ impl FreeBv {
                             }
                         }
                     });
-                });
-                ui.menu_button("Layers", |ui| {
-                    let l = &mut self.settings.layers;
-                    ui.checkbox(&mut l.board_fill, "Board fill");
-                    ui.checkbox(&mut l.board_outline, "Board outline");
-                    ui.checkbox(&mut l.photo, "Board photo");
-                    ui.checkbox(&mut l.part_fill, "Part fill");
-                    ui.checkbox(&mut l.part_outline, "Part outline");
-                    ui.checkbox(&mut l.part_hull, "Part hull (pad outline)");
-                    ui.checkbox(&mut l.pins, "Pins");
-                    ui.checkbox(&mut l.pin_fill, "Pin fill");
-                    ui.checkbox(&mut l.pin1_marker, "Pin 1 marker")
-                        .on_hover_text("A small dot on the corner of each part's pin 1 (or A1), to show orientation.");
-                    ui.checkbox(&mut l.pad_shapes, "Pad shapes");
-                    ui.checkbox(&mut l.drills, "Drill holes");
-                    ui.checkbox(&mut l.vias, "Vias");
-                    ui.checkbox(&mut l.test_points, "Test points");
-                    ui.checkbox(&mut l.silkscreen, "Silkscreen");
-                    ui.checkbox(&mut l.silk_values, "Silkscreen value texts");
                     ui.separator();
-                    ui.checkbox(&mut l.part_names, "Part names");
-                    ui.checkbox(&mut l.part_values, "Part values");
-                    ui.checkbox(&mut l.pin_numbers, "Pin numbers");
-                    ui.checkbox(&mut l.pin_names, "Pin names");
-                    ui.checkbox(&mut l.net_names, "Pin net names");
-                    ui.separator();
-                    ui.checkbox(&mut l.net_web, "Net lines");
-                    ui.checkbox(&mut l.readings, "Measured values");
-                    ui.checkbox(&mut l.grid, "Grid");
-                    ui.checkbox(&mut l.centrelines, "Centrelines");
-                    ui.checkbox(&mut l.origin, "Origin");
-                    ui.checkbox(&mut l.side_label, "Side label");
-                    ui.checkbox(&mut l.ghost_cursor, "Ghost cursor");
+                    let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                    let label = if full { "Exit Full Screen" } else { "Enter Full Screen" };
+                    if ui
+                        .add(egui::Button::new(label).shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::FullScreen)))
+                        .clicked()
+                    {
+                        self.actions.push(Action::ToggleFullScreen);
+                    }
                 });
+                ui.menu_button("Layers", |ui| layers_menu(ui, &mut self.settings.layers));
                 ui.menu_button("Search", |ui| {
                     if ui
                         .add(
@@ -274,8 +317,34 @@ impl FreeBv {
                     {
                         self.actions.push(Action::ShowMultisearch);
                     }
+                    ui.separator();
+                    let a = self.search.active;
+                    let can_step = !self.sch.hits.is_empty()
+                        || self.search.cache[a].as_ref().is_some_and(|(_, h, _)| !h.is_empty());
+                    let step_tip = if self.sch.hits.is_empty() {
+                        "Step through the board search's results"
+                    } else {
+                        "Step through the schematic's hits"
+                    };
                     if ui
-                        .add(egui::Button::new("Clear selection").shortcut_text("Esc"))
+                        .add_enabled(can_step, egui::Button::new("Find next").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::FindNext)))
+                        .on_hover_text(step_tip)
+                        .on_disabled_hover_text("Search the board or the schematic first")
+                        .clicked()
+                    {
+                        self.actions.push(Action::FindStep(1));
+                    }
+                    if ui
+                        .add_enabled(can_step, egui::Button::new("Find previous").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::FindPrevious)))
+                        .on_hover_text(step_tip)
+                        .on_disabled_hover_text("Search the board or the schematic first")
+                        .clicked()
+                    {
+                        self.actions.push(Action::FindStep(-1));
+                    }
+                    ui.separator();
+                    if ui
+                        .add(egui::Button::new("Clear selection").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::ClearSelection)))
                         .clicked()
                     {
                         self.actions.push(Action::ClearSelection);
@@ -389,7 +458,7 @@ impl FreeBv {
                 });
                 ui.menu_button("Help", |ui| {
                     if ui
-                        .add(egui::Button::new("Keyboard shortcuts").shortcut_text("F1"))
+                        .add(egui::Button::new("Keyboard shortcuts").shortcut_text(self.settings.keys.first_text(ui.ctx(), Command::Help)))
                         .clicked()
                     {
                         self.actions.push(Action::ShowShortcuts);
@@ -405,170 +474,6 @@ impl FreeBv {
             });
             ui.horizontal(|ui| self.toolbar(ui));
         });
-    }
-
-    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
-        use crate::icons::{button, toggle, Icon};
-        let loaded = self.scene.is_some();
-        let mut acts = Vec::new();
-        fn tool(acts: &mut Vec<Action>, ui: &mut egui::Ui, icon: Icon, tip: &str, act: Action) {
-            if button(ui, icon, tip).clicked() {
-                acts.push(act);
-            }
-        }
-        tool(
-            &mut acts,
-            ui,
-            Icon::Open,
-            "Open board (Ctrl+O)",
-            Action::OpenDialog,
-        );
-        ui.add_enabled_ui(loaded, |ui| {
-            tool(
-                &mut acts,
-                ui,
-                Icon::Search,
-                "Find part, net or pin (Ctrl+F or /)",
-                Action::ShowSearch,
-            );
-            ui.separator();
-            tool(&mut acts, ui, Icon::Fit, "Fit board (F)", Action::Fit);
-            tool(
-                &mut acts,
-                ui,
-                Icon::ZoomIn,
-                "Zoom in (+)",
-                Action::Zoom(self.settings.zoom_step_large),
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::ZoomOut,
-                "Zoom out (-)",
-                Action::Zoom(1.0 / self.settings.zoom_step_large),
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::RotateLeft,
-                "Rotate left (,)",
-                Action::Rotate(1),
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::RotateRight,
-                "Rotate right (.)",
-                Action::Rotate(-1),
-            );
-            ui.separator();
-            tool(
-                &mut acts,
-                ui,
-                Icon::FlipSide,
-                "Flip to the other side (Space, middle click)",
-                Action::FlipSide(None),
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::FlipVertical,
-                "Flip vertical (V)",
-                Action::FlipVertical,
-            );
-            if toggle(ui, Icon::Mirror, "Mirror (M)", self.cam.mirror).clicked() {
-                acts.push(Action::Mirror);
-            }
-            if toggle(
-                ui,
-                Icon::Butterfly,
-                "Butterfly: both sides at once (B)",
-                self.butterfly,
-            )
-            .clicked()
-            {
-                acts.push(Action::ToggleButterfly);
-            }
-            ui.separator();
-            let hidden_icon = match self.settings.hidden_mode {
-                HiddenMode::Hidden => Icon::Hidden,
-                HiddenMode::ShownInactive => Icon::ShownInactive,
-                HiddenMode::ShownActive => Icon::ShownActive,
-            };
-            if button(
-                ui,
-                hidden_icon,
-                &format!("{} (H to change)", self.settings.hidden_mode.label()),
-            )
-            .clicked()
-            {
-                acts.push(Action::CycleHidden);
-            }
-            ui.separator();
-            // Which side is shown; click to flip.
-            let side = if self.butterfly {
-                "TOP | BOTTOM".to_string()
-            } else {
-                let s = match self.cam.side {
-                    Side::Bottom => "BOTTOM",
-                    _ => "TOP",
-                };
-                if self.cam.mirror {
-                    format!("{s} · MIRRORED")
-                } else {
-                    s.to_string()
-                }
-            };
-            if loaded {
-                let theme = crate::theme::Theme::of(ui);
-                let r = ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(side).monospace().strong().color(theme.accent),
-                        )
-                        .frame_when_inactive(false),
-                    )
-                    .on_hover_text("Side shown. Click (or Space) to flip.");
-                if r.clicked() && !self.butterfly {
-                    acts.push(Action::FlipSide(None));
-                }
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(RichText::new("?").strong()).frame_when_inactive(false))
-                .on_hover_text("Keyboard shortcuts (F1)")
-                .clicked()
-            {
-                acts.push(Action::ShowShortcuts);
-            }
-            ui.add_enabled_ui(loaded, |ui| {
-                if toggle(
-                    ui,
-                    Icon::Panel,
-                    "Info panel",
-                    self.settings.show_info_panel && loaded,
-                )
-                .clicked()
-                {
-                    self.settings.show_info_panel = !self.settings.show_info_panel;
-                }
-            });
-            let sch_on = self.settings.schematic.show && self.sch.path.is_some();
-            let tip = if self.sch.path.is_some() {
-                format!("Schematic pane: {}", self.sch.file_name())
-            } else {
-                "Open a PDF schematic".to_string()
-            };
-            if toggle(ui, Icon::Schematic, &tip, sch_on).clicked() {
-                if self.sch.path.is_some() {
-                    acts.push(Action::ToggleSchematic);
-                } else {
-                    acts.push(Action::OpenSchematicDialog);
-                }
-            }
-        });
-        self.actions.extend(acts);
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -657,11 +562,6 @@ impl FreeBv {
                         ui.label(rt).on_hover_text(tip);
                         ui.separator();
                     }
-                    if let Some((msg, t)) = &self.toast {
-                        if ui.input(|i| i.time) - t < 4.0 {
-                            ui.label(RichText::new(msg).italics());
-                        }
-                    }
                 });
             });
         });
@@ -703,4 +603,73 @@ impl FreeBv {
     }
 
     // ------------------------------------------------------------------ canvas
+}
+
+/// The Layers menu: presets first, then every layer in groups.
+pub(super) fn layers_menu(ui: &mut egui::Ui, l: &mut crate::settings::Layers) {
+    use crate::settings::LayerPreset;
+    let current = LayerPreset::matching(l);
+    ui.label(RichText::new("Presets").small().weak());
+    for p in LayerPreset::ALL {
+        if ui.radio(current == Some(p), p.label()).clicked() {
+            *l = p.layers();
+        }
+    }
+    ui.add_enabled(false, egui::RadioButton::new(current.is_none(), "Custom"))
+        .on_disabled_hover_text("The layers below don't match a preset");
+    ui.separator();
+    let heading = |ui: &mut egui::Ui, t: &str| {
+        ui.label(RichText::new(t).small().strong());
+    };
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            heading(ui, "Copper and pads");
+            ui.checkbox(&mut l.pins, "Pins");
+            ui.checkbox(&mut l.pin_fill, "Pin fill");
+            ui.checkbox(&mut l.pad_shapes, "Pad shapes");
+            ui.checkbox(&mut l.pin1_marker, "Pin 1 marker")
+                .on_hover_text(
+                    "A small dot on the corner of each part's pin 1 (or A1), to show orientation.",
+                );
+            ui.checkbox(&mut l.drills, "Drill holes");
+            ui.checkbox(&mut l.vias, "Vias");
+            ui.checkbox(&mut l.test_points, "Test points");
+            ui.add_space(4.0);
+            heading(ui, "Parts");
+            ui.checkbox(&mut l.part_fill, "Part fill");
+            ui.checkbox(&mut l.part_outline, "Part outline");
+            ui.checkbox(&mut l.part_hull, "Part hull (pad outline)");
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            heading(ui, "Board");
+            ui.checkbox(&mut l.board_fill, "Board fill");
+            ui.checkbox(&mut l.board_outline, "Board outline");
+            ui.checkbox(&mut l.photo, "Board photo");
+            ui.checkbox(&mut l.silkscreen, "Silkscreen");
+            ui.checkbox(&mut l.silk_values, "Silkscreen value texts");
+            ui.add_space(4.0);
+            heading(ui, "Labels");
+            ui.checkbox(&mut l.part_names, "Part names");
+            ui.checkbox(&mut l.part_values, "Part values");
+            ui.checkbox(&mut l.pin_numbers, "Pin numbers");
+            ui.checkbox(&mut l.pin_names, "Pin names");
+            ui.checkbox(&mut l.net_names, "Pin net names");
+            ui.checkbox(&mut l.readings, "Measured values");
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            heading(ui, "Guides and overlays");
+            ui.checkbox(&mut l.net_web, "Net lines");
+            ui.checkbox(&mut l.legend, "Pin colour legend");
+            ui.checkbox(&mut l.grid, "Grid");
+            ui.checkbox(&mut l.centrelines, "Centrelines");
+            ui.checkbox(&mut l.origin, "Origin");
+            ui.checkbox(&mut l.side_label, "Side label").on_hover_text(
+                "TOP or BOTTOM in the board's corner (always shown in butterfly view)",
+            );
+            ui.checkbox(&mut l.ghost_cursor, "Ghost cursor")
+                .on_hover_text("In butterfly view, where the pointer is on the other side");
+        });
+    });
 }

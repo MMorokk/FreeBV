@@ -12,62 +12,72 @@ pub enum Icon {
     ZoomOut,
     RotateLeft,
     RotateRight,
-    FlipSide,
     FlipVertical,
     Mirror,
-    Butterfly,
-    Hidden,
-    ShownInactive,
-    ShownActive,
-    /// The info panel: a window with a side bar.
+    /// The Inspector: a window with a side bar.
     Panel,
     /// A schematic page.
     Schematic,
+    /// Chevrons for Back and Forward.
+    Back,
+    Forward,
+    /// A question mark in a circle: keyboard shortcuts.
+    Help,
 }
 
-/// A toolbar button showing `icon`.
-pub fn button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
-    toggle(ui, icon, tip, false)
-}
+/// The size of a toolbar icon's cell, without a label.
+const CELL: egui::Vec2 = vec2(28.0, 26.0);
 
-/// A toolbar button that shows whether its mode is on.
-pub fn toggle(ui: &mut Ui, icon: Icon, tip: &str, on: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::click());
+/// A toolbar button that shows whether its mode is on, with `label`
+/// under the icon when given.
+pub fn toggle(ui: &mut Ui, icon: Icon, label: Option<&str>, tip: &str, on: bool) -> Response {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let text_color = ui.visuals().text_color();
+    let galley = label.map(|l| ui.painter().layout_no_wrap(l.to_owned(), font, text_color));
+    let size = match &galley {
+        Some(g) => vec2((g.size().x + 8.0).max(CELL.x + 4.0), CELL.y + g.size().y),
+        None => CELL,
+    };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_text(tip);
-    if ui.is_rect_visible(rect) {
-        let v = ui.style().interact(&resp);
-        if on {
-            let sel = ui.visuals().selection;
-            ui.painter().rect(
-                rect,
-                5.0,
-                sel.bg_fill,
-                Stroke::new(1.0, sel.stroke.color.gamma_multiply(0.5)),
-                egui::StrokeKind::Inside,
-            );
-            paint(
-                ui.painter(),
-                rect.shrink(6.0),
-                icon,
-                Stroke::new(1.5, sel.stroke.color),
-            );
-            return resp;
-        }
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    // The icon's own square at the top; the whole cell reacts.
+    let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + CELL.y / 2.0), CELL);
+    let v = ui.style().interact(&resp);
+    let sel = ui.visuals().selection;
+    let fg = if on {
+        ui.painter().rect(
+            icon_rect,
+            5.0,
+            sel.bg_fill,
+            Stroke::new(1.0, sel.stroke.color.gamma_multiply(0.5)),
+            egui::StrokeKind::Inside,
+        );
+        sel.stroke.color
+    } else {
         if resp.hovered() || resp.is_pointer_button_down_on() {
+            let r = if galley.is_some() { rect } else { icon_rect };
             ui.painter().rect(
-                rect,
+                r,
                 4.0,
                 v.weak_bg_fill,
                 v.bg_stroke,
                 egui::StrokeKind::Inside,
             );
         }
-        paint(
-            ui.painter(),
-            rect.shrink(6.0),
-            icon,
-            Stroke::new(1.5, v.fg_stroke.color),
-        );
+        v.fg_stroke.color
+    };
+    paint(
+        ui.painter(),
+        icon_rect.shrink(6.0),
+        icon,
+        Stroke::new(1.5, fg),
+    );
+    if let Some(g) = galley {
+        let at = pos2(rect.center().x - g.size().x / 2.0, icon_rect.bottom() - 1.0);
+        ui.painter().galley(at, g, text_color);
     }
     resp
 }
@@ -99,24 +109,6 @@ fn magnifier(p: &Painter, r: Rect, s: Stroke) -> (Pos2, f32) {
     let a = c + vec2(rad, rad) * 0.72;
     p.line_segment([a, r.max], Stroke::new(s.width + 0.8, s.color));
     (c, rad)
-}
-
-fn eye(p: &Painter, r: Rect, s: Stroke) {
-    let c = r.center();
-    let w = r.width() / 2.0;
-    let top: Vec<Pos2> = (0..=12)
-        .map(|i| {
-            let t = i as f32 / 12.0;
-            pos2(
-                r.left() + t * r.width(),
-                c.y - (t * std::f32::consts::PI).sin() * w * 0.6,
-            )
-        })
-        .collect();
-    let bottom: Vec<Pos2> = top.iter().map(|q| pos2(q.x, 2.0 * c.y - q.y)).collect();
-    p.add(Shape::line(top, s));
-    p.add(Shape::line(bottom, s));
-    p.circle_filled(c, w * 0.28, s.color);
 }
 
 fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
@@ -182,12 +174,9 @@ fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
             p.add(Shape::line(pts, s));
             arrow_head(p, tip + (tip - prev) * 1.5, tip - prev, s);
         }
-        Icon::FlipSide | Icon::FlipVertical => {
-            let (a, b, d) = if icon == Icon::FlipSide {
-                (pos2(r.left(), c.y), pos2(r.right(), c.y), vec2(0.0, 3.5))
-            } else {
-                (pos2(c.x, r.top()), pos2(c.x, r.bottom()), vec2(3.5, 0.0))
-            };
+        Icon::FlipVertical => {
+            // Two arrows, up and down: turned over top to bottom.
+            let (a, b, d) = (pos2(c.x, r.top()), pos2(c.x, r.bottom()), vec2(3.5, 0.0));
             p.line_segment([a - d, b - d], s);
             arrow_head(p, b - d, b - a, s);
             p.line_segment([a + d, b + d], s);
@@ -218,29 +207,6 @@ fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
                 s,
             ));
         }
-        Icon::Butterfly => {
-            p.rect_stroke(
-                Rect::from_min_max(r.min, pos2(c.x - 1.5, r.max.y)),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-            p.rect_stroke(
-                Rect::from_min_max(pos2(c.x + 1.5, r.min.y), r.max),
-                1.0,
-                s,
-                egui::StrokeKind::Middle,
-            );
-        }
-        Icon::Hidden => {
-            eye(p, r, s);
-            p.line_segment(
-                [r.left_bottom(), r.right_top()],
-                Stroke::new(s.width + 0.5, s.color),
-            );
-        }
-        Icon::ShownInactive => eye(p, r, Stroke::new(s.width, s.color.gamma_multiply(0.45))),
-        Icon::ShownActive => eye(p, r, s),
         Icon::Panel => {
             p.rect_stroke(r, 1.5, s, egui::StrokeKind::Middle);
             let x = r.right() - r.width() * 0.38;
@@ -252,6 +218,24 @@ fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
                     Stroke::new(1.0, s.color),
                 );
             }
+        }
+        Icon::Back | Icon::Forward => {
+            let dx = r.width() * 0.22;
+            let dy = r.height() * 0.4;
+            let x = if icon == Icon::Back {
+                c.x - dx
+            } else {
+                c.x + dx
+            };
+            let back = if icon == Icon::Back { 1.0 } else { -1.0 };
+            p.add(Shape::line(
+                vec![
+                    pos2(x + back * dx * 2.0, c.y - dy),
+                    pos2(x, c.y),
+                    pos2(x + back * dx * 2.0, c.y + dy),
+                ],
+                Stroke::new(s.width + 0.3, s.color),
+            ));
         }
         Icon::Schematic => {
             let page = Rect::from_min_max(
@@ -272,6 +256,16 @@ fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
             pts.push(pos2(x1 - w, y));
             pts.push(pos2(x1, y));
             p.add(Shape::line(pts, Stroke::new(1.2, s.color)));
+        }
+        Icon::Help => {
+            p.circle_stroke(c, r.width() * 0.5, s);
+            p.text(
+                c + vec2(0.0, 0.5),
+                egui::Align2::CENTER_CENTER,
+                "?",
+                egui::FontId::proportional(r.height() * 0.85),
+                s.color,
+            );
         }
     }
 }

@@ -44,6 +44,8 @@ impl SelectionInfo {
 pub enum AppEvent {
     /// A board finished loading and is shown.
     BoardOpened { path: PathBuf, format: String },
+    /// The board was closed (File > Close board).
+    BoardClosed { path: PathBuf },
     /// The selection changed (compared once per frame).
     SelectionChanged(SelectionInfo),
     /// A command that is not built in was run (by id).

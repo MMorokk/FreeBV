@@ -1,4 +1,4 @@
-//! The info panel beside the board: selection details, nets, notes.
+//! The Inspector beside the board: selection details, nets, notes.
 
 use super::*;
 
@@ -21,6 +21,21 @@ impl FreeBv {
         let mut hover_net: Option<NetId> = None;
         let board_hover = self.hover_board;
         let has_sch = self.sch.is_open();
+        // The start hint names the keys as the key map and platform have them.
+        let start_hint = {
+            let ctx = ui.ctx();
+            let keys = &self.settings.keys;
+            let mut t = "Click a pin to select its net, or a part to see its details.".to_string();
+            let find = keys.hint(ctx, Command::Search);
+            if !find.is_empty() {
+                t += &format!(" {find} finds a part, net or pin.");
+            }
+            let help = keys.first_text(ctx, Command::Help);
+            if !help.is_empty() {
+                t += &format!(" {help} lists every shortcut.");
+            }
+            t
+        };
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading(scene.file_name());
@@ -40,19 +55,19 @@ impl FreeBv {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Net").strong());
                     copy_label(ui, &n.name, &mut acts);
-                    if ui.small_button("Zoom").clicked() {
+                });
+                action_row(ui, |ui| {
+                    if ui.small_button("Zoom").on_hover_text("Zoom to the net's pads").clicked() {
                         acts.push(Action::ZoomNet(net));
                     }
-                    if ui
-                        .add_enabled(has_sch, egui::Button::new("Schematic").small())
-                        .on_hover_text("Find this net in the schematic")
-                        .on_disabled_hover_text("Open a schematic first (Schematic > Open PDF)")
-                        .clicked()
-                    {
+                    if schematic_button(ui, has_sch, "net") {
                         acts.push(Action::FindInSchematic {
                             text: n.name.clone(),
                             source: format!("Net {}", n.name),
                         });
+                    }
+                    if ui.small_button("Add Note…").on_hover_text("Write a note on this net").clicked() {
+                        acts.push(Action::AddNote(Target::net(&n.name)));
                     }
                 });
                 notes_block(ui, &self.notes, &mut self.photo_cache, Target::net(&n.name), &mut acts);
@@ -62,6 +77,11 @@ impl FreeBv {
                     let t = Target::pin(&board.part(pn.part).name, &pn.number);
                     if !self.notes.on(&t).is_empty() {
                         ui.label(RichText::new(format!("Pin {}", t.label())).strong());
+                        action_row(ui, |ui| {
+                            if ui.small_button("Add Note…").on_hover_text("Write a note on this pin").clicked() {
+                                acts.push(Action::AddNote(t.clone()));
+                            }
+                        });
                         notes_block(ui, &self.notes, &mut self.photo_cache, t, &mut acts);
                     }
                 }
@@ -97,6 +117,7 @@ impl FreeBv {
                                         hover_net = Some(tn.net);
                                     }
                                     if r.clicked() {
+                                        acts.push(Action::NavMark);
                                         acts.push(Action::SelectNet(tn.net));
                                     }
                                     let vr = ui.selectable_label(tn.via.is_some_and(|p| board_hover == Some(Item::Part(p))), RichText::new(format!("via {via}")).small());
@@ -129,6 +150,7 @@ impl FreeBv {
                                     hover_net = Some(a);
                                 }
                                 if r.clicked() {
+                                    acts.push(Action::NavMark);
                                     acts.push(Action::SelectNet(a));
                                 }
                             });
@@ -226,19 +248,14 @@ impl FreeBv {
                     ui.label(RichText::new("Part").strong());
                     copy_label(ui, &p.name, &mut acts);
                 });
-                ui.horizontal(|ui| {
+                action_row(ui, |ui| {
                     if ui.small_button("View").on_hover_text("Centre on this part").clicked() {
                         acts.push(Action::ViewPart(part));
                     }
                     if ui.small_button("Zoom").on_hover_text("Zoom to this part").clicked() {
                         acts.push(Action::ZoomPart(part));
                     }
-                    if ui
-                        .add_enabled(has_sch, egui::Button::new("Schematic").small())
-                        .on_hover_text("Find this part in the schematic")
-                        .on_disabled_hover_text("Open a schematic first (Schematic > Open PDF)")
-                        .clicked()
-                    {
+                    if schematic_button(ui, has_sch, "part") {
                         acts.push(Action::FindInSchematic {
                             text: p.name.clone(),
                             source: format!("Part {}", p.name),
@@ -246,6 +263,9 @@ impl FreeBv {
                     }
                     if ui.small_button("Prefix").on_hover_text(format!("Highlight every {} part", info.prefix)).clicked() {
                         acts.push(Action::PrefixGroup(part));
+                    }
+                    if ui.small_button("Add Note…").on_hover_text("Write a note on this part").clicked() {
+                        acts.push(Action::AddNote(Target::part(&p.name)));
                     }
                 });
                 egui::Grid::new(("part-details", part.0)).num_columns(2).show(ui, |ui| {
@@ -294,7 +314,7 @@ impl FreeBv {
             }
 
             if self.sel.net.is_none() && self.sel.parts.is_empty() {
-                ui.label(RichText::new("Click a pin to select its net, or a part to see its details. Ctrl+F or / finds a part, net or pin. F1 lists every shortcut.").italics());
+                ui.label(RichText::new(&start_hint).italics());
                 ui.separator();
             }
 
@@ -388,6 +408,7 @@ impl FreeBv {
                                     hover_net = Some(n);
                                 }
                                 if r.clicked() {
+                                    acts.push(Action::NavMark);
                                     acts.push(Action::SelectNet(n));
                                 }
                             }

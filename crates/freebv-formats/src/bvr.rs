@@ -38,6 +38,8 @@
 //! long thin ground pad would become a huge circle). Files mark some pads
 //! `PIN_OUTLINE_DISABLE`, but viewers still draw those with their outline.
 
+use std::collections::HashMap;
+
 use freebv_core::{Board, BoardBuilder, Mount, PadShape, PartId, PartSpec, PinSpec, Point, Side};
 
 use crate::text::{contains, decode_text, numbered_lines, parse_float, parse_int};
@@ -74,7 +76,8 @@ pub fn parse_v1(bytes: &[u8]) -> Result<Board, Error> {
     let mut block = Block::None;
     let mut b = BoardBuilder::new();
     let mut outline = Vec::new();
-    let mut current: Option<(String, PartId)> = None;
+    // Parts by name: a part's pins need not be on consecutive lines.
+    let mut parts: HashMap<String, PartId> = HashMap::new();
 
     for (_, line) in numbered_lines(&text) {
         match line {
@@ -118,11 +121,11 @@ pub fn parse_v1(bytes: &[u8]) -> Result<Board, Error> {
                 if parse_int(t[2]).is_none() {
                     continue;
                 }
-                let part = match &current {
-                    Some((name, id)) if name == t[0] => *id,
-                    _ => {
+                let part = match parts.get(t[0]) {
+                    Some(&id) => id,
+                    None => {
                         let id = b.add_part(PartSpec::new(t[0], tb_side(t[1])));
-                        current = Some((t[0].to_owned(), id));
+                        parts.insert(t[0].to_owned(), id);
                         id
                     }
                 };
@@ -394,6 +397,24 @@ $3\t0.100\t0.100\t1\tA1\t(T)\t#1\tVCC
         assert_eq!(board.pin(a1).position, Point::new(1000.0, 500.0));
         assert_eq!(board.outline[0].len(), 4);
         assert!(!board.outline_is_generated);
+    }
+
+    #[test]
+    fn v1_pins_of_a_part_need_not_be_consecutive() {
+        let text = "BVRAW_FORMAT_1
+<<Pin>>
+Part\tSide\tId\tName\tX\tY\tLayer\tNet\tProbe
+R1\t(T)\t1\t1\t0.100\t0.100\t1\tVCC\t3
+U1\t(B)\t1\tA1\t1.000\t0.500\t2\tVCC\t3
+R1\t(T)\t2\t2\t0.200\t0.100\t1\tGND\t4
+";
+        let board = parse_v1(text.as_bytes()).unwrap();
+        board.validate().unwrap();
+        let s = board.summary();
+        assert_eq!((s.parts, s.pins), (2, 3));
+        let r1 = board.find_part("R1").unwrap();
+        assert!(board.find_pin(r1, "1").is_some());
+        assert!(board.find_pin(r1, "2").is_some());
     }
 
     pub(crate) const V3: &str = "BVRAW_FORMAT_3

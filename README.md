@@ -113,7 +113,8 @@ Press **F1** in FreeBV to see every keyboard shortcut.
 - **Step-by-step diagnostic guides** you can write and share as text files.
 - **AI help** (optional, off by default): ask Claude about the open board
   with your own Anthropic API key.
-- Board view, butterfly view (both sides at once), board photos, themes,
+- Board view, butterfly view (both sides at once), board photos, light,
+  dark or system appearance, colour-blind-safe pin colours, text size
   and keys you can change.
 
 ## Help

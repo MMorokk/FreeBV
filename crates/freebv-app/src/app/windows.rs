@@ -25,13 +25,11 @@ impl FreeBv {
         };
         let mut open = true;
         let (mut save, mut delete, mut cancel) = (false, false, false);
-        // Before the text box sees them: Ctrl+Enter saves, Esc cancels.
-        let (ctrl_enter, esc) = ctx.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::COMMAND, Key::Enter),
-                i.consume_key(Modifiers::NONE, Key::Escape),
-            )
-        });
+        // Before the text box sees it: Ctrl+Enter saves. (Esc cancels, in
+        // `escape`.)
+        let ctrl_enter = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let save_tip =
+            ctx.format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter));
         let title = match &ed.target {
             Target::Board => "Note on the board".to_string(),
             t => format!(
@@ -79,7 +77,7 @@ impl FreeBv {
                     });
                 }
                 ui.horizontal(|ui| {
-                    save = ui.button("Save").on_hover_text("Ctrl+Enter").clicked();
+                    save = ui.button("Save").on_hover_text(&save_tip).clicked();
                     cancel = ui.button("Cancel").clicked();
                     attach = ui
                         .button("Attach photo…")
@@ -111,7 +109,7 @@ impl FreeBv {
             if let Some(id) = self.notes.editor.as_ref().and_then(|e| e.id) {
                 self.notes.delete(scene, id);
             }
-        } else if cancel || esc || !open {
+        } else if cancel || !open {
             self.notes.editor = None;
         }
     }
@@ -119,6 +117,7 @@ impl FreeBv {
     pub(super) fn about_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_about;
         egui::Window::new("About FreeBV")
+            .id(egui::Id::unique(frame::ABOUT_WINDOW))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -197,22 +196,33 @@ impl FreeBv {
         let Some((path, err)) = self.error.clone() else {
             return;
         };
-        let mut open = true;
+        // The newest recent board that is neither the one that failed nor
+        // the one already open.
+        let open_board = self.scene.as_ref().map(|s| s.path.as_path());
+        let last = self
+            .recent
+            .iter()
+            .find(|r| {
+                **r != path
+                    && Some(r.as_path()) != open_board
+                    && !r.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+            })
+            .cloned();
         let mut close = false;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        egui::Window::new("Could not open the file")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_width(420.0)
+        // A modal sheet over the whole window: the one thing to answer.
+        // Esc closes it (see `escape`).
+        egui::Modal::new(egui::Id::unique("open-error"))
+            .frame(egui::Frame::window(&ctx.global_style()))
             .show(ctx, |ui| {
+                ui.set_width(420.0);
                 let theme = crate::theme::Theme::of(ui);
+                ui.label(RichText::new("Could not open the file").small().weak());
                 ui.label(RichText::new(&name).heading().strong());
-                ui.label(RichText::new(path.display().to_string()).small().weak());
+                ui.label(RichText::new(crate::paths::display(&path)).small().weak());
                 ui.add_space(6.0);
                 ui.label(RichText::new(capitalise(&err)).color(theme.danger));
                 ui.add_space(4.0);
@@ -223,16 +233,22 @@ impl FreeBv {
                         self.actions.push(Action::OpenDialog);
                         close = true;
                     }
-                    if !self.recent.is_empty() && ui.button("Open the last board").clicked() {
-                        self.actions.push(Action::Open(self.recent[0].clone()));
-                        close = true;
+                    if let Some(last) = &last {
+                        if ui
+                            .button("Open the last board")
+                            .on_hover_text(last.display().to_string())
+                            .clicked()
+                        {
+                            self.actions.push(Action::Open(last.clone()));
+                            close = true;
+                        }
                     }
                     if ui.button("Close").clicked() {
                         close = true;
                     }
                 });
             });
-        if !open || close || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if close {
             self.error = None;
         }
     }
@@ -244,6 +260,21 @@ impl FreeBv {
         let mut open = true;
         let keys = &self.settings.keys;
         let k = |c: Command| (keys.text(ctx, c), c.label());
+        // What scrolling does follows Settings > Navigation.
+        let (scroll_keys, scroll_what) = match self.settings.scroll_gesture {
+            ScrollGesture::Automatic => (
+                "Scroll".to_string(),
+                "Trackpad: pan; mouse wheel: zoom at the pointer",
+            ),
+            ScrollGesture::AlwaysZoom => ("Scroll".to_string(), "Zoom at the pointer"),
+            ScrollGesture::AlwaysPan => (
+                format!(
+                    "Scroll  /  {}+scroll",
+                    ctx.format_modifiers(Modifiers::COMMAND)
+                ),
+                "Pan  /  zoom at the pointer",
+            ),
+        };
         let groups: [(&str, Vec<(String, &str)>); 4] = [
             (
                 "Files and windows",
@@ -256,6 +287,16 @@ impl FreeBv {
                     k(Command::Guides),
                     k(Command::Settings),
                     k(Command::Screenshot),
+                    k(Command::CloseBoard),
+                    k(Command::FullScreen),
+                    (
+                        format!(
+                            "{}  /  {}",
+                            keys.text(ctx, Command::Back),
+                            keys.text(ctx, Command::Forward)
+                        ),
+                        "Back / forward through places jumped to",
+                    ),
                     (
                         format!("{}  /  ?", keys.text(ctx, Command::Help)),
                         "This list",
@@ -268,7 +309,8 @@ impl FreeBv {
                     k(Command::Fit),
                     k(Command::ZoomIn),
                     k(Command::ZoomOut),
-                    ("Wheel".into(), "Zoom at the pointer"),
+                    (scroll_keys, scroll_what),
+                    ("Pinch".into(), "Zoom at the pointer"),
                     ("Drag".into(), "Pan (left or right button)"),
                     ("Arrows".into(), "Pan (Shift: faster)"),
                     k(Command::RotateLeft),
@@ -293,8 +335,19 @@ impl FreeBv {
                 vec![
                     ("Click pin".into(), "Select its net"),
                     ("Click part".into(), "Select the part"),
-                    ("Ctrl/Shift+click".into(), "Add a part to the selection"),
-                    ("Right click".into(), "Find in schematic (Shift: menu)"),
+                    (
+                        format!(
+                            "{}/{}+click",
+                            ctx.format_modifiers(Modifiers::COMMAND),
+                            ctx.format_modifiers(Modifiers::SHIFT)
+                        ),
+                        "Add a part to the selection",
+                    ),
+                    ("Right click".into(), "Menu: find in schematic, notes, copy"),
+                    (
+                        crate::keys::alt_click().into(),
+                        "Find a part or pin in the schematic",
+                    ),
                     k(Command::ClearSelection),
                     ("Up Down Enter".into(), "Pick a search result and jump"),
                 ],
@@ -303,7 +356,14 @@ impl FreeBv {
                 "Schematic",
                 vec![
                     ("Right click a name".into(), "Select it on the board"),
-                    ("F3  /  Shift+F3".into(), "Next / previous hit"),
+                    (
+                        format!(
+                            "F3  /  {}  /  Shift+F3  /  {}",
+                            keys.first_text(ctx, Command::FindNext),
+                            keys.first_text(ctx, Command::FindPrevious)
+                        ),
+                        "Next / previous hit",
+                    ),
                     ("PgUp  PgDn".into(), "Previous / next page"),
                 ],
             ),
@@ -314,13 +374,15 @@ impl FreeBv {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
+                // View in the right column; the rest, shorter lists, left,
+                // so the sheet fits a laptop screen.
                 ui.columns(2, |cols| {
                     for (i, (title, rows)) in groups.iter().enumerate() {
-                        let ui = &mut cols[if i == 0 || i == 3 { 0 } else { 1 }];
+                        let ui = &mut cols[if i == 1 { 1 } else { 0 }];
                         ui.label(RichText::new(*title).strong());
                         egui::Grid::new(("keys", i))
                             .num_columns(2)
-                            .spacing([16.0, 4.0])
+                            .spacing([16.0, 3.0])
                             .show(ui, |ui| {
                                 for (k, what) in rows {
                                     ui.label(
@@ -332,11 +394,11 @@ impl FreeBv {
                                     ui.end_row();
                                 }
                             });
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                     }
                 });
             });
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !open {
             self.show_shortcuts = false;
         }
     }
