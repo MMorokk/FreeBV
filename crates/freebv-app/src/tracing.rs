@@ -121,42 +121,66 @@ impl TraceView {
     }
 }
 
-/// Above this many pads a net gets no butterfly links: too many lines.
+/// Above this many pads a net gets no butterfly link: the search for the
+/// closest pair runs every frame.
 const MAX_LINK_PADS: usize = 400;
 
-/// Pairs of pad positions (top half, bottom half) that join `net` across
-/// the butterfly view: a through-hole pad to itself, and each bottom pad
-/// to the nearest pad you can see from the top.
-pub fn butterfly_pairs(board: &Board, net: NetId) -> Vec<(Point, Point)> {
+fn dist2(a: Point, b: Point) -> f64 {
+    (a.x - b.x).powi(2) + (a.y - b.y).powi(2)
+}
+
+/// The one link (top half, bottom half) that shows `net` carrying on to
+/// the other side in the butterfly view: the closest pair of a pad seen
+/// from the top and one seen from the bottom. A through-hole pad pairs
+/// with itself. None when the net has no pad on one of the sides.
+pub fn butterfly_link(board: &Board, net: NetId) -> Option<(Point, Point)> {
     let pins = &board.net(net).pins;
     if pins.len() > MAX_LINK_PADS {
-        return Vec::new();
+        return None;
     }
-    let top: Vec<Point> = pins
-        .iter()
-        .map(|&p| board.pin(p))
-        .filter(|p| p.side.visible_from(Side::Top))
-        .map(|p| p.position)
-        .collect();
-    let mut out = Vec::new();
-    for &id in pins {
-        let p = board.pin(id);
-        match p.side {
-            Side::Both => out.push((p.position, p.position)),
-            Side::Bottom => {
-                let near = top.iter().copied().min_by(|a, b| {
-                    let da = (a.x - p.position.x).powi(2) + (a.y - p.position.y).powi(2);
-                    let db = (b.x - p.position.x).powi(2) + (b.y - p.position.y).powi(2);
-                    da.total_cmp(&db)
-                });
-                if let Some(t) = near {
-                    out.push((t, p.position));
-                }
+    let seen = |s: Side| {
+        pins.iter()
+            .map(|&p| board.pin(p))
+            .filter(move |p| p.side.visible_from(s))
+            .map(|p| p.position)
+    };
+    let mut best: Option<(f64, Point, Point)> = None;
+    for t in seen(Side::Top) {
+        for b in seen(Side::Bottom) {
+            let d = dist2(t, b);
+            if best.is_none_or(|(bd, _, _)| d < bd) {
+                best = Some((d, t, b));
             }
-            Side::Top => {}
         }
     }
-    out
+    best.map(|(_, t, b)| (t, b))
+}
+
+/// The link (top half, bottom half) from `pin` to the closest pad of its
+/// net on the other side, for the pad under the pointer. None for a
+/// through-hole pad (it shows in both halves already) or when the net has
+/// nothing on the other side.
+pub fn butterfly_pad_link(board: &Board, pin: PinId) -> Option<(Point, Point)> {
+    let p = board.pin(pin);
+    let other = match p.side {
+        Side::Top => Side::Bottom,
+        Side::Bottom => Side::Top,
+        Side::Both => return None,
+    };
+    let net = p.net?;
+    let near = board
+        .net(net)
+        .pins
+        .iter()
+        .map(|&q| board.pin(q))
+        .filter(|q| q.side.visible_from(other))
+        .map(|q| q.position)
+        .min_by(|a, b| dist2(*a, p.position).total_cmp(&dist2(*b, p.position)))?;
+    Some(if other == Side::Bottom {
+        (p.position, near)
+    } else {
+        (near, p.position)
+    })
 }
 
 /// How easy a pad is to reach with a meter probe; lower is easier.
