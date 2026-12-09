@@ -812,47 +812,7 @@ impl SchematicPane {
     }
 
     fn options_menu(&mut self, ui: &mut egui::Ui, s: &mut SchematicSettings) {
-        ui.checkbox(&mut s.invert, "Invert colours (dark schematic)");
-        ui.checkbox(&mut s.antialias, "Anti-aliasing");
-        ui.horizontal(|ui| {
-            ui.label("Hits");
-            ui.radio_value(&mut s.hit_style, HitStyle::Filled, "Filled");
-            ui.radio_value(&mut s.hit_style, HitStyle::Outline, "Outline");
-        });
-        ui.checkbox(&mut s.reduce_motion, "Reduce motion")
-            .on_hover_text("Mark a picked name with a steady highlight instead of a blink");
-        ui.separator();
-        ui.checkbox(&mut s.wheel_zooms, "Mouse wheel zooms (Ctrl+wheel scrolls)");
-        ui.horizontal(|ui| {
-            ui.label("Zoom rate");
-            ui.add(egui::Slider::new(&mut s.zoom_rate, 1.05..=2.0));
-        });
-        ui.checkbox(&mut s.zoom_to_hit, "Zoom in on hits");
-        ui.separator();
-        egui::ComboBox::from_label("Match")
-            .selected_text(s.match_mode.label())
-            .show_ui(ui, |ui| {
-                for m in freebv_pdf::MatchMode::ALL {
-                    ui.selectable_value(&mut s.match_mode, m, m.label());
-                }
-            });
-        ui.checkbox(&mut s.case_sensitive, "Match case");
-        ui.checkbox(
-            &mut s.variants,
-            "Try name variants (PP3V3_S5 / PP3V3_S5_REG)",
-        );
-        ui.separator();
-        ui.checkbox(&mut s.auto_load, "Open a same-named PDF with the board");
-        ui.checkbox(
-            &mut s.option_click_search,
-            format!(
-                "{} on a board part or pin searches here",
-                crate::keys::alt_click()
-            ),
-        )
-        .on_hover_text(
-            "Right click on the board always opens its menu; its first item searches here too",
-        );
+        settings_ui(ui, s);
         ui.separator();
         if ui.button("Part Find…").clicked() {
             self.part_find.open = true;
@@ -863,7 +823,55 @@ impl SchematicPane {
             ui.close();
         }
     }
+}
 
+/// The schematic's options, in the pane's menu and in Settings >
+/// Schematic.
+pub fn settings_ui(ui: &mut egui::Ui, s: &mut SchematicSettings) {
+    ui.checkbox(&mut s.invert, "Invert colours (dark schematic)");
+    ui.checkbox(&mut s.antialias, "Anti-aliasing");
+    ui.horizontal(|ui| {
+        ui.label("Hits");
+        ui.radio_value(&mut s.hit_style, HitStyle::Filled, "Filled");
+        ui.radio_value(&mut s.hit_style, HitStyle::Outline, "Outline");
+    });
+    ui.checkbox(&mut s.reduce_motion, "Reduce motion")
+        .on_hover_text("Mark a picked name with a steady highlight instead of a blink");
+    ui.separator();
+    ui.checkbox(&mut s.wheel_zooms, "Mouse wheel zooms (Ctrl+wheel scrolls)");
+    ui.horizontal(|ui| {
+        ui.label("Zoom rate");
+        ui.add(egui::Slider::new(&mut s.zoom_rate, 1.05..=2.0));
+    });
+    ui.checkbox(&mut s.zoom_to_hit, "Zoom in on hits");
+    ui.separator();
+    egui::ComboBox::from_label("Match")
+        .selected_text(s.match_mode.label())
+        .show_ui(ui, |ui| {
+            for m in freebv_pdf::MatchMode::ALL {
+                ui.selectable_value(&mut s.match_mode, m, m.label());
+            }
+        });
+    ui.checkbox(&mut s.case_sensitive, "Match case");
+    ui.checkbox(
+        &mut s.variants,
+        "Try name variants (PP3V3_S5 / PP3V3_S5_REG)",
+    );
+    ui.separator();
+    ui.checkbox(&mut s.auto_load, "Open a same-named PDF with the board");
+    ui.checkbox(
+        &mut s.option_click_search,
+        format!(
+            "{} on a board part or pin searches here",
+            crate::keys::alt_click()
+        ),
+    )
+    .on_hover_text(
+        "Right click on the board always opens its menu; its first item searches here too",
+    );
+}
+
+impl SchematicPane {
     fn page_view(&mut self, ui: &mut egui::Ui, s: &SchematicSettings, acts: &mut Vec<SchAction>) {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());

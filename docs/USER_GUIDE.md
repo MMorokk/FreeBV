@@ -2,7 +2,7 @@
 
 This guide walks through everything FreeBV does, in the order you are likely
 to need it. On a Mac, read **Ctrl** as **Cmd**. Every keyboard shortcut can
-be changed in **Settings > Keys**; this guide uses the defaults.
+be changed in **Settings > Keyboard**; this guide uses the defaults.
 
 - [Opening files](#opening-files)
 - [Moving around the board](#moving-around-the-board)
@@ -30,8 +30,9 @@ You can open a board in any of these ways:
 
 - Click **Open board…** on the start page, or choose **File > Open…**
   (**Ctrl+O**).
-- Pick it from **Recent boards** on the start page, or **File > Open
-  recent**.
+- Pick it from **Recent files** on the start page, or **File > Open
+  recent**. Right-click a recent file on the start page for **Remove from
+  Recents** or **Show in Folder** (**Show in Finder** on a Mac).
 - Drag the file from your file manager onto the FreeBV window.
 - Double-click it, once FreeBV is the default app for board files (see
   below).
@@ -52,12 +53,12 @@ turn it on or off with **Layers > Board photo**.
 **Encrypted ASUS FZ files.** FreeBV does not include the decryption key and
 never downloads one by itself. The first time you open an encrypted FZ file
 it asks for a key: paste it, load it from a file, or download it from an
-address you type. The key is kept in your settings (**Settings > ASUS FZ
-key**). Unencrypted FZ files open without a key.
+address you type. The key is kept in your settings (**Settings > Advanced >
+Decryption keys**). Unencrypted FZ files open without a key.
 
 **XZZ PCB files.** The part data in XZZ `.pcb` files is encrypted too, and
 FreeBV asks for that key the same way (16 hexadecimal digits) and keeps it
-in **Settings > XZZ PCB key**. FreeBV is not set as the default app for
+in **Settings > Advanced > Decryption keys**. FreeBV is not set as the default app for
 `.pcb`, because other programs use that extension; open these files from
 FreeBV or drag them onto the window.
 
@@ -78,18 +79,27 @@ double-click them. It only changes things for your user account.
 | Mirror | | `M` |
 | Both sides at once (butterfly) | | `B` |
 
-The toolbar has buttons for the same things. The label in the top left
-corner (`TOP` or `BOTTOM`) tells you which side you are looking at. The
-minimap in the corner shows where you are; click or drag in it to move.
+The toolbar has buttons for the same things, in groups: open and
+back/forward, search, zoom and rotate, then the side control (**Top**,
+**Bottom**, **Both**; **Both** is the butterfly view), **Flip Vertical**,
+**Mirror** and the **Hidden parts** pop-up. **Schematic**, **Inspector** and
+**Shortcuts** sit on the right. Turn off **Settings > Appearance > Show
+toolbar labels** for icons only. The side control shows which side you are
+looking at; **Layers > Side label** also puts `TOP` or `BOTTOM` on the
+board.
+
+The minimap in the corner shows where you are; click or drag in it to
+move. The small **–** on its frame folds it into a **Minimap** chip; click
+the chip to bring it back (also **View > Minimap**).
 
 ![Butterfly view shows both sides next to each other](screenshots/guide-butterfly.png)
 
 ## Selecting parts, pins and nets
 
-![A selected net, with the info panel on the right](screenshots/readme-board.png)
+![A selected net, with the Inspector on the right](screenshots/readme-board.png)
 
 - **Click a pin** to select its net. Every pin on that net lights up, and
-  lines join them. The info panel on the right lists the pins on the net,
+  lines join them. The Inspector on the right lists the pins on the net,
   the nets linked to it through small parts, and any notes and readings.
 - **Click a part** to select it. **Ctrl+click** adds more parts to the
   selection.
@@ -101,16 +111,22 @@ minimap in the corner shows where you are; click or drag in it to move.
   **Alt+click** (**Option-click** on a Mac) on a part or pin searches the
   schematic straight away.
 
-**Ground and not connected pins.** Ground pins are drawn gray, and clicking
-one selects its part rather than the huge ground net. Pins that connect to
-nothing (`NC`) are drawn blue and ignore clicks. You can still find ground
-through search, the schematic or the info panel. Turn this off in Settings
-if you prefer.
+**Pin colours.** Signal pins are warm orange, ground pins grey, and pins
+that connect to nothing (`NC`) blue, so they tell apart without relying on
+red and green. The selected net is cyan, test points a
+violet diamond. A legend in the bottom-left corner of the board says so;
+turn it off with **Layers > Pin colour legend**.
 
-**Hidden parts.** Press `H` to cycle how parts without useful pins (for
+**Ground and not connected pins.** Clicking a ground pin selects its part
+rather than the huge ground net, and `NC` pins ignore clicks. You can still
+find ground through search, the schematic or the Inspector. Turn this off
+in Settings if you prefer.
+
+**Hidden parts.** Press `H`, or use the **Hidden parts** pop-up on the
+toolbar, to choose how parts without useful pins (for
 example mounting holes, or parts where every pin is ground) are shown:
-hidden, shown but not clickable, or shown and clickable. Choose which parts
-count in **Settings > Hidden parts**.
+**Hide**, **Dim** (shown but not clickable) or **Show**. Choose which parts
+count in **Settings > General > Hidden parts**.
 
 ## Searching
 
@@ -141,11 +157,11 @@ they have in common, which is handy for finding how two chips connect.
 
 Power and signals often pass through a resistor, coil or fuse and carry on
 under a new name. Net tracing follows them for you. Press `T` (or use
-**Trace** in the info panel) to choose how
+**Trace** in the Inspector) to choose how
 many parts deep to follow, from off to 3. Each net it reaches gets its own
 colour, and the parts it crosses are marked.
 
-Choose which parts count as links in **Settings > Net tracing**: fuses,
+Choose which parts count as links in **Settings > Navigation > Net tracing**: fuses,
 coils and ferrite beads, jumpers, and resistors up to a value you set.
 
 Press `C` to switch the net lines between a **spider web** (each pin joined
@@ -158,9 +174,9 @@ a **star** (every pin joined to the one you clicked).
 Net lines are dashed, with a soft glow on dark themes, the net's pads take
 the line colour, and the other pads fade back so the net stands out. A
 line to a pad on the other side of the board is fainter and ends in a small
-ring. Each of these can be turned off in **Settings > Net tracing**.
+ring. Each of these can be turned off in **Settings > Navigation > Net tracing**.
 
-**Where to probe** in the info panel lists the five pads of the selected
+**Where to probe** in the Inspector lists the five pads of the selected
 net that are easiest to reach with a meter probe: test points first, then
 resistors, capacitors and coils, top side before bottom, bigger pads before
 smaller ones. Click one to jump to it.
@@ -178,7 +194,7 @@ next to this board**, or drop the PDF onto the window. FreeBV remembers
 which schematic goes with each board.
 
 **Board to schematic.** Right-click a part or pin on the board (or use the
-info panel's **Schematic** button) and FreeBV finds it in the PDF. **F3**
+Inspector's **Schematic** button) and FreeBV finds it in the PDF. **F3**
 and **Shift+F3** go to the next and previous place it appears.
 
 **Schematic to board.** Right-click or double-click a name in the PDF. The
@@ -201,11 +217,11 @@ board with a matching name if there is one.
 
 ## Notes
 
-![Notes on a part, shown on the board and in the info panel](screenshots/guide-notes.png)
+![Notes on a part, shown on the board and in the Inspector](screenshots/guide-notes.png)
 
 Right-click a part, pin or net and choose **Add note to…**. Write whatever
 you like ("Reflowed, still no 3V3") and click **Save**. Parts and pins with
-notes get a small marker on the board, and the info panel lists every note
+notes get a small marker on the board, and the Inspector lists every note
 on the board under **Notes on this board**. Click a note there to jump to
 it, or **Edit** it (the edit window also has **Delete**).
 
@@ -217,14 +233,14 @@ time you open it.
 ![Readings recorded on nets](screenshots/guide-readings.png)
 
 Select a net, and type what you measured into the **Readings** box in the
-info panel: `0.45` or `452mV` for diode mode, `3.3` for voltage, `1.2k` or
+Inspector: `0.45` or `452mV` for diode mode, `3.3` for voltage, `1.2k` or
 `OL` for resistance. FreeBV shows the latest reading next to the net on the
 board (turn this off with **Layers > Measured values**) and keeps them with
 the board's notes.
 
 **Live multimeter.** Many meters come with a logging program that writes
 each reading to a text file (often called `mmdata.txt`). In
-**Settings > Multimeter**, tick **Read the meter file** and choose that
+**Settings > Advanced > Multimeter**, tick **Read the meter file** and choose that
 file. FreeBV shows the live value, says when it is stable, and **R**
 records it on the selected net.
 
@@ -249,7 +265,7 @@ Click **New job**, then fill in the customer's complaint and your notes
 job to the board you have open. Set its status to **Open**, **Waiting for
 parts**, **Fixed** or **Not fixed**; finished jobs drop out of the list
 until you tick **Closed too**. Everything saves as you
-type. Set your name in **Settings > Repair jobs** so it is filled in on new
+type. Set your name in **Settings > General > Repair jobs** so it is filled in on new
 jobs.
 
 ## Diagnostic guides
@@ -470,41 +486,45 @@ care around mains power, charged capacitors and batteries.
 
 ## What is shown on the board
 
-The **Layers** menu turns each kind of detail on or off: board outline and
-fill, part outlines, names and values, pins, pin names and numbers, net
-names on pins, pad shapes, vias, drill holes, test points, silkscreen,
-the board photo, measured values, a grid and more. The **View** menu shows
-or hides the info panel and the minimap.
+The **Layers** menu turns each kind of detail on or off, in groups:
+**Copper and pads** (pins, pad shapes, drill holes, vias, test points…),
+**Parts**, **Board** (outline, fill, photo, silkscreen), **Labels** (part
+names and values, pin names and numbers, net names, measured values) and
+**Guides and overlays** (net lines, the pin colour legend, grid, side
+label…). Presets at the top set them all at once: **Repair** (the
+default), **Everything** and **Minimal**. When your choice matches none of
+them, **Custom** is ticked. The **View** menu shows or hides the Inspector
+(`Ctrl+Alt+I`), the minimap, the pin colour legend and the toolbar labels.
 
 ## Themes and colours
 
 ![Themes](screenshots/guide-themes.png)
 
-Choose a theme from **View > Theme**: **Dark**, **Light**, **Olive**,
-**Retro**, or **Custom** to pick every colour yourself in
-**Settings > Look**.
+**View > Appearance** (or **Settings > Appearance**) picks **System**,
+**Light** or **Dark** for the window; **System** follows your desktop and is
+the default. **View > Board colours** picks the board's colours: **Follow
+appearance**, **Dark**, **Light**, **Olive**, **Retro**, or **Custom** to
+pick every colour yourself in **Settings > Appearance**.
+
+**Text size** in **Settings > Appearance** scales all the text and controls
+from 90% to 150%.
 
 ## Settings
 
-Open Settings with **Ctrl+,**. It is grouped into sections:
+Open Settings with **Ctrl+,**. The tabs along the top:
 
-| Section | What you can change |
+| Tab | What you can change |
 |---|---|
-| Look | Theme, board colours, board photo opacity, minimap |
-| Labels and tooltips | How far you zoom in before pin and net names appear, text size, tooltip delay |
-| Navigation | Zoom and pan steps, what flipping turns around, showing the side with more pins on load |
-| Hidden parts | Which parts the `H` key hides |
-| Net tracing | Which parts count as links |
-| Multimeter | The meter file, how many readings must agree, units |
-| Repair jobs | Your name and email for new jobs |
-| Keys | Every keyboard shortcut: click one and press a new key, or **Reset** it |
-| Performance | Frame rate limit while animating |
-| ASUS FZ key, XZZ PCB key | Your saved keys, or **Forget key** |
-| Updates | The daily update check, and whether to include pre-releases |
+| General | Which parts the `H` key hides, ground and NC pins, your name and email for repair jobs, the update check |
+| Navigation | Zoom and pan steps, scroll gesture, what flipping turns around, the side shown on load, which parts count as net tracing links |
+| Appearance | Light or dark, text size, toolbar labels, reduce motion, tooltip delay, board colours, photo opacity, the legend, when pin and net names appear, the minimap |
+| Schematic | Where the schematic pane goes, and how it searches and draws |
+| Keyboard | Every keyboard shortcut: click one and press a new key, or **Reset** it |
+| Advanced | The meter file, file types, ASUS FZ and XZZ PCB keys (**Forget key**), frame rate limit |
 
-Changes apply straight away and are kept between runs. **Restore defaults**
-at the bottom puts every setting back (your FZ and XZZ keys and the schematic chosen
-for each board are kept).
+Changes apply straight away and are kept between runs. **Restore
+defaults…** at the bottom asks first, then puts every setting back (your
+FZ and XZZ keys and the schematic chosen for each board are kept).
 
 ## Screenshots and export
 

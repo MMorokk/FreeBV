@@ -208,22 +208,21 @@ impl FreeBv {
                     && !r.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
             })
             .cloned();
-        let mut open = true;
         let mut close = false;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        egui::Window::new("Could not open the file")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_width(420.0)
+        // A modal sheet over the whole window: the one thing to answer.
+        // Esc closes it (see `escape`).
+        egui::Modal::new(egui::Id::unique("open-error"))
+            .frame(egui::Frame::window(&ctx.global_style()))
             .show(ctx, |ui| {
+                ui.set_width(420.0);
                 let theme = crate::theme::Theme::of(ui);
+                ui.label(RichText::new("Could not open the file").small().weak());
                 ui.label(RichText::new(&name).heading().strong());
-                ui.label(RichText::new(path.display().to_string()).small().weak());
+                ui.label(RichText::new(crate::paths::display(&path)).small().weak());
                 ui.add_space(6.0);
                 ui.label(RichText::new(capitalise(&err)).color(theme.danger));
                 ui.add_space(4.0);
@@ -249,7 +248,7 @@ impl FreeBv {
                     }
                 });
             });
-        if !open || close {
+        if close {
             self.error = None;
         }
     }

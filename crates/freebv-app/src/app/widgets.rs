@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// The notes on `target`, each word-wrapped with an Edit button, and an
-/// Add note button.
+/// The notes on `target`, each word-wrapped with an Edit button. (Add
+/// Note… is in the section's action row.)
 pub(super) fn notes_block(
     ui: &mut egui::Ui,
     notes: &Notes,
@@ -24,12 +24,23 @@ pub(super) fn notes_block(
                 }
             });
     }
-    if ui
-        .small_button(format!("Add note to {}…", target.kind()))
+}
+
+/// The Inspector's row of actions for one selected thing, right under its
+/// name: every section has its actions in the same place.
+pub(super) fn action_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        add(ui);
+    });
+}
+
+/// The Schematic button of an action row: off until a PDF is open.
+pub(super) fn schematic_button(ui: &mut egui::Ui, has_sch: bool, what: &str) -> bool {
+    ui.add_enabled(has_sch, egui::Button::new("Schematic").small())
+        .on_hover_text(format!("Find this {what} in the schematic"))
+        .on_disabled_hover_text("Open a schematic first (Schematic > Open PDF)")
         .clicked()
-    {
-        acts.push(Action::AddNote(target));
-    }
 }
 
 /// One line about the item under the pointer, for the status bar.

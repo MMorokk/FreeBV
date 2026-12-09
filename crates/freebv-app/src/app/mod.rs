@@ -1,4 +1,4 @@
-//! The viewer window: menus, toolbar, board canvas, info panel, search,
+//! The viewer window: menus, toolbar, board canvas, Inspector, search,
 //! settings and status bar.
 
 use std::path::{Path, PathBuf};
@@ -85,6 +85,14 @@ pub enum Action {
     FlipVertical,
     Mirror,
     ToggleButterfly,
+    /// The toolbar's Top | Bottom | Both control.
+    ShowView(SideView),
+    /// View > Inspector: show or hide the panel beside the board.
+    ToggleInspector,
+    /// The start page's Remove from Recents.
+    RemoveRecent(PathBuf),
+    /// Show a file in the system's file manager (its folder).
+    RevealInFolder(PathBuf),
     Zoom(f64),
     Pan(Vec2),
     JumpTo(Point),
@@ -182,6 +190,25 @@ impl Action {
                 | Action::GoToTarget(_)
                 | Action::NavMark
         )
+    }
+}
+
+/// Which side the board view shows: one, or both side by side
+/// (butterfly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideView {
+    Top,
+    Bottom,
+    Both,
+}
+
+impl SideView {
+    pub fn label(self) -> &'static str {
+        match self {
+            SideView::Top => "Top",
+            SideView::Bottom => "Bottom",
+            SideView::Both => "Both",
+        }
     }
 }
 
@@ -321,6 +348,8 @@ pub struct FreeBv {
     sch_pane_rect: Option<ScreenRect>,
     /// Settings > Restore defaults asks before resetting.
     confirm_restore: bool,
+    /// The settings window's open tab.
+    settings_tab: settings_ui::SettingsTab,
     /// Set by tests and headless runs: never open native dialogs.
     pub headless: bool,
     show_shortcuts: bool,
@@ -332,6 +361,8 @@ pub struct FreeBv {
     pub crash_report: Option<PathBuf>,
     /// FreeBV's widget style is installed on the first frame.
     themed: bool,
+    /// The text size (egui zoom) last applied, see `apply_theme`.
+    text_scale_applied: f32,
     /// Last window title sent, so it is only sent when it changes.
     title: String,
     /// Associated nets and links of the selected net, worked out once per
@@ -437,12 +468,14 @@ impl Default for FreeBv {
             pending_schematic: None,
             sch_pane_rect: None,
             confirm_restore: false,
+            settings_tab: Default::default(),
             headless: false,
             show_shortcuts: false,
             key_capture: None,
             key_note: None,
             crash_report: None,
             themed: false,
+            text_scale_applied: 1.0,
             net_lists: None,
             trace: None,
             notes: Notes::default(),
@@ -577,8 +610,31 @@ impl FreeBv {
         eframe::set_value(storage, KEY_RECENT, &self.recent);
     }
 
+    /// Drops missing files, and tidies paths saved by older versions
+    /// (`a/../b`), merging any that turn out the same.
     fn prune_recent(&mut self) {
-        self.recent.retain(|p| p.is_file());
+        let mut kept: Vec<PathBuf> = Vec::new();
+        for p in std::mem::take(&mut self.recent) {
+            let p = crate::paths::normalise(&p);
+            if p.is_file() && !kept.contains(&p) {
+                kept.push(p);
+            }
+        }
+        self.recent = kept;
+    }
+
+    /// Puts `path` first in the recent files, normalised.
+    pub(crate) fn add_recent(&mut self, path: &Path) {
+        let p = crate::paths::normalise(path);
+        self.recent.retain(|r| r != &p);
+        self.recent.insert(0, p);
+        self.recent.truncate(MAX_RECENT);
+    }
+
+    /// Forgets one recent file (the start page's Remove from Recents).
+    pub(crate) fn remove_recent(&mut self, path: &Path) {
+        let p = crate::paths::normalise(path);
+        self.recent.retain(|r| r != path && *r != p);
     }
 
     /// Starts loading `path` in the background.
@@ -629,9 +685,7 @@ impl FreeBv {
             }
             None => {
                 self.pdf_without_board = true;
-                self.recent.retain(|p| p != &path);
-                self.recent.insert(0, path.clone());
-                self.recent.truncate(MAX_RECENT);
+                self.add_recent(&path);
             }
         }
         self.settings.schematic.show = true;
@@ -679,9 +733,7 @@ impl FreeBv {
         self.text_warm.reverse();
         let path = scene.path.clone();
         let path_for_schematic = path.clone();
-        self.recent.retain(|p| p != &path);
-        self.recent.insert(0, path);
-        self.recent.truncate(MAX_RECENT);
+        self.add_recent(&path);
         let b = scene.bounds;
         self.cam = Camera {
             rotation: if self.settings.auto_rotate && b.height() > b.width() * 1.05 {
@@ -779,6 +831,15 @@ impl FreeBv {
         }
     }
 
+    /// What the Top | Bottom | Both control shows now.
+    pub fn side_view(&self) -> SideView {
+        match (self.butterfly, self.cam.side) {
+            (true, _) => SideView::Both,
+            (false, Side::Bottom) => SideView::Bottom,
+            (false, _) => SideView::Top,
+        }
+    }
+
     fn part_active(&self, scene: &Scene, id: PartId) -> bool {
         self.settings.hidden_mode == HiddenMode::ShownActive
             || scene.parts[id.index()]
@@ -830,6 +891,7 @@ mod menus;
 mod nav;
 mod search_ui;
 mod settings_ui;
+mod toolbar;
 mod widgets;
 mod windows;
 

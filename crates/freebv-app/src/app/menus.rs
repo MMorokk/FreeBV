@@ -63,7 +63,7 @@ impl FreeBv {
                                 .unwrap_or_default();
                             if ui
                                 .button(name)
-                                .on_hover_text(p.display().to_string())
+                                .on_hover_text(crate::paths::display(&p))
                                 .clicked()
                             {
                                 self.actions.push(Action::Open(p));
@@ -213,12 +213,7 @@ impl FreeBv {
                     );
                     a(ui, "Flip vertical", &k(Command::FlipVertical), Action::FlipVertical);
                     a(ui, "Mirror", &k(Command::Mirror), Action::Mirror);
-                    a(
-                        ui,
-                        self.settings.hidden_mode.label(),
-                        &k(Command::Hidden),
-                        Action::CycleHidden,
-                    );
+                    let hidden_label = keys.tip(&ctx, "Hidden parts", Command::Hidden);
                     let butterfly_label = keys.tip(&ctx, "Butterfly view", Command::Butterfly);
                     let trace_label =
                         keys.tip(&ctx, "Follow the net across links", Command::TraceDepth);
@@ -230,6 +225,12 @@ impl FreeBv {
                     if ui.checkbox(&mut b, butterfly_label).changed() {
                         self.actions.push(Action::ToggleButterfly);
                     }
+                    ui.menu_button(hidden_label, |ui| {
+                        for m in HiddenMode::ALL {
+                            ui.radio_value(&mut self.settings.hidden_mode, m, m.short())
+                                .on_hover_text(m.hint());
+                        }
+                    });
                     ui.menu_button("Net tracing", |ui| {
                         let t = &mut self.settings.trace;
                         ui.label(RichText::new(&trace_label).small());
@@ -249,15 +250,36 @@ impl FreeBv {
                         ui.checkbox(&mut t.dashed, "Dashed");
                         ui.checkbox(&mut t.dim_others, "Fade other pads");
                     });
-                    ui.checkbox(&mut self.settings.show_info_panel, "Info panel");
+                    let mut inspector = self.settings.show_info_panel;
+                    if ui
+                        .add(
+                            egui::Checkbox::new(&mut inspector, "Inspector"),
+                        )
+                        .on_hover_text(self.settings.keys.tip(ui.ctx(), "Details of the selection beside the board", Command::Inspector))
+                        .changed()
+                    {
+                        self.actions.push(Action::ToggleInspector);
+                    }
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
+                    ui.checkbox(&mut self.settings.layers.legend, "Pin colour legend")
+                        .on_hover_text("A key to the pin colours in the board's corner");
+                    ui.checkbox(&mut self.settings.toolbar_labels, "Toolbar labels")
+                        .on_hover_text("Small text under the toolbar's icons");
                     // Registered panels (AI help, later plugins).
                     for (id, title, open) in self.panels.list() {
                         if ui.selectable_label(open, title).clicked() {
                             self.actions.push(Action::TogglePanel(id.to_owned()));
                         }
                     }
-                    ui.menu_button("Theme", |ui| {
+                    ui.menu_button("Appearance", |ui| {
+                        let system = ui.ctx().system_theme();
+                        for a in crate::settings::Appearance::ALL {
+                            if ui.radio(self.settings.appearance == a, a.label()).clicked() {
+                                self.settings.set_appearance(a, system);
+                            }
+                        }
+                    });
+                    ui.menu_button("Board colours", |ui| {
                         let cur = self.settings.theme();
                         for t in ThemeChoice::ALL {
                             if ui.radio(cur == t, t.label()).clicked() {
@@ -275,39 +297,7 @@ impl FreeBv {
                         self.actions.push(Action::ToggleFullScreen);
                     }
                 });
-                ui.menu_button("Layers", |ui| {
-                    let l = &mut self.settings.layers;
-                    ui.checkbox(&mut l.board_fill, "Board fill");
-                    ui.checkbox(&mut l.board_outline, "Board outline");
-                    ui.checkbox(&mut l.photo, "Board photo");
-                    ui.checkbox(&mut l.part_fill, "Part fill");
-                    ui.checkbox(&mut l.part_outline, "Part outline");
-                    ui.checkbox(&mut l.part_hull, "Part hull (pad outline)");
-                    ui.checkbox(&mut l.pins, "Pins");
-                    ui.checkbox(&mut l.pin_fill, "Pin fill");
-                    ui.checkbox(&mut l.pin1_marker, "Pin 1 marker")
-                        .on_hover_text("A small dot on the corner of each part's pin 1 (or A1), to show orientation.");
-                    ui.checkbox(&mut l.pad_shapes, "Pad shapes");
-                    ui.checkbox(&mut l.drills, "Drill holes");
-                    ui.checkbox(&mut l.vias, "Vias");
-                    ui.checkbox(&mut l.test_points, "Test points");
-                    ui.checkbox(&mut l.silkscreen, "Silkscreen");
-                    ui.checkbox(&mut l.silk_values, "Silkscreen value texts");
-                    ui.separator();
-                    ui.checkbox(&mut l.part_names, "Part names");
-                    ui.checkbox(&mut l.part_values, "Part values");
-                    ui.checkbox(&mut l.pin_numbers, "Pin numbers");
-                    ui.checkbox(&mut l.pin_names, "Pin names");
-                    ui.checkbox(&mut l.net_names, "Pin net names");
-                    ui.separator();
-                    ui.checkbox(&mut l.net_web, "Net lines");
-                    ui.checkbox(&mut l.readings, "Measured values");
-                    ui.checkbox(&mut l.grid, "Grid");
-                    ui.checkbox(&mut l.centrelines, "Centrelines");
-                    ui.checkbox(&mut l.origin, "Origin");
-                    ui.checkbox(&mut l.side_label, "Side label");
-                    ui.checkbox(&mut l.ghost_cursor, "Ghost cursor");
-                });
+                ui.menu_button("Layers", |ui| layers_menu(ui, &mut self.settings.layers));
                 ui.menu_button("Search", |ui| {
                     if ui
                         .add(
@@ -486,216 +476,6 @@ impl FreeBv {
         });
     }
 
-    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
-        use crate::icons::{button, toggle, Icon};
-        let loaded = self.scene.is_some();
-        let mut acts = Vec::new();
-        fn tool(acts: &mut Vec<Action>, ui: &mut egui::Ui, icon: Icon, tip: &str, act: Action) {
-            if button(ui, icon, tip).clicked() {
-                acts.push(act);
-            }
-        }
-        // Tooltips name the keys the key map really has, as the platform
-        // writes them (Ctrl+O, ⌘O).
-        let ctx = ui.ctx().clone();
-        let keys = &self.settings.keys;
-        let tip = |label: &str, cmd: Command| keys.tip(&ctx, label, cmd);
-        tool(
-            &mut acts,
-            ui,
-            Icon::Open,
-            &tip("Open board", Command::Open),
-            Action::OpenDialog,
-        );
-        let zs = self.settings.zoom_step;
-        // Back and Forward through the places jumped to.
-        let (can_back, can_fwd) = (self.nav.can_back(), self.nav.can_forward());
-        ui.add_enabled_ui(loaded && can_back, |ui| {
-            tool(
-                &mut acts,
-                ui,
-                Icon::Back,
-                &tip("Back", Command::Back),
-                Action::Navigate(-1),
-            );
-        });
-        ui.add_enabled_ui(loaded && can_fwd, |ui| {
-            tool(
-                &mut acts,
-                ui,
-                Icon::Forward,
-                &tip("Forward", Command::Forward),
-                Action::Navigate(1),
-            );
-        });
-        ui.separator();
-        ui.add_enabled_ui(loaded, |ui| {
-            tool(
-                &mut acts,
-                ui,
-                Icon::Search,
-                &tip("Find part, net or pin", Command::Search),
-                Action::ShowSearch,
-            );
-            ui.separator();
-            tool(
-                &mut acts,
-                ui,
-                Icon::Fit,
-                &tip("Fit board", Command::Fit),
-                Action::Fit,
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::ZoomIn,
-                &tip("Zoom in", Command::ZoomIn),
-                Action::Zoom(zs),
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::ZoomOut,
-                &tip("Zoom out", Command::ZoomOut),
-                Action::Zoom(1.0 / zs),
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::RotateLeft,
-                &tip("Rotate left", Command::RotateLeft),
-                Action::Rotate(1),
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::RotateRight,
-                &tip("Rotate right", Command::RotateRight),
-                Action::Rotate(-1),
-            );
-            ui.separator();
-            let flip_keys = match keys.hint(&ctx, Command::Flip) {
-                k if k.is_empty() => "middle click".to_string(),
-                k => format!("{k}, middle click"),
-            };
-            tool(
-                &mut acts,
-                ui,
-                Icon::FlipSide,
-                &format!("Flip to the other side ({flip_keys})"),
-                Action::FlipSide(None),
-            );
-            tool(
-                &mut acts,
-                ui,
-                Icon::FlipVertical,
-                &tip("Flip vertical", Command::FlipVertical),
-                Action::FlipVertical,
-            );
-            if toggle(
-                ui,
-                Icon::Mirror,
-                &tip("Mirror", Command::Mirror),
-                self.cam.mirror,
-            )
-            .clicked()
-            {
-                acts.push(Action::Mirror);
-            }
-            if toggle(
-                ui,
-                Icon::Butterfly,
-                &tip("Butterfly: both sides at once", Command::Butterfly),
-                self.butterfly,
-            )
-            .clicked()
-            {
-                acts.push(Action::ToggleButterfly);
-            }
-            ui.separator();
-            let hidden_icon = match self.settings.hidden_mode {
-                HiddenMode::Hidden => Icon::Hidden,
-                HiddenMode::ShownInactive => Icon::ShownInactive,
-                HiddenMode::ShownActive => Icon::ShownActive,
-            };
-            let hidden_tip = match keys.first_text(&ctx, Command::Hidden) {
-                k if k.is_empty() => self.settings.hidden_mode.label().to_string(),
-                k => format!("{} ({k} to change)", self.settings.hidden_mode.label()),
-            };
-            if button(ui, hidden_icon, &hidden_tip).clicked() {
-                acts.push(Action::CycleHidden);
-            }
-            ui.separator();
-            // Which side is shown; click to flip.
-            let side = if self.butterfly {
-                "TOP | BOTTOM".to_string()
-            } else {
-                let s = match self.cam.side {
-                    Side::Bottom => "BOTTOM",
-                    _ => "TOP",
-                };
-                if self.cam.mirror {
-                    format!("{s} · MIRRORED")
-                } else {
-                    s.to_string()
-                }
-            };
-            if loaded {
-                let theme = crate::theme::Theme::of(ui);
-                let r = ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(side).monospace().strong().color(theme.accent),
-                        )
-                        .frame_when_inactive(false),
-                    )
-                    .on_hover_text("Side shown. Click (or Space) to flip.");
-                if r.clicked() && !self.butterfly {
-                    acts.push(Action::FlipSide(None));
-                }
-            }
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add(egui::Button::new(RichText::new("?").strong()).frame_when_inactive(false))
-                .on_hover_text(self.settings.keys.tip(
-                    ui.ctx(),
-                    "Keyboard shortcuts",
-                    Command::Help,
-                ))
-                .clicked()
-            {
-                acts.push(Action::ShowShortcuts);
-            }
-            ui.add_enabled_ui(loaded, |ui| {
-                if toggle(
-                    ui,
-                    Icon::Panel,
-                    "Info panel",
-                    self.settings.show_info_panel && loaded,
-                )
-                .clicked()
-                {
-                    self.settings.show_info_panel = !self.settings.show_info_panel;
-                }
-            });
-            let sch_on = self.settings.schematic.show && self.sch.path.is_some();
-            let tip = if self.sch.path.is_some() {
-                format!("Schematic pane: {}", self.sch.file_name())
-            } else {
-                "Open a PDF schematic".to_string()
-            };
-            if toggle(ui, Icon::Schematic, &tip, sch_on).clicked() {
-                if self.sch.path.is_some() {
-                    acts.push(Action::ToggleSchematic);
-                } else {
-                    acts.push(Action::OpenSchematicDialog);
-                }
-            }
-        });
-        self.actions.extend(acts);
-    }
-
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -823,4 +603,73 @@ impl FreeBv {
     }
 
     // ------------------------------------------------------------------ canvas
+}
+
+/// The Layers menu: presets first, then every layer in groups.
+pub(super) fn layers_menu(ui: &mut egui::Ui, l: &mut crate::settings::Layers) {
+    use crate::settings::LayerPreset;
+    let current = LayerPreset::matching(l);
+    ui.label(RichText::new("Presets").small().weak());
+    for p in LayerPreset::ALL {
+        if ui.radio(current == Some(p), p.label()).clicked() {
+            *l = p.layers();
+        }
+    }
+    ui.add_enabled(false, egui::RadioButton::new(current.is_none(), "Custom"))
+        .on_disabled_hover_text("The layers below don't match a preset");
+    ui.separator();
+    let heading = |ui: &mut egui::Ui, t: &str| {
+        ui.label(RichText::new(t).small().strong());
+    };
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            heading(ui, "Copper and pads");
+            ui.checkbox(&mut l.pins, "Pins");
+            ui.checkbox(&mut l.pin_fill, "Pin fill");
+            ui.checkbox(&mut l.pad_shapes, "Pad shapes");
+            ui.checkbox(&mut l.pin1_marker, "Pin 1 marker")
+                .on_hover_text(
+                    "A small dot on the corner of each part's pin 1 (or A1), to show orientation.",
+                );
+            ui.checkbox(&mut l.drills, "Drill holes");
+            ui.checkbox(&mut l.vias, "Vias");
+            ui.checkbox(&mut l.test_points, "Test points");
+            ui.add_space(4.0);
+            heading(ui, "Parts");
+            ui.checkbox(&mut l.part_fill, "Part fill");
+            ui.checkbox(&mut l.part_outline, "Part outline");
+            ui.checkbox(&mut l.part_hull, "Part hull (pad outline)");
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            heading(ui, "Board");
+            ui.checkbox(&mut l.board_fill, "Board fill");
+            ui.checkbox(&mut l.board_outline, "Board outline");
+            ui.checkbox(&mut l.photo, "Board photo");
+            ui.checkbox(&mut l.silkscreen, "Silkscreen");
+            ui.checkbox(&mut l.silk_values, "Silkscreen value texts");
+            ui.add_space(4.0);
+            heading(ui, "Labels");
+            ui.checkbox(&mut l.part_names, "Part names");
+            ui.checkbox(&mut l.part_values, "Part values");
+            ui.checkbox(&mut l.pin_numbers, "Pin numbers");
+            ui.checkbox(&mut l.pin_names, "Pin names");
+            ui.checkbox(&mut l.net_names, "Pin net names");
+            ui.checkbox(&mut l.readings, "Measured values");
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            heading(ui, "Guides and overlays");
+            ui.checkbox(&mut l.net_web, "Net lines");
+            ui.checkbox(&mut l.legend, "Pin colour legend");
+            ui.checkbox(&mut l.grid, "Grid");
+            ui.checkbox(&mut l.centrelines, "Centrelines");
+            ui.checkbox(&mut l.origin, "Origin");
+            ui.checkbox(&mut l.side_label, "Side label").on_hover_text(
+                "TOP or BOTTOM in the board's corner (always shown in butterfly view)",
+            );
+            ui.checkbox(&mut l.ghost_cursor, "Ghost cursor")
+                .on_hover_text("In butterfly view, where the pointer is on the other side");
+        });
+    });
 }

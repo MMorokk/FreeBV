@@ -202,6 +202,40 @@ impl FreeBv {
                 self.butterfly = !self.butterfly;
                 self.pending_fit = true;
             }
+            Action::ShowView(v) => {
+                let side = match v {
+                    SideView::Both => {
+                        if !self.butterfly {
+                            self.butterfly = true;
+                            self.pending_fit = true;
+                        }
+                        return;
+                    }
+                    SideView::Top => Side::Top,
+                    SideView::Bottom => Side::Bottom,
+                };
+                if self.butterfly {
+                    // Out of butterfly: the chosen side, fitted.
+                    self.butterfly = false;
+                    self.cam.side = side;
+                    self.pending_fit = true;
+                } else if self.cam.side != side {
+                    self.cam.flip_side(self.main_vp.0, self.main_vp.0.center());
+                }
+            }
+            Action::ToggleInspector => {
+                self.settings.show_info_panel = !self.settings.show_info_panel;
+            }
+            Action::RemoveRecent(p) => self.remove_recent(&p),
+            Action::RevealInFolder(p) => {
+                let dir = p.parent().map(Path::to_path_buf).unwrap_or(p);
+                if self.headless {
+                    return;
+                }
+                if let Err(e) = open_in_file_manager(&dir) {
+                    self.toast(ctx, format!("Could not open folder: {e}"));
+                }
+            }
             Action::Zoom(f) => self.cam.zoom_at(f, vside, vp, centre),
             Action::Pan(d) => self.cam.pan_pixels(vside, vp, d),
             Action::JumpTo(p) => self.cam.center = p,
@@ -330,7 +364,9 @@ impl FreeBv {
                         self.walk_recorded(ctx, net);
                     }
                     Some(_) => self.toast_warn(ctx, "The meter reading is not stable yet"),
-                    None => self.toast_warn(ctx, "No meter reading (Settings > Multimeter)"),
+                    None => {
+                        self.toast_warn(ctx, "No meter reading (Settings > Advanced > Multimeter)")
+                    }
                 }
             }
             Action::RecordReading {

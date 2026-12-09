@@ -1639,7 +1639,7 @@ fn standalone_pdf_and_pairs() {
     assert!(app.pdf_alone());
     assert!(app.sch.standalone);
     assert_eq!(app.title, "mlab-ALTIMET02-schematic.pdf - FreeBV");
-    assert_eq!(app.recent.first(), Some(&pdf));
+    assert_eq!(app.recent.first(), Some(&crate::paths::normalise(&pdf)));
 
     // A board opened afterwards: the PDF stays, docked beside it, and
     // is not remembered as that board's schematic.
@@ -2434,4 +2434,164 @@ pub(super) fn tiny_scene() -> Scene {
         "tiny.brd".into(),
         freebv_formats::Format::Brd.name(),
     )
+}
+
+/// The toolbar's Top | Bottom | Both control: Both is the butterfly view,
+/// Top and Bottom leave it for that side.
+#[test]
+fn side_control_switches_side_and_butterfly() {
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.install(tiny_scene(), [None, None]);
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    assert_eq!(app.side_view(), SideView::Top);
+    let go = |app: &mut FreeBv, v: SideView| {
+        app.actions.push(Action::ShowView(v));
+        frame_with(&ctx, app, vec![], Modifiers::NONE);
+    };
+    go(&mut app, SideView::Bottom);
+    assert_eq!((app.butterfly, app.cam.side), (false, Side::Bottom));
+    go(&mut app, SideView::Both);
+    assert!(app.butterfly);
+    assert_eq!(app.side_view(), SideView::Both);
+    // Out of butterfly onto the side asked for.
+    go(&mut app, SideView::Top);
+    assert_eq!((app.butterfly, app.cam.side), (false, Side::Top));
+    go(&mut app, SideView::Both);
+    go(&mut app, SideView::Bottom);
+    assert_eq!((app.butterfly, app.cam.side), (false, Side::Bottom));
+    // The keys still do what they did: B toggles butterfly, Space flips.
+    frame_with(
+        &ctx,
+        &mut app,
+        vec![key(Key::B, Modifiers::NONE)],
+        Modifiers::NONE,
+    );
+    assert_eq!(app.side_view(), SideView::Both);
+    frame_with(
+        &ctx,
+        &mut app,
+        vec![key(Key::B, Modifiers::NONE)],
+        Modifiers::NONE,
+    );
+    frame_with(
+        &ctx,
+        &mut app,
+        vec![key(Key::Space, Modifiers::NONE)],
+        Modifiers::NONE,
+    );
+    assert_eq!(app.side_view(), SideView::Top);
+    // The toolbar draws with labels and without.
+    app.settings.toolbar_labels = false;
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+}
+
+/// Recent files are stored without `..` and can be removed one by one.
+#[test]
+fn recent_files_are_normalised_and_removable() {
+    let dir = std::env::temp_dir().join(format!("freebv-recent-{}", std::process::id()));
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let a = dir.join("a.brd");
+    let b = dir.join("b.brd");
+    std::fs::write(&a, b"x").unwrap();
+    std::fs::write(&b, b"x").unwrap();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.add_recent(&sub.join("..").join("a.brd"));
+    app.add_recent(&b);
+    app.add_recent(&a);
+    let clean = crate::paths::normalise(&a);
+    assert_eq!(app.recent.len(), 2, "{:?}", app.recent);
+    assert_eq!(app.recent[0], clean);
+    assert!(!app.recent[0].to_string_lossy().contains(".."));
+    // Older lists with `..` are tidied (and merged) on start.
+    app.recent = vec![
+        sub.join("..").join("a.brd"),
+        a.clone(),
+        dir.join("gone.brd"),
+    ];
+    app.prune_recent();
+    assert_eq!(app.recent, vec![clean.clone()]);
+    // Remove from Recents.
+    let ctx = egui::Context::default();
+    app.add_recent(&b);
+    app.actions
+        .push(Action::RemoveRecent(sub.join("..").join("a.brd")));
+    frame_with(&ctx, &mut app, vec![], Modifiers::NONE);
+    assert_eq!(app.recent, vec![crate::paths::normalise(&b)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Alt+Cmd+I (Ctrl+Alt+I elsewhere) shows and hides the Inspector.
+#[test]
+fn inspector_key_toggles_the_panel() {
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.install(tiny_scene(), [None, None]);
+    assert!(app.settings.show_info_panel);
+    let k = key(Key::I, Modifiers::COMMAND | Modifiers::ALT);
+    frame_with(
+        &ctx,
+        &mut app,
+        vec![k.clone()],
+        Modifiers::COMMAND | Modifiers::ALT,
+    );
+    assert!(!app.settings.show_info_panel);
+    frame_with(&ctx, &mut app, vec![k], Modifiers::COMMAND | Modifiers::ALT);
+    assert!(app.settings.show_info_panel);
+}
+
+/// Appearance: System follows the system's theme, and the board colours
+/// follow the window.
+#[test]
+fn appearance_follows_the_system() {
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let mut raw = input(vec![], Modifiers::NONE);
+    raw.system_theme = Some(egui::Theme::Light);
+    ctx.run_ui(raw.clone(), |ui| app.show(ui))
+        .textures_delta
+        .clear();
+    ctx.run_ui(raw.clone(), |ui| app.show(ui))
+        .textures_delta
+        .clear();
+    assert!(!app.settings.dark);
+    assert_eq!(Palette::for_settings(&app.settings), Palette::light());
+    app.settings.appearance = crate::settings::Appearance::Dark;
+    ctx.run_ui(raw.clone(), |ui| app.show(ui))
+        .textures_delta
+        .clear();
+    assert!(app.settings.dark);
+    assert_eq!(ctx.theme(), egui::Theme::Dark);
+    // Text size is egui's zoom, on top of what was there.
+    app.settings.text_scale = 1.3;
+    for _ in 0..2 {
+        ctx.run_ui(raw.clone(), |ui| app.show(ui))
+            .textures_delta
+            .clear();
+    }
+    assert!(
+        (ctx.zoom_factor() - 1.3).abs() < 1e-4,
+        "{}",
+        ctx.zoom_factor()
+    );
+    app.settings.text_scale = 1.0;
+    for _ in 0..2 {
+        ctx.run_ui(raw.clone(), |ui| app.show(ui))
+            .textures_delta
+            .clear();
+    }
+    assert!((ctx.zoom_factor() - 1.0).abs() < 1e-4);
 }

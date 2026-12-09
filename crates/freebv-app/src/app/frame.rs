@@ -460,15 +460,27 @@ impl FreeBv {
         }
     }
 
-    pub(super) fn apply_theme(&self, ctx: &egui::Context) {
-        let theme = if self.settings.dark {
+    pub(super) fn apply_theme(&mut self, ctx: &egui::Context) {
+        // Appearance > System follows the system's light or dark setting
+        // as it changes; `dark` is what the board colours go by.
+        let dark = self.settings.appearance.is_dark(ctx.system_theme());
+        self.settings.dark = dark;
+        ctx.set_theme(if dark {
             egui::Theme::Dark
         } else {
             egui::Theme::Light
-        };
-        ctx.set_theme(theme);
+        });
         let delay = self.settings.tooltip_delay;
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = delay);
+        // Text size scales the whole window (egui's zoom). It is applied
+        // relative to the zoom already there, so the system's own scaling
+        // (or egui's zoom keys) stays.
+        let scale = crate::settings::clamp_text_scale(self.settings.text_scale);
+        if (scale - self.text_scale_applied).abs() > 1e-4 {
+            let base = ctx.zoom_factor() / self.text_scale_applied;
+            ctx.set_zoom_factor(base * scale);
+            self.text_scale_applied = scale;
+        }
     }
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
@@ -486,7 +498,8 @@ impl FreeBv {
                 Ok(Err(LoadError::Message(e))) => {
                     let p = path.clone();
                     self.loading = None;
-                    self.recent.retain(|r| r != &p || r.is_file());
+                    let n = crate::paths::normalise(&p);
+                    self.recent.retain(|r| (*r != p && *r != n) || r.is_file());
                     self.error = Some((p, e));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -986,5 +999,6 @@ pub(super) fn builtin_action(cmd: Command, zoom: f64, hover: Option<Pos2>) -> Ac
         Command::FullScreen => Action::ToggleFullScreen,
         Command::Back => Action::Navigate(-1),
         Command::Forward => Action::Navigate(1),
+        Command::Inspector => Action::ToggleInspector,
     }
 }

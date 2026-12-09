@@ -72,7 +72,10 @@ impl Palette {
             part_selected: Color32::from_rgb(255, 170, 40),
             part_highlight: Color32::from_rgb(90, 180, 255),
             part_hull: Color32::from_rgb(110, 110, 160),
-            pin: Color32::from_rgb(205, 80, 80),
+            // Signal pins warm orange, ground grey, not connected blue (the
+            // FlexBV habit): orange against grey and blue still reads for
+            // colour-blind users, unlike red against green.
+            pin: Color32::from_rgb(226, 128, 52),
             pin_ground: Color32::from_rgb(150, 150, 155),
             pin_nc: Color32::from_rgb(55, 95, 215),
             pin_unconnected: Color32::from_rgb(105, 105, 110),
@@ -84,7 +87,8 @@ impl Palette {
             net_web: Color32::from_rgba_unmultiplied(40, 215, 255, 235),
             note: Color32::from_rgb(255, 196, 64),
             reading: Color32::from_rgb(80, 220, 200),
-            nail: Color32::from_rgb(80, 200, 220),
+            // Violet: apart from the cyan of a selected net, and a diamond.
+            nail: Color32::from_rgb(186, 150, 255),
             via: Color32::from_rgb(170, 140, 70),
             drill: Color32::from_rgb(10, 10, 12),
             silk: Color32::from_rgba_unmultiplied(235, 235, 225, 200),
@@ -105,7 +109,7 @@ impl Palette {
             part_selected: Color32::from_rgb(220, 110, 0),
             part_highlight: Color32::from_rgb(20, 110, 220),
             part_hull: Color32::from_rgb(90, 90, 150),
-            pin: Color32::from_rgb(190, 40, 40),
+            pin: Color32::from_rgb(196, 92, 18),
             pin_ground: Color32::from_rgb(105, 105, 105),
             pin_nc: Color32::from_rgb(40, 80, 205),
             pin_unconnected: Color32::from_rgb(150, 150, 150),
@@ -117,7 +121,7 @@ impl Palette {
             net_web: Color32::from_rgba_unmultiplied(0, 125, 165, 235),
             note: Color32::from_rgb(230, 150, 0),
             reading: Color32::from_rgb(0, 140, 130),
-            nail: Color32::from_rgb(0, 130, 160),
+            nail: Color32::from_rgb(124, 72, 200),
             via: Color32::from_rgb(150, 115, 30),
             drill: Color32::from_rgb(250, 250, 250),
             silk: Color32::from_rgba_unmultiplied(30, 30, 40, 200),
@@ -430,11 +434,7 @@ pub fn draw_board(
         let mut reading_labels: Vec<(Pos2, &str, Color32)> = Vec::new();
         // With a net selected, its pads can take the line colour and the
         // other pads fade back, so the net reads as one family.
-        let net_pin_color = if settings.trace.pins_match_lines && settings.layers.net_web {
-            opaque(pal.net_web)
-        } else {
-            pal.pin_selected
-        };
+        let net_pin_color = selected_net_color(settings, pal);
         let dim_others = settings.trace.dim_others
             && hl
                 .net
@@ -455,9 +455,12 @@ pub fn draw_board(
             let c = xf.to_screen(pin.position);
             let on_net = hl.net.is_some() && pin.net == hl.net;
             let on_hover_net = hl.hover_net.is_some() && pin.net == hl.hover_net;
+            // Not connected pins are blue (the FlexBV habit).
+            let nc = !on_net && settings.muted_nc && scene.is_nc(pin.net);
+            let fill = layers.pin_fill;
             let mut color = if on_net {
                 net_pin_color
-            } else if settings.muted_nc && scene.is_nc(pin.net) {
+            } else if nc {
                 pal.pin_nc
             } else if pin.net.is_none() {
                 pal.pin_unconnected
@@ -502,7 +505,7 @@ pub fn draw_board(
             // The pad's shape, when it is big enough on screen to draw.
             let shape = geom.filter(|_| xf.px(scene.pin_extent[id.index()]) >= 1.5);
             if let Some(g) = shape {
-                draw_pad(&painter, xf, g, color, layers.pin_fill);
+                draw_pad(&painter, xf, g, color, fill);
                 if ring {
                     let pts: Vec<Pos2> = g.outline.iter().map(|p| xf.to_screen(*p)).collect();
                     painter.add(Shape::closed_line(pts, Stroke::new(2.0, pal.pin_hover)));
@@ -513,10 +516,10 @@ pub fn draw_board(
                     egui::Rect::from_center_size(c, egui::vec2(h * 2.0, h * 2.0)),
                     color,
                 );
-            } else if layers.pin_fill {
+            } else if fill {
                 painter.circle_filled(c, rp, color);
             } else {
-                painter.circle_stroke(c, rp, Stroke::new(1.0, color));
+                painter.circle_stroke(c, rp - 0.5, Stroke::new(1.0, color));
             }
             if ring && shape.is_none() {
                 painter.circle_stroke(c, rp + 2.0, Stroke::new(2.0, pal.pin_hover));
@@ -1442,6 +1445,100 @@ pub fn zoom_ring(painter: &Painter, center: Pos2, target_radius: f32, t: f32, pa
         r,
         Stroke::new(3.0, pal.part_selected.gamma_multiply(alpha)),
     );
+}
+
+/// The pin colour the selected net's pads take.
+pub fn selected_net_color(settings: &Settings, pal: &Palette) -> Color32 {
+    if settings.trace.pins_match_lines && settings.layers.net_web {
+        opaque(pal.net_web)
+    } else {
+        pal.pin_selected
+    }
+}
+
+/// How a pin kind is drawn in the legend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Swatch {
+    Dot,
+    Diamond,
+}
+
+/// The rows of the pin colour legend: label, colour and mark.
+fn legend_rows(settings: &Settings, pal: &Palette) -> Vec<(&'static str, Color32, Swatch)> {
+    let mut rows = vec![("Signal", pal.pin, Swatch::Dot)];
+    if settings.muted_ground {
+        rows.push(("Ground", pal.pin_ground, Swatch::Dot));
+    }
+    if settings.muted_nc {
+        rows.push(("Not connected", pal.pin_nc, Swatch::Dot));
+    }
+    rows.push((
+        "Selected net",
+        selected_net_color(settings, pal),
+        Swatch::Dot,
+    ));
+    if settings.layers.test_points {
+        rows.push(("Test point", pal.nail, Swatch::Diamond));
+    }
+    rows
+}
+
+/// A small key to the pin colours, placed with `anchor` at `at`.
+/// Returns the rectangle it covers.
+pub fn pin_legend(
+    painter: &Painter,
+    at: Pos2,
+    anchor: Align2,
+    settings: &Settings,
+    pal: &Palette,
+) -> egui::Rect {
+    let rows = legend_rows(settings, pal);
+    let font = FontId::proportional(11.5);
+    let galleys: Vec<_> = rows
+        .iter()
+        .map(|(t, _, _)| painter.layout_no_wrap((*t).into(), font.clone(), pal.text))
+        .collect();
+    let row_h = 16.0;
+    let pad = 7.0;
+    let mark = 14.0;
+    let text_w = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
+    let size = egui::vec2(
+        pad * 2.0 + mark + 6.0 + text_w,
+        pad * 2.0 + row_h * rows.len() as f32,
+    );
+    let rect = anchor.anchor_size(at, size);
+    painter.rect_filled(rect, 5.0, pal.background.gamma_multiply(0.88));
+    painter.rect_stroke(
+        rect,
+        5.0,
+        Stroke::new(1.0, pal.part_outline.gamma_multiply(0.6)),
+        StrokeKind::Inside,
+    );
+    for (i, ((_, color, kind), g)) in rows.iter().zip(galleys).enumerate() {
+        let y = rect.top() + pad + row_h * (i as f32 + 0.5);
+        let c = Pos2::new(rect.left() + pad + mark / 2.0, y);
+        match kind {
+            Swatch::Dot => {
+                painter.circle_filled(c, 4.5, *color);
+            }
+            Swatch::Diamond => {
+                let r = 5.0;
+                painter.add(Shape::convex_polygon(
+                    vec![
+                        c + egui::vec2(0.0, -r),
+                        c + egui::vec2(r, 0.0),
+                        c + egui::vec2(0.0, r),
+                        c + egui::vec2(-r, 0.0),
+                    ],
+                    *color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        let at = Pos2::new(rect.left() + pad + mark + 6.0, y - g.size().y / 2.0);
+        painter.galley(at, g, pal.text);
+    }
+    rect
 }
 
 pub fn side_label(painter: &Painter, xf: &Xf, pal: &Palette) {

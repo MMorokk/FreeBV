@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-These are the defaults. Change any of them in **Settings > Keys**, and press
+These are the defaults. Change any of them in **Settings > Keyboard**, and press
 **F1** in FreeBV to see the keys you have now. On a Mac, read **Ctrl** as
 **Cmd**.
 
@@ -13,6 +13,7 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 | `Ctrl+J` | Repair jobs |
 | `Ctrl+Alt+G` | Diagnostic guides |
 | `Ctrl+,` | Settings |
+| `Ctrl+Alt+I` | Show or hide the Inspector |
 | `F12` or `Ctrl+Print Screen` | Screenshot of the board view |
 | `Ctrl+W` | Close the board (and its schematic) |
 | `F11` (Mac: `Ctrl+Cmd+F`) | Enter or exit full screen |
@@ -41,7 +42,7 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 | `Space` | middle click | Flip to the other side |
 | `V` | | Flip vertically |
 | `M` | | Mirror |
-| `B` | | Butterfly: both sides at once |
+| `B` | | Both sides at once (the toolbar's **Both**; butterfly) |
 
 ## On the board
 
@@ -51,7 +52,7 @@ These are the defaults. Change any of them in **Settings > Keys**, and press
 | | click a part, `Ctrl`+click to add | Select parts |
 | | right click | Menu; its first item finds the part or net in the schematic |
 | | `Alt`+click (Mac: Option-click) | Find the part or the pin's net in the schematic |
-| `H` | | Hidden parts: hide / dim / show |
+| `H` | | Hidden parts: Hide / Dim / Show (also the toolbar pop-up) |
 | `T` | | Net tracing: off, or 1 to 3 links deep |
 | `C` | | Net lines: spider web, constellation or star |
 | `R` | | Record the live meter reading on the selected net |

@@ -251,14 +251,39 @@ impl Panel for AiHelp {
     }
 
     fn on_event(&mut self, event: &AppEvent) {
-        if let AppEvent::BoardOpened { path, .. } = event {
-            if !self.conv.is_empty() {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                self.board_note = Some(format!(
-                    "(The user has now opened another board: {}.)",
-                    name.unwrap_or_default()
-                ));
+        let file_name = |path: &std::path::Path| {
+            (path.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        match event {
+            AppEvent::BoardOpened { path, .. } => {
+                if !self.conv.is_empty() {
+                    self.board_note = Some(format!(
+                        "(The user has now opened another board: {}.)",
+                        file_name(path)
+                    ));
+                }
             }
+            // The board the conversation was about is gone: what was said
+            // about it no longer matches the screen, and the board tools
+            // have nothing to look at until another one opens.
+            AppEvent::BoardClosed { path } => {
+                self.board_note = (!self.conv.is_empty()).then(|| {
+                    format!(
+                        "(The user closed the board {}. No board is open now, so the \
+                         board tools will find nothing until another one is opened.)",
+                        file_name(path)
+                    )
+                });
+                if !self.transcript.is_empty() {
+                    self.transcript.push(Entry::Notice(format!(
+                        "{} was closed. Open a board to ask about it.",
+                        file_name(path)
+                    )));
+                }
+            }
+            _ => {}
         }
     }
 

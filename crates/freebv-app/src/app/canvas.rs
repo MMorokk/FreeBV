@@ -193,7 +193,8 @@ impl FreeBv {
             if let Some(o) = &overlay {
                 o.paint(&p, &xf, side);
             }
-            if self.settings.layers.side_label {
+            // Each half of the butterfly view says which side it is.
+            if self.settings.layers.side_label || self.butterfly {
                 render::side_label(&p, &xf, &pal);
             }
             if let Some((c, r, t0)) = self.zoom_ring {
@@ -286,6 +287,29 @@ impl FreeBv {
         });
         self.actions.extend(acts);
 
+        if self.settings.layers.legend {
+            // Bottom left, or top left when the minimap is down there.
+            let minimap_left = self.settings.show_minimap
+                && self.settings.minimap_place == MinimapPlace::BottomLeft;
+            let p = painter.with_clip_rect(rect);
+            let (at, anchor) = if minimap_left {
+                let label = if self.settings.layers.side_label {
+                    34.0
+                } else {
+                    0.0
+                };
+                (
+                    rect.left_top() + Vec2::new(8.0, 8.0 + label),
+                    egui::Align2::LEFT_TOP,
+                )
+            } else {
+                (
+                    rect.left_bottom() + Vec2::new(8.0, -8.0),
+                    egui::Align2::LEFT_BOTTOM,
+                )
+            };
+            render::pin_legend(&p, at, anchor, &self.settings, &pal);
+        }
         if self.settings.show_minimap {
             self.minimap(ui, rect, &pal);
         }
@@ -383,10 +407,7 @@ impl FreeBv {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let dir = p
-                    .parent()
-                    .map(|d| d.display().to_string())
-                    .unwrap_or_default();
+                let dir = p.parent().map(crate::paths::display).unwrap_or_default();
                 let mut job = egui::text::LayoutJob::default();
                 job.append(
                     &name,
@@ -406,17 +427,30 @@ impl FreeBv {
                         ..Default::default()
                     },
                 );
-                job.wrap = egui::text::TextWrapping::truncate_at_width(width - 20.0);
+                // Name and folder, one line each; a long folder ends in "…".
+                job.wrap = egui::text::TextWrapping {
+                    max_rows: 2,
+                    break_anywhere: true,
+                    ..egui::text::TextWrapping::truncate_at_width(width - 20.0)
+                };
                 let r = ui
                     .add(
                         egui::Button::new(job)
                             .frame_when_inactive(false)
                             .min_size(Vec2::new(width, 36.0)),
                     )
-                    .on_hover_text(p.display().to_string());
+                    .on_hover_text(crate::paths::display(p));
                 if r.clicked() {
                     self.actions.push(Action::Open(p.clone()));
                 }
+                r.context_menu(|ui| {
+                    if ui.button("Remove from Recents").clicked() {
+                        self.actions.push(Action::RemoveRecent(p.clone()));
+                    }
+                    if ui.button(crate::paths::reveal_label()).clicked() {
+                        self.actions.push(Action::RevealInFolder(p.clone()));
+                    }
+                });
                 let _ = i;
             }
             ui.add_space(12.0);
@@ -437,7 +471,7 @@ impl FreeBv {
             ui.label(
                 RichText::new(
                     "Dropping files onto the window doesn't work on Wayland yet. \
-                     Settings > Files can switch FreeBV to X11, where it does.",
+                     Settings > Advanced > Files can switch FreeBV to X11, where it does.",
                 )
                 .small()
                 .weak(),
@@ -552,13 +586,19 @@ impl FreeBv {
                 });
         } else {
             let margin = 8.0;
+            // Collapsed, it is a small chip in the same corner.
             let full = if collapsed {
-                Vec2::new(100.0, 22.0)
+                Vec2::new(76.0, 22.0)
             } else {
-                size + Vec2::new(0.0, 22.0)
+                size
+            };
+            let top_gap = if self.settings.layers.side_label {
+                34.0
+            } else {
+                0.0
             };
             let min = match place {
-                MinimapPlace::TopLeft => canvas.left_top() + Vec2::new(margin, margin + 30.0),
+                MinimapPlace::TopLeft => canvas.left_top() + Vec2::new(margin, margin + top_gap),
                 MinimapPlace::TopRight => {
                     Pos2::new(canvas.right() - full.x - margin, canvas.top() + margin)
                 }
@@ -571,24 +611,43 @@ impl FreeBv {
                 ),
             };
             let area = ScreenRect::from_min_size(min, full);
-            let header = ScreenRect::from_min_size(min, Vec2::new(full.x, 20.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-            child.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
-                let label = if collapsed {
-                    "Show minimap"
-                } else {
-                    "Hide minimap"
-                };
-                if ui
-                    .add(egui::Button::new(RichText::new(label).small()).frame_when_inactive(false))
+            if collapsed {
+                let chip = egui::Button::new(RichText::new("Minimap").small())
+                    .min_size(full)
+                    .fill(pal.background.gamma_multiply(0.92))
+                    .stroke(egui::Stroke::new(1.0, pal.part_outline));
+                if child
+                    .put(area, chip)
+                    .on_hover_text("Show minimap")
                     .clicked()
                 {
-                    collapsed = !collapsed;
+                    collapsed = false;
                 }
-            });
-            if !collapsed {
-                let body = ScreenRect::from_min_size(min + Vec2::new(0.0, 22.0), size);
-                draw(&mut child, body);
+            } else {
+                draw(&mut child, area);
+                // A small collapse control in the frame's corner.
+                let b = ScreenRect::from_min_size(
+                    Pos2::new(area.right() - 20.0, area.top() + 2.0),
+                    Vec2::splat(18.0),
+                );
+                let r = child
+                    .interact(b, child.scope_id().with("minimap-hide"), Sense::click())
+                    .on_hover_text("Hide minimap");
+                let fg = if r.hovered() {
+                    (child.painter()).rect_filled(b, 4.0, pal.part_outline.gamma_multiply(0.35));
+                    pal.text
+                } else {
+                    pal.part_outline
+                };
+                let c = b.center();
+                child.painter().line_segment(
+                    [c - Vec2::new(4.5, 0.0), c + Vec2::new(4.5, 0.0)],
+                    egui::Stroke::new(1.5, fg),
+                );
+                if r.clicked() {
+                    collapsed = true;
+                }
             }
         }
         self.settings.minimap_collapsed = collapsed;

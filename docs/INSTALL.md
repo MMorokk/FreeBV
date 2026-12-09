@@ -114,7 +114,7 @@ xattr -cr /Applications/FreeBV.app
 
 FreeBV looks for a new version once a day when it starts, and you can check
 any time with **Help > Check for updates**. Turn the daily check off in
-**Settings > Updates**.
+**Settings > General > Updates**.
 
 - **Windows (installer or zip) and Linux AppImage:** click **Update**.
   FreeBV downloads the new version, checks it against the release's

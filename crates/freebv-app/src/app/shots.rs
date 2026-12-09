@@ -42,7 +42,12 @@ impl Shooter {
     fn frame(&mut self, app: &mut FreeBv, events: Vec<Event>) -> egui::FullOutput {
         self.time += 1.0 / 30.0;
         let input = RawInput {
-            screen_rect: Some(ScreenRect::from_min_size(Pos2::ZERO, SIZE)),
+            // The window stays SIZE * PPP pixels; a bigger text size (egui
+            // zoom) makes it fewer points.
+            screen_rect: Some(ScreenRect::from_min_size(
+                Pos2::ZERO,
+                SIZE / app.text_scale_applied,
+            )),
             time: Some(self.time),
             events,
             hovered_files: self.hovered.clone(),
@@ -84,7 +89,13 @@ impl Shooter {
         let out = self.frame(app, vec![]);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let size = [(SIZE.x * PPP) as usize, (SIZE.y * PPP) as usize];
-        let img = softshot::render(&prims, &self.tex, size, PPP, Color32::BLACK);
+        let img = softshot::render(
+            &prims,
+            &self.tex,
+            size,
+            out.pixels_per_point,
+            Color32::BLACK,
+        );
         let path = self.out.join(format!("{name}.png"));
         softshot::save(&img, &path);
         eprintln!("wrote {}", path.display());
@@ -114,6 +125,8 @@ fn new_app() -> FreeBv {
     .map(|r| fixture(r))
     .filter(|p| p.is_file())
     .collect();
+    // As at start: the saved list is tidied.
+    app.prune_recent();
     app
 }
 
@@ -261,7 +274,7 @@ fn shots() {
     s.shoot(&mut app, "06-schematic");
 
     let mut app2 = new_app();
-    app2.settings.dark = false;
+    app2.settings.appearance = crate::settings::Appearance::Light;
     let mut s = Shooter::new(dir.clone());
     app2.open(meadow);
     s.wait_loaded(&mut app2);
@@ -567,6 +580,85 @@ fn shots() {
     readings_v2_shots(&dir);
     notes_v2_shots(&dir);
     ai_shots(&dir);
+    review_shots(&dir);
+}
+
+fn click_at(s: &mut Shooter, app: &mut FreeBv, at: Pos2, button: egui::PointerButton) {
+    s.frame(app, vec![Event::PointerMoved(at)]);
+    let press = |pressed| Event::PointerButton {
+        pos: at,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    s.frame(app, vec![press(true)]);
+    s.frame(app, vec![press(false)]);
+}
+
+/// The toolbar, Layers menu, settings tabs, Inspector and start page after
+/// the HIG review.
+fn review_shots(dir: &Path) {
+    let meadow = fixture("gencad/meadow-f7-micro.cad");
+
+    // Light main view with a net picked.
+    let mut s = Shooter::new(dir.to_path_buf());
+    let mut app = new_app();
+    app.settings.appearance = crate::settings::Appearance::Light;
+    app.open(meadow.clone());
+    s.wait_loaded(&mut app);
+    if let Some(at) = pin_on_screen(&app, "C11") {
+        click_at(&mut s, &mut app, at, egui::PointerButton::Primary);
+    }
+    s.frame(&mut app, vec![Event::PointerGone]);
+    s.idle(&mut app, 20);
+    s.shoot(&mut app, "50-light-net");
+
+    // The Layers menu, from the menu bar.
+    click_at(
+        &mut s,
+        &mut app,
+        Pos2::new(98.0, 12.0),
+        egui::PointerButton::Primary,
+    );
+    s.idle(&mut app, 5);
+    s.shoot(&mut app, "51-layers-menu");
+
+    // Settings, tab by tab.
+    let mut s = Shooter::new(dir.to_path_buf());
+    let mut app = new_app();
+    app.open(meadow.clone());
+    s.wait_loaded(&mut app);
+    app.show_settings = true;
+    for (i, tab) in settings_ui::SettingsTab::ALL.into_iter().enumerate() {
+        app.settings_tab = tab;
+        s.idle(&mut app, 4);
+        s.shoot(
+            &mut app,
+            &format!("52-settings-{}-{}", i + 1, tab.label().to_lowercase()),
+        );
+    }
+    app.show_settings = false;
+
+    // Icons only, minimap folded away, 130% text.
+    app.settings.toolbar_labels = false;
+    app.settings.minimap_collapsed = true;
+    app.settings.text_scale = 1.3;
+    s.idle(&mut app, 6);
+    s.shoot(&mut app, "53-icons-only-text-130");
+
+    // A recent file's menu on the start page.
+    let mut s = Shooter::new(dir.to_path_buf());
+    let mut app = new_app();
+    s.idle(&mut app, 3);
+    // The first recent entry sits under "Recent files", near the middle.
+    click_at(
+        &mut s,
+        &mut app,
+        Pos2::new(450.0, 368.0),
+        egui::PointerButton::Secondary,
+    );
+    s.idle(&mut app, 3);
+    s.shoot(&mut app, "54-recent-menu");
 }
 
 /// An app that keeps its notes, photos and devices under `data`.
@@ -1055,7 +1147,11 @@ fn net_line_shots() {
             ("spider-light", false, NetLines::Tree),
         ] {
             let mut app = new_app();
-            app.settings.dark = dark;
+            app.settings.appearance = if dark {
+                crate::settings::Appearance::Dark
+            } else {
+                crate::settings::Appearance::Light
+            };
             let dashed = look != "classic";
             let t = &mut app.settings.trace;
             t.lines = lines;
@@ -1166,6 +1262,9 @@ fn ui_symbols_have_glyphs() {
         include_str!("nav.rs"),
         include_str!("search_ui.rs"),
         include_str!("settings_ui.rs"),
+        include_str!("toolbar.rs"),
+        include_str!("../icons.rs"),
+        include_str!("../paths.rs"),
         include_str!("widgets.rs"),
         include_str!("windows.rs"),
         include_str!("../device_ui.rs"),

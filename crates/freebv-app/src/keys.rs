@@ -48,10 +48,11 @@ pub enum Command {
     FullScreen,
     Back,
     Forward,
+    Inspector,
 }
 
 impl Command {
-    pub const ALL: [Command; 33] = [
+    pub const ALL: [Command; 34] = [
         Command::Open,
         Command::Search,
         Command::Multisearch,
@@ -85,6 +86,7 @@ impl Command {
         Command::FullScreen,
         Command::Back,
         Command::Forward,
+        Command::Inspector,
     ];
 
     pub fn label(self) -> &'static str {
@@ -122,6 +124,7 @@ impl Command {
             Command::FullScreen => "Enter or exit full screen",
             Command::Back => "Back to the previous place",
             Command::Forward => "Forward again",
+            Command::Inspector => "Show or hide the Inspector",
         }
     }
 
@@ -165,6 +168,7 @@ impl Command {
                 | Command::FindNext
                 | Command::FindPrevious
                 | Command::FullScreen
+                | Command::Inspector
         )
     }
 
@@ -224,6 +228,7 @@ impl Command {
             }
             Command::Back => vec![cmd(Key::OpenBracket)],
             Command::Forward => vec![cmd(Key::CloseBracket)],
+            Command::Inspector => vec![Binding::new(Modifiers::COMMAND | Modifiers::ALT, Key::I)],
         }
     }
 }
@@ -285,7 +290,12 @@ impl Binding {
 
     /// As the platform writes it (`Ctrl+F`, `⌘F`).
     pub fn text(self, ctx: &egui::Context) -> String {
-        ctx.format_shortcut(&KeyboardShortcut::new(self.modifiers(), self.key))
+        let s = ctx.format_shortcut(&KeyboardShortcut::new(self.modifiers(), self.key));
+        // egui spells some keys out off the Mac ("Slash"); show the symbol.
+        match s.strip_suffix(self.key.name()) {
+            Some(mods) => format!("{mods}{}", self.key.symbol_or_name()),
+            None => s,
+        }
     }
 
     /// Parses `Ctrl+Shift+F`. `Cmd` and `Command` mean the same as `Ctrl`.

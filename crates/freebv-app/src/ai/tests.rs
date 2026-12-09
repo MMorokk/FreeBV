@@ -160,3 +160,34 @@ fn no_key_means_no_request() {
     assert!(!p.busy());
     assert!(matches!(p.transcript.last(), Some(Entry::Error(_))));
 }
+
+#[test]
+fn closing_the_board_resets_board_state() {
+    let mut p = AiHelp::new(None, Box::new(MemoryStore::default()));
+    // Nothing said yet: nothing to note, nothing to show.
+    p.on_event(&AppEvent::BoardClosed {
+        path: "/x/a.brd".into(),
+    });
+    assert_eq!(p.board_note, None);
+    assert!(p.transcript.is_empty());
+    // Mid-conversation: the next question says no board is open, and the
+    // transcript says the board went away.
+    p.conv.ask("What powers U7?");
+    p.transcript.push(Entry::User("What powers U7?".into()));
+    p.on_event(&AppEvent::BoardOpened {
+        path: "/x/a.brd".into(),
+        format: "BRD".into(),
+    });
+    p.on_event(&AppEvent::BoardClosed {
+        path: "/x/a.brd".into(),
+    });
+    let note = p.board_note.clone().unwrap();
+    assert!(note.contains("closed") && note.contains("a.brd"), "{note}");
+    assert!(matches!(p.transcript.last(), Some(Entry::Notice(n)) if n.contains("a.brd")));
+    // Opening another replaces the note.
+    p.on_event(&AppEvent::BoardOpened {
+        path: "/x/b.brd".into(),
+        format: "BRD".into(),
+    });
+    assert!(p.board_note.unwrap().contains("b.brd"));
+}
