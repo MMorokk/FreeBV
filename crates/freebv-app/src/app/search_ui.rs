@@ -236,7 +236,7 @@ impl FreeBv {
                 }
                 if !missing.is_empty() {
                     ui.colored_label(
-                        Color32::from_rgb(230, 120, 80),
+                        crate::theme::Theme::of(ui).danger,
                         format!("Not found: {}", missing.join(", ")),
                     );
                 }

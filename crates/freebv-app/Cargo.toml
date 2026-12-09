@@ -21,6 +21,9 @@ eframe = { version = "0.37", default-features = false, features = [
     "accesskit",
     "clipboard",
     "default_fonts",
+    # Opens hyperlinks (release page, About, API keys) in the browser.
+    # Without it egui only logs that the "links" feature is off.
+    "links",
     "persistence",
     "wayland",
     "wgpu",

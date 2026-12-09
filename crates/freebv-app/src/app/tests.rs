@@ -2614,3 +2614,91 @@ fn appearance_follows_the_system() {
     }
     assert!((ctx.zoom_factor() - 1.0).abs() < 1e-4);
 }
+
+/// Ids are indices into one board: opening another board (without closing
+/// the first) must drop every id the old one left behind.
+#[test]
+fn opening_another_board_forgets_old_ids() {
+    let mut boards: Vec<(usize, PathBuf)> = fixtures()
+        .into_iter()
+        .filter_map(|p| {
+            let b = freebv_formats::load_path(&p).ok()?.board;
+            Some((b.pins.len().min(b.nets.len()), p))
+        })
+        .collect();
+    boards.sort();
+    let (Some((_, small)), Some((_, big))) = (boards.first().cloned(), boards.last().cloned())
+    else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let frame = |app: &mut FreeBv| {
+        let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open_now(&big).unwrap();
+    frame(&mut app);
+    let scene = app.scene.as_ref().unwrap();
+    let last_net = NetId(scene.board.nets.len() as u32 - 1);
+    let last_pin = PinId(scene.board.pins.len() as u32 - 1);
+    app.readings_ui.walk = Some(crate::readings_ui::Walk {
+        kind: crate::readings_ui::WalkKind::PowerRails,
+        nets: vec![last_net, last_net],
+        pos: 0,
+    });
+    app.hover_board = Some(Item::Pin(last_pin));
+    app.hover_panel = Some(Item::Pin(last_pin));
+    app.hover_panel_net = Some(last_net);
+    app.context_target = Some(Item::Pin(last_pin));
+
+    app.open_now(&small).unwrap();
+    assert!(app.readings_ui.walk.is_none());
+    assert!(app.readings_ui.quick.is_none());
+    assert_eq!(app.hover_board, None);
+    assert_eq!(app.hover_panel, None);
+    assert_eq!(app.hover_panel_net, None);
+    assert_eq!(app.context_target, None);
+    // Stepping a walk that is gone, and drawing, stay on the new board.
+    app.actions.push(Action::WalkStep(1));
+    frame(&mut app);
+    frame(&mut app);
+}
+
+/// The butterfly view shows both sides already: Flip does nothing there
+/// rather than sliding the camera sideways.
+#[test]
+fn flip_in_butterfly_keeps_the_view() {
+    let Some(board) = fixtures().into_iter().next() else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let frame = |app: &mut FreeBv| {
+        let mut out = ctx.run_ui(input(vec![], Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open_now(&board).unwrap();
+    app.actions.push(Action::ToggleButterfly);
+    frame(&mut app);
+    frame(&mut app);
+    // Off the board centre, so a flip would move the camera.
+    app.cam.center = Point::new(app.cam.center.x + 300.0, app.cam.center.y);
+    let before = app.cam;
+    app.actions
+        .push(Action::FlipSide(Some(Pos2::new(900.0, 400.0))));
+    app.actions.push(Action::FlipVertical);
+    frame(&mut app);
+    assert_eq!(app.cam, before);
+    // Mirror still works there, and keeps the main half's centre still.
+    app.actions.push(Action::Mirror);
+    frame(&mut app);
+    assert!(app.cam.mirror);
+    assert!(app.cam.center.distance(before.center) < 1e-6);
+}

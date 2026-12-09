@@ -201,7 +201,8 @@ impl ReadingsUi {
                             match st.reference_for(r) {
                                 Some(rf) => {
                                     let (d, rel) = deviation(r.quantity, r.value, rf.value);
-                                    let col = crate::render::deviation_color(Some(d), &crate::render::Palette::dark());
+                                    let pal = if ui.visuals().dark_mode { crate::render::Palette::dark() } else { crate::render::Palette::light() };
+                                    let col = crate::render::deviation_color(Some(d), &pal);
                                     ui.label(RichText::new(format!("ref {}", r.quantity.format(rf.value))).weak());
                                     ui.colored_label(col, rel.map_or("short".into(), percent));
                                 }

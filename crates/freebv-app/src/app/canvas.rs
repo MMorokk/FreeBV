@@ -83,7 +83,11 @@ impl FreeBv {
 
         // Hit test.
         let xf_active = Xf::new(self.cam, aside, avp);
-        let board_pt = hover_pos.map(|p| xf_active.to_board(p));
+        // In the gap between the butterfly halves the pointer is over
+        // neither side: nothing to hit there.
+        let board_pt = hover_pos
+            .filter(|_| active.is_some())
+            .map(|p| xf_active.to_board(p));
         self.pointer_board = board_pt;
         let hit = board_pt.and_then(|bp| {
             let slack = 3.0 / self.cam.scale;
@@ -181,6 +185,7 @@ impl FreeBv {
             trace: self.trace.as_ref(),
             notes: Some(&self.notes.marks),
             readings: Some(&self.notes.readings),
+            butterfly: self.butterfly,
         };
         let now = ui.input(|i| i.time);
         let draw_start = std::time::Instant::now();
@@ -225,7 +230,6 @@ impl FreeBv {
                 let xt = Xf::new(self.cam, Side::Top, *tv);
                 let xb = Xf::new(self.cam, Side::Bottom, *bv);
                 let base = self.settings.trace.line_width;
-                let p = painter.with_clip_rect(rect);
                 // One quiet link for the net, and a clear one from the pad
                 // under the pointer to the closest pad on the other side.
                 let net_link = crate::tracing::butterfly_link(&scene.board, net);
@@ -247,13 +251,23 @@ impl FreeBv {
                 ];
                 for ((a, b), width, color) in links.into_iter().flatten() {
                     let (a, b) = (xt.to_screen(a), xb.to_screen(b));
+                    // Each end stays in its own half; the dash pattern is
+                    // anchored at `a` so it runs on across the divider.
+                    let pieces = crate::netlines::butterfly_link_pieces(a, b, *tv, *bv);
+                    if pieces.is_empty() {
+                        continue;
+                    }
                     if self.settings.trace.dashed {
                         let style = crate::netlines::DashStyle::for_width(width, false);
-                        let mut batch = crate::netlines::DashBatch::new();
-                        batch.segment(a, b, color, &style, rect);
-                        batch.paint(&p);
+                        for half in [*tv, *bv] {
+                            let mut batch = crate::netlines::DashBatch::new();
+                            batch.segment(a, b, color, &style, half);
+                            batch.paint(&painter.with_clip_rect(half));
+                        }
                     } else {
-                        p.line_segment([a, b], egui::Stroke::new(width, color));
+                        for (pa, pb) in pieces {
+                            painter.line_segment([pa, pb], egui::Stroke::new(width, color));
+                        }
                     }
                 }
             }
@@ -308,7 +322,7 @@ impl FreeBv {
                 && self.settings.minimap_place == MinimapPlace::BottomLeft;
             let p = painter.with_clip_rect(rect);
             let (at, anchor) = if minimap_left {
-                let label = if self.settings.layers.side_label {
+                let label = if self.settings.layers.side_label || self.butterfly {
                     34.0
                 } else {
                     0.0
@@ -607,7 +621,7 @@ impl FreeBv {
             } else {
                 size
             };
-            let top_gap = if self.settings.layers.side_label {
+            let top_gap = if self.settings.layers.side_label || self.butterfly {
                 34.0
             } else {
                 0.0
