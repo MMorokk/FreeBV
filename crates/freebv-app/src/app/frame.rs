@@ -205,6 +205,18 @@ impl FreeBv {
         if let Some(scene) = &self.scene {
             if let Some(step) = self.text_warm.pop() {
                 crate::render::warm_text_step(&ctx, &scene.label_chars, step);
+                // The status bar's pointer readout first shows on the
+                // first move or zoom; rasterise its characters now, or
+                // they can drag a wide strip of the atlas into that
+                // frame's upload.
+                let mono = egui::TextStyle::Monospace.resolve(&ctx.global_style());
+                ctx.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        "0123456789.,-() milmpx/in".into(),
+                        mono,
+                        egui::Color32::WHITE,
+                    )
+                });
                 ctx.request_repaint();
             }
         }
