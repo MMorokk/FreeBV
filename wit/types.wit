@@ -1,0 +1,79 @@
+// Board data shared by every FreeBV plugin world.
+//
+// Coordinates and sizes are in mils (thousandths of an inch), angles in
+// degrees counter-clockwise, as in FreeBV's own board model.
+
+interface types {
+    enum side { top, bottom, both }
+
+    record point { x: f64, y: f64 }
+
+    record box-pad {
+        width: f64,
+        height: f64,
+        rotation: f64,
+    }
+
+    variant pad-shape {
+        circle(f64),
+        rect(box-pad),
+        /// A rectangle with fully rounded short ends.
+        oval(box-pad),
+        octagon(box-pad),
+        /// Points relative to the pin position.
+        polygon(list<point>),
+    }
+
+    record part {
+        name: string,
+        side: side,
+        /// Through-hole (false: surface mount).
+        through-hole: bool,
+        origin: option<point>,
+        rotation: option<f64>,
+        value: option<string>,
+        %package: option<string>,
+        /// Body outline in board coordinates; empty when unknown.
+        outline: list<point>,
+    }
+
+    record pin {
+        /// Index into `board.parts`.
+        part: u32,
+        number: string,
+        name: option<string>,
+        position: point,
+        side: side,
+        /// Net name; none when unconnected.
+        net: option<string>,
+        radius: option<f64>,
+        shape: option<pad-shape>,
+        drill: option<f64>,
+    }
+
+    record via {
+        position: point,
+        side: side,
+        net: option<string>,
+        radius: option<f64>,
+        drill: option<f64>,
+    }
+
+    record board {
+        /// Closed outline paths.
+        outline: list<list<point>>,
+        parts: list<part>,
+        pins: list<pin>,
+        vias: list<via>,
+    }
+
+    /// The selection, by name.
+    record selection {
+        net: option<string>,
+        /// Part name and pin number.
+        pin: option<tuple<string, string>>,
+        parts: list<string>,
+    }
+
+    enum level { debug, info, warn, error }
+}

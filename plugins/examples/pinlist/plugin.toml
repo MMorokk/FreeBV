@@ -1,0 +1,16 @@
+id = "pinlist"
+name = "Pin list"
+version = "0.1.0"
+publisher = "FreeBV examples"
+licence = "MIT OR Apache-2.0"
+source = "https://github.com/MMorokk/FreeBV"
+description = "Example format plugin: reads FREEBV-PINLIST text files."
+kind = "format"
+api = "0.1"
+wasm = "pinlist.wasm"
+permissions = ["format.parse"]
+
+[[formats]]
+id = "pinlist"
+name = "FreeBV pin list (example)"
+extensions = ["pinlist"]

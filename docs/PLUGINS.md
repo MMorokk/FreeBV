@@ -1,0 +1,118 @@
+# Plugins
+
+FreeBV plugins are WebAssembly components. They run in a sandbox that
+starts with no access at all: no files, no network, no clock, no other
+plugins. Everything a plugin can do is a host call, and every host call
+checks a permission the user granted. Native plugins (`.dll`, `.so`,
+scripts) are not supported and never will be.
+
+> Status: the plugin host and the interface are in place (API `0.1`,
+> unstable until FreeBV 1.0). Loading plugins in the app, signed packages,
+> the registry and server plugins follow.
+
+Plugins may use any licence; see
+[LICENSE-PLUGIN-EXCEPTION](../LICENSE-PLUGIN-EXCEPTION). The interface
+files in [`wit/`](../wit) and the examples in [`plugins/`](../plugins) are
+MIT OR Apache-2.0, so you can copy them freely.
+
+## Kinds
+
+| Kind | WIT world | What it does |
+|---|---|---|
+| `viewer` | `freebv:plugin/viewer` | Panels, commands, overlays and analysis in the app |
+| `format` | `freebv:plugin/format` | Reads a board file format: bytes in, board out, nothing else |
+| `server` | (planned) | Hooks inside FreeBV_SRV |
+
+## Write one
+
+Plugins are written in Rust with [`wit-bindgen`](https://crates.io/crates/wit-bindgen)
+and built for `wasm32-unknown-unknown`. Start from
+[`plugins/examples/hello`](../plugins/examples/hello) (a viewer plugin) or
+[`plugins/examples/pinlist`](../plugins/examples/pinlist) (a format plugin):
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown
+```
+
+The `.wasm` that comes out is a core module carrying its interface; FreeBV
+turns it into a component when it loads it, so no other tools are needed.
+
+## plugin.toml
+
+```toml
+id = "hello"                 # 2-64 lower-case letters, digits, -
+name = "Hello board"
+version = "0.1.0"            # semver
+publisher = "Your name"
+licence = "MIT"              # any licence
+source = "https://github.com/you/hello"   # optional; required for the official registry
+description = "What it does, in a sentence or two."
+kind = "viewer"              # viewer | format
+api = "0.1"                  # plugin API version
+wasm = "hello.wasm"
+permissions = ["board.read", "ui.panel"]
+
+# Format plugins only:
+[[formats]]
+id = "pinlist"
+name = "FreeBV pin list"
+extensions = ["pinlist"]     # hints only; files are detected by content
+sniff_order = 1000           # >= 100; built-in formats are asked first
+```
+
+Unknown keys and unknown permissions are errors, not warnings.
+
+## Permissions
+
+| Permission | The user sees | Risk |
+|---|---|---|
+| `board.read` | Read the board that is open | Low |
+| `board.annotate` | Add highlights, labels and marks over the board | Low |
+| `view.navigate` | Select and show parts, nets and pins | Low |
+| `ui.panel` | Add a panel | Low |
+| `ui.command` | Add menu commands | Low |
+| `notes.read` | Read your notes on the open board | Medium |
+| `notes.write` | Add notes to the open board | Medium |
+| `file.plugin-dir` | Keep its own data (8 MiB key-value store) | Low |
+| `clipboard.write` | Copy text to the clipboard | Low |
+| `net:<host>` | Connect to `<host>` over the internet (https only, exact host) | High |
+| `format.parse` | Open a board file format (format plugins; nothing else allowed) | Low |
+| `file.open-picker`, `server.call`, `format.export` | Reserved for later | |
+
+A call without its permission returns an error naming the permission, for
+example `permission board.read not granted`; it never prompts. The user can
+take any permission away at any time, and that applies on the next call.
+No permission reaches the FZ key, server logins, file paths, other
+plugins' data, processes or native code.
+
+## Limits
+
+Each call runs with a memory cap, an instruction budget and a wall-clock
+timeout:
+
+| Call | Memory | Time |
+|---|---|---|
+| panel, overlay, events | 64 MiB | 2 s |
+| commands, panel input | 64 MiB | 30 s (network time included) |
+| format sniff | 64 MiB | 0.5 s, first 64 KiB of the file |
+| format parse | 512 MiB | 20 s |
+
+A plugin that traps, panics or runs over a limit is restarted from a fresh
+instance (its in-memory state is lost); after three faults it is turned
+off until FreeBV loads it again. Plugin UI is drawn by FreeBV from
+declarative widgets inside a frame that names the plugin; a plugin cannot
+open windows or dialogs, and its overlay colours are theme roles, not RGB.
+
+## Testing the host
+
+```sh
+sh scripts/build-plugins.sh            # builds plugins/ into target/plugins
+cargo test -p freebv-plugin-host
+```
+
+`plugins/tests/` holds plugins that misbehave on purpose (endless loops,
+memory and stack exhaustion, panics, undeclared permissions, network to
+other hosts, bad boards); the host tests check each is contained. Set
+`FREEBV_REQUIRE_PLUGINS=1` to make the tests fail, not skip, when the
+plugins are not built (CI does).

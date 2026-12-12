@@ -1,0 +1,186 @@
+// Viewer plugins: panels, commands, overlays and analysis in the FreeBV app.
+
+/// What the app lets a viewer plugin do. Every call is checked against the
+/// permissions the user granted; a call without one returns an error that
+/// names the permission.
+interface host {
+    use types.{board, selection, level};
+
+    /// Writes to the plugin's log (shown on the Plugins page). Always allowed.
+    log: func(level: level, message: string);
+
+    /// Whether a board is open. Always allowed.
+    board-open: func() -> bool;
+    /// The open board. Needs `board.read`.
+    read-board: func() -> result<board, string>;
+    /// The current selection. Needs `board.read`.
+    read-selection: func() -> result<selection, string>;
+
+    /// The plugin's own storage, a small key-value store kept between runs.
+    /// Needs `file.plugin-dir`.
+    storage-get: func(key: string) -> result<option<list<u8>>, string>;
+    storage-set: func(key: string, value: list<u8>) -> result<_, string>;
+    storage-delete: func(key: string) -> result<_, string>;
+    storage-keys: func() -> result<list<string>, string>;
+
+    /// Needs `clipboard.write`.
+    clipboard-write: func(text: string) -> result<_, string>;
+
+    record header { name: string, value: string }
+
+    record http-request {
+        /// GET, POST, PUT, PATCH or DELETE.
+        method: string,
+        /// https only; the host must be granted as `net:<host>`.
+        url: string,
+        headers: list<header>,
+        body: list<u8>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<header>,
+        body: list<u8>,
+    }
+
+    /// Needs `net:<host>` for the URL's host. Redirects are not followed.
+    http: func(request: http-request) -> result<http-response, string>;
+
+    variant navigate-to {
+        net(string),
+        part(string),
+        /// Part name and pin number.
+        pin(tuple<string, string>),
+        clear,
+    }
+
+    /// Selects and shows something on the board. Needs `view.navigate`.
+    navigate: func(target: navigate-to) -> result<_, string>;
+
+    record note {
+        /// What it is about: `board`, `part:<name>`, `net:<name>` or
+        /// `pin:<part>.<pin>`.
+        target: string,
+        text: string,
+    }
+
+    /// Notes on the open board. Needs `notes.read`.
+    read-notes: func() -> result<list<note>, string>;
+    /// Adds a note to the open board. Needs `notes.write`.
+    add-note: func(note: note) -> result<_, string>;
+}
+
+/// Declarative user interface. FreeBV draws these widgets inside a frame
+/// that names the plugin; plugins cannot open windows of their own.
+interface ui {
+    use types.{point, side};
+
+    record button { id: string, label: string }
+    record text-input { id: string, value: string, hint: string }
+    record checkbox { id: string, label: string, checked: bool }
+    record key-value { key: string, value: string }
+
+    record table {
+        id: string,
+        columns: list<string>,
+        rows: list<list<string>>,
+        /// Clicking a row sends `input.row`.
+        clickable: bool,
+    }
+
+    /// One widget. Rows and groups are opened and closed with begin and end
+    /// markers.
+    variant widget {
+        heading(string),
+        label(string),
+        monospace(string),
+        /// Smaller, dimmer text.
+        hint(string),
+        value(key-value),
+        separator,
+        button(button),
+        text-input(text-input),
+        checkbox(checkbox),
+        table(table),
+        /// 0.0 to 1.0.
+        progress(f32),
+        begin-row,
+        end-row,
+        /// A collapsible section with a title.
+        begin-group(string),
+        end-group,
+    }
+
+    variant input {
+        clicked(string),
+        /// Widget id and the new text.
+        text(tuple<string, string>),
+        checked(tuple<string, bool>),
+        /// Table id and row index.
+        row(tuple<string, u32>),
+    }
+
+    /// Colours come from the user's theme, by role.
+    enum tone { accent, highlight, ok, warn, error, info, muted }
+
+    variant shape {
+        /// Ends and width on screen in pixels.
+        line(tuple<point, point, f32>),
+        /// Centre and radius in mils; filled or outline.
+        circle(tuple<point, f64, bool>),
+        polygon(list<point>),
+        text(tuple<point, string>),
+        /// A label on a small box above a point.
+        badge(tuple<point, string>),
+    }
+
+    record draw {
+        /// None: both sides.
+        side: option<side>,
+        tone: tone,
+        shape: shape,
+    }
+}
+
+interface viewer-plugin {
+    use types.{selection};
+    use ui.{widget, input, draw};
+
+    record panel-info { id: string, title: string }
+    record command-info {
+        id: string,
+        label: string,
+        /// Only offered while a board is open.
+        needs-board: bool,
+    }
+
+    /// What the plugin adds. Panels need `ui.panel`, commands `ui.command`,
+    /// an overlay `board.annotate`.
+    record registration {
+        panels: list<panel-info>,
+        commands: list<command-info>,
+        overlay: bool,
+    }
+
+    variant event {
+        /// Format name.
+        board-opened(string),
+        board-closed,
+        selection-changed(selection),
+    }
+
+    init: func() -> registration;
+    on-event: func(event: event);
+    /// The widgets of a panel, asked for again after each event or input.
+    panel: func(id: string) -> list<widget>;
+    panel-input: func(id: string, input: input);
+    run-command: func(id: string);
+    /// Shapes drawn over the board, asked for again after each event or
+    /// input.
+    overlay: func() -> list<draw>;
+}
+
+world viewer {
+    import host;
+    export viewer-plugin;
+}

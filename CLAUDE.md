@@ -31,6 +31,7 @@ wgpu), GPL-3.0-or-later. Linux and Windows first, macOS too.
 | `freebv-proto` | notes/readings records shared with FreeBV_SRV (keep its API stable) |
 | `freebv-store` | local store: notes, readings, library, jobs, guides |
 | `freebv-os` | file associations and OS glue |
+| `freebv-plugin-host` | runs plugins (WASM components on Wasmtime) with permission-checked host calls |
 | `freebv-app` | the viewer; `src/app/` holds the main window split by area |
 
 Inside `freebv-app/src/app/`: `mod.rs` (state, opening files), `actions.rs`
@@ -50,8 +51,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same on Linux, Windows and macOS,
-plus MSRV checks: library crates **1.80**, `freebv-app` and `freebv-pdf`
-**1.95**. Pin dependencies that would raise the library MSRV.
+plus MSRV checks: library crates **1.80**, `freebv-app`, `freebv-pdf` and
+`freebv-plugin-host` **1.95**. Pin dependencies that would raise the library MSRV.
 
 - Performance budgets: `sh tests/fixtures/fetch-external.sh`, then
   `cargo test -p freebv-app --release perf_budgets -- --ignored --nocapture`.
@@ -92,6 +93,13 @@ which should be a `Panel`). Notes carry plugin data in `Note::ext`
 (`plugin:<id>/<key>`); settings keep `plugins` (installed, granted
 permissions, developer mode). New windows and board markings
 should use these rather than new fields and branches in `app/`.
+
+Plugins themselves: `wit/` is the interface (MIT OR Apache-2.0, see
+`LICENSE-PLUGIN-EXCEPTION`), `freebv-plugin-host` runs them, `plugins/` holds
+example and hostile test plugins (own workspace, built by
+`scripts/build-plugins.sh`). Every new host call checks a `Permission`;
+never add one that reaches secrets, paths or other plugins. See
+`docs/PLUGINS.md`.
 
 A new format is a `FormatHandler` registered in
 `freebv_formats::Registry::with_builtins` (string id, sniff order), not a
