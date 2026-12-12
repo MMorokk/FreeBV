@@ -19,7 +19,8 @@
 use std::collections::HashMap;
 
 use freebv_core::{
-    BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind, ViaSpec,
+    BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind,
+    TrackSpec, ViaSpec,
 };
 
 use crate::geom::arc_from;
@@ -347,6 +348,31 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     (r.num(5), r.num(6), r.num(7), r.num(8), r.num(9))
                 {
                     edges.push(arc_between(Point::new(x1, y1), Point::new(x2, y2), s));
+                }
+            }
+            Some(kind @ ("LINE" | "ARC")) => {
+                let layer = match r.num(4) {
+                    Some(TOP) => CopperLayer::Top,
+                    Some(BOTTOM) => CopperLayer::Bottom,
+                    Some(l) if (15.0..=46.0).contains(&l) => CopperLayer::Inner((l - 14.0) as u16),
+                    _ => continue,
+                };
+                let (Some(x1), Some(y1), Some(x2), Some(y2)) =
+                    (r.num(5), r.num(6), r.num(7), r.num(8))
+                else {
+                    continue;
+                };
+                let (a, e) = (Point::new(x1, y1), Point::new(x2, y2));
+                let (pts, width) = if kind == "ARC" {
+                    (arc_between(a, e, r.num(9).unwrap_or(0.0)), r.num(10))
+                } else {
+                    (vec![a, e], r.num(9))
+                };
+                let net = r.text(3).filter(|n| !n.is_empty()).map(str::to_owned);
+                for s in pts.windows(2) {
+                    let mut spec = TrackSpec::new(s[0], s[1], width.unwrap_or(0.0).max(0.0), layer);
+                    spec.net = net.clone();
+                    b.add_track(spec);
                 }
             }
             _ => {}

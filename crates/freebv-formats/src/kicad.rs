@@ -21,8 +21,8 @@
 use std::collections::HashMap;
 
 use freebv_core::{
-    BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind, SilkText,
-    ViaSpec,
+    BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind,
+    SilkText, TrackSpec, ViaSpec,
 };
 
 use crate::geom::{arc_from, arc_through, segments, MM};
@@ -282,6 +282,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     });
                 }
             }
+            "segment" | "arc" => add_track(&mut b, item, &nets),
             h if h.starts_with("gr_") => {
                 let Some(layer) = layer_of(item) else {
                     continue;
@@ -323,6 +324,39 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         b.add_outline_path(path);
     }
     Ok(b.finish())
+}
+
+/// The copper layer named `name` (`F.Cu`, `B.Cu`, `In2.Cu`).
+fn copper_layer(name: &str) -> Option<CopperLayer> {
+    match name {
+        "F.Cu" => Some(CopperLayer::Top),
+        "B.Cu" => Some(CopperLayer::Bottom),
+        _ => name
+            .strip_prefix("In")
+            .and_then(|r| r.strip_suffix(".Cu"))
+            .and_then(|n| n.parse().ok())
+            .map(CopperLayer::Inner),
+    }
+}
+
+/// A `segment` or `arc` track.
+fn add_track(b: &mut BoardBuilder, item: &Sx, nets: &HashMap<String, String>) {
+    let Some(layer) = layer_of(item).and_then(copper_layer) else {
+        return;
+    };
+    let width = item.nums("width").first().copied().unwrap_or(0.0) * MM;
+    let net = net_name(item, nets);
+    let p = |name: &str| child_pt(item, name);
+    let path = match (item.head(), p("start"), p("mid"), p("end")) {
+        (Some("arc"), Some(a), Some(m), Some(e)) => arc_through(a, m, e),
+        (_, Some(a), _, Some(e)) => vec![a, e],
+        _ => return,
+    };
+    for w in path.windows(2) {
+        let mut spec = TrackSpec::new(w[0], w[1], width, layer);
+        spec.net = net.clone();
+        b.add_track(spec);
+    }
 }
 
 fn add_silk_paths(

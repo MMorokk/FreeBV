@@ -246,6 +246,7 @@ pub struct Scene {
     part_grid: Grid,
     nail_grid: Grid,
     via_grid: Grid,
+    track_grid: Grid,
 }
 
 /// Via radius when the file gives none: a typical 0.6 mm via pad.
@@ -380,6 +381,12 @@ impl Scene {
             let p = via.position;
             via_grid.insert(Rect { min: p, max: p }.expanded(via_radius[i]), i as u32);
         }
+        let mut track_grid = Grid::new(bounds, board.tracks.len());
+        for (i, t) in board.tracks.iter().enumerate() {
+            if let Some(r) = Rect::from_points([t.start, t.end]) {
+                track_grid.insert(r.expanded(t.width / 2.0), i as u32);
+            }
+        }
         let silk_bounds = board.silkscreen.iter().map(silk_bounds).collect();
         let silk_extra_text = board
             .silkscreen
@@ -417,6 +424,7 @@ impl Scene {
             part_grid,
             nail_grid,
             via_grid,
+            track_grid,
         }
     }
 
@@ -454,6 +462,11 @@ impl Scene {
 
     pub fn vias_in(&self, r: Rect, out: &mut Vec<u32>) {
         self.via_grid.query(r, out);
+    }
+
+    /// Copper track pieces whose bounds touch `r`.
+    pub fn tracks_in(&self, r: Rect, out: &mut Vec<u32>) {
+        self.track_grid.query(r, out);
     }
 
     /// The via under `p` on a side visible from `view`, nearest first.

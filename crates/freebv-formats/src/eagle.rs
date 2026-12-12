@@ -20,8 +20,8 @@
 use std::collections::HashMap;
 
 use freebv_core::{
-    BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind, SilkText,
-    ViaSpec,
+    BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind,
+    SilkText, TrackSpec, ViaSpec,
 };
 use roxmltree::{Document, Node, ParsingOptions};
 
@@ -374,6 +374,21 @@ fn parse_text(text: &str) -> Result<Board, Error> {
                     radius: dia.or(drill.map(|d| d * 1.5)).map(|d| d / 2.0),
                     drill,
                 });
+            }
+            for w in children(sig, "wire") {
+                let layer = match attr_u(w, "layer") {
+                    Some(1) => CopperLayer::Top,
+                    Some(16) => CopperLayer::Bottom,
+                    Some(l @ 2..=15) => CopperLayer::Inner(l as u16),
+                    _ => continue,
+                };
+                let Some(pts) = wire_points(w, Place::BOARD) else {
+                    continue;
+                };
+                let width = attr_f(w, "width").unwrap_or(0.0) * MM;
+                for s in pts.windows(2) {
+                    b.add_track(TrackSpec::new(s[0], s[1], width, layer).net(name));
+                }
             }
         }
     }

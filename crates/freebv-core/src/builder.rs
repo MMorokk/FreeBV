@@ -123,6 +123,7 @@ impl BoardBuilder {
             pins: Vec::new(),
             nails: Vec::new(),
             vias: Vec::new(),
+            tracks: Vec::new(),
         });
         self.net_index.insert(name.to_owned(), id);
         Some(id)
@@ -200,6 +201,27 @@ impl BoardBuilder {
             net,
             radius: spec.radius,
             drill: spec.drill,
+        });
+    }
+
+    /// Adds a piece of copper track. Pieces with a non-finite end or a
+    /// negative width are dropped.
+    pub fn add_track(&mut self, spec: crate::TrackSpec) {
+        let finite = |p: Point| p.x.is_finite() && p.y.is_finite();
+        if !finite(spec.start) || !finite(spec.end) || spec.width.is_nan() || spec.width < 0.0 {
+            return;
+        }
+        let idx = self.board.tracks.len();
+        let net = spec.net.as_deref().and_then(|n| self.net(n));
+        if let Some(net) = net {
+            self.board.nets[net.index()].tracks.push(idx);
+        }
+        self.board.tracks.push(crate::Track {
+            start: spec.start,
+            end: spec.end,
+            width: spec.width,
+            layer: spec.layer,
+            net,
         });
     }
 

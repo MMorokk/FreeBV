@@ -20,7 +20,9 @@
 
 use std::collections::HashMap;
 
-use freebv_core::{BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, ViaSpec};
+use freebv_core::{
+    BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, TrackSpec, ViaSpec,
+};
 
 use crate::geom::segments;
 use crate::text::{decode_text, numbered_lines, parse_float};
@@ -123,6 +125,8 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
     // (net, x, y, ref, padstack)
     let mut pins: Vec<(String, Point, String, String)> = Vec::new();
     let mut vias: Vec<(String, Point, String)> = Vec::new();
+    // (net, start, end, width, layer)
+    let mut tracks: Vec<(String, Point, Point, f64, String)> = Vec::new();
 
     let mut block = String::new();
     let mut current: Option<String> = None;
@@ -263,6 +267,34 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
             "NET" => {
                 let Some(net) = &current else { continue };
                 let (head, m) = fields(line);
+                if head == "SEG" || head == "ARC" {
+                    let p = |x: &str, y: &str| {
+                        Some(Point::new(num(&m, x)? * scale, num(&m, y)? * scale))
+                    };
+                    let (Some(a), Some(b), Some(layer)) =
+                        (p("X1", "Y1"), p("X2", "Y2"), m.get("L"))
+                    else {
+                        continue;
+                    };
+                    let width = num(&m, "W").unwrap_or(0.0) * scale;
+                    // Arcs run counter-clockwise from the first point, as
+                    // perimeter arcs do.
+                    let pts = match p("XC", "YC") {
+                        Some(c) if head == "ARC" && a.distance(b) > 1e-9 => {
+                            let a0 = (a.y - c.y).atan2(a.x - c.x).to_degrees();
+                            let a1 = (b.y - c.y).atan2(b.x - c.x).to_degrees();
+                            let sweep = (a1 - a0).rem_euclid(360.0);
+                            let mut pts = crate::geom::arc_from(c, a, sweep);
+                            *pts.last_mut().unwrap() = b;
+                            pts
+                        }
+                        _ => vec![a, b],
+                    };
+                    for w in pts.windows(2) {
+                        tracks.push((net.clone(), w[0], w[1], width, layer.clone()));
+                    }
+                    continue;
+                }
                 let at = match (num(&m, "X"), num(&m, "Y")) {
                     (Some(x), Some(y)) => Point::new(x * scale, y * scale),
                     _ => continue,
@@ -301,6 +333,10 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         }
         for via in &mut vias {
             flip(&mut via.1);
+        }
+        for t in &mut tracks {
+            flip(&mut t.1);
+            flip(&mut t.2);
         }
         for st in stacks.values_mut() {
             for (_, shape) in &mut st.pads {
@@ -433,6 +469,16 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                 .map(|(_, sh)| sh.equivalent_radius()),
             drill: st.map(|s| s.drill).filter(|d| *d > 0.0),
         });
+    }
+
+    for (net, a, e, width, layer) in tracks {
+        let layer = match signal_layers.iter().position(|l| *l == layer) {
+            Some(0) => CopperLayer::Top,
+            Some(i) if i + 1 == signal_layers.len() => CopperLayer::Bottom,
+            Some(i) => CopperLayer::Inner(i as u16),
+            None => continue,
+        };
+        b.add_track(TrackSpec::new(a, e, width, layer).net(net));
     }
     Ok(b.finish())
 }

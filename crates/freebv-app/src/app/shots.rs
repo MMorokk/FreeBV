@@ -1237,6 +1237,70 @@ fn net_line_shots() {
     }
 }
 
+/// Copper tracks: the whole board, then a mid-sized net selected with its
+/// tracks lit (dark, light, and with the track layer off).
+///
+/// ```text
+/// FREEBV_SHOT_DIR=/tmp/shots cargo test -p freebv-app --release track_shots -- --ignored
+/// ```
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn track_shots() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Shooter::new(dir);
+    for (board, tag) in [
+        ("kicad/meadow-f7-micro.kicad_pcb", "meadow"),
+        ("easyeda-pro/yuzuki-chameleon.epro", "yuzuki"),
+        ("external/CutiePi_V2_3.brd.alg", "cutiepi"),
+    ] {
+        let path = fixture(board);
+        if !path.exists() {
+            eprintln!("skip {board}");
+            continue;
+        }
+        for look in ["board", "net", "net-light", "net-layer-off"] {
+            let mut app = new_app();
+            app.settings.appearance = if look == "net-light" {
+                crate::settings::Appearance::Light
+            } else {
+                crate::settings::Appearance::Dark
+            };
+            app.settings.layers.tracks = look != "net-layer-off";
+            app.open(path.clone());
+            s.wait_loaded(&mut app);
+            if look != "board" {
+                let (net, center, scale) = {
+                    let sc = app.scene.as_ref().unwrap();
+                    let b = &sc.board;
+                    let net = (0..b.nets.len())
+                        .map(|n| freebv_core::NetId(n as u32))
+                        .filter(|&n| {
+                            !sc.ground[n.index()] && !sc.nc[n.index()] && b.net(n).pins.len() <= 12
+                        })
+                        .max_by_key(|&n| b.net(n).tracks.len())
+                        .unwrap();
+                    let pts = b.net(net).tracks.iter().flat_map(|&i| {
+                        let t = &b.tracks[i];
+                        [t.start, t.end]
+                    });
+                    let r = freebv_core::Rect::from_points(pts).unwrap().expanded(100.0);
+                    (net, r.center(), 900.0 / r.width().max(r.height()))
+                };
+                app.actions.push(Action::SelectNet(net));
+                s.idle(&mut app, 2);
+                app.cam.center = center;
+                app.cam.scale = scale;
+            }
+            s.idle(&mut app, 4);
+            s.shoot(&mut app, &format!("tracks-{tag}-{look}"));
+        }
+    }
+}
+
 /// Pad shapes around one part of any board, at a few zoom levels.
 ///
 /// ```text
