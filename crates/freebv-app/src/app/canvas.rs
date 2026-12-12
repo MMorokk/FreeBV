@@ -189,7 +189,7 @@ impl FreeBv {
         };
         let now = ui.input(|i| i.time);
         let draw_start = std::time::Instant::now();
-        let overlay = self.overlays.build(scene);
+        let overlay = self.overlays.build(scene, &pal);
         for &(vp, side) in &vps {
             let xf = Xf::new(self.cam, side, vp);
             let photo = self.photos[if side == Side::Bottom { 1 } else { 0 }].as_ref();

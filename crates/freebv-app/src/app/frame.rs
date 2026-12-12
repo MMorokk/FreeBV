@@ -1012,5 +1012,6 @@ pub(super) fn builtin_action(cmd: Command, zoom: f64, hover: Option<Pos2>) -> Ac
         Command::Back => Action::Navigate(-1),
         Command::Forward => Action::Navigate(1),
         Command::Inspector => Action::ToggleInspector,
+        Command::AiHelp => Action::TogglePanel(crate::ai::PANEL_ID.into()),
     }
 }

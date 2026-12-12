@@ -55,6 +55,10 @@ pub struct Palette {
     pub reading_off: Color32,
     #[serde(default = "unset_color")]
     pub reading_bad: Color32,
+    /// Things AI help points at (marks and walkthrough steps). Unset
+    /// like the reading colours above.
+    #[serde(default = "unset_color")]
+    pub marker: Color32,
     pub nail: Color32,
     pub via: Color32,
     pub drill: Color32,
@@ -100,6 +104,8 @@ impl Palette {
             reading_good: Color32::from_rgb(60, 207, 127),
             reading_off: Color32::from_rgb(240, 165, 48),
             reading_bad: Color32::from_rgb(255, 92, 117),
+            // Magenta: unlike the amber selection and the cyan net.
+            marker: Color32::from_rgb(240, 90, 230),
             // Violet: apart from the cyan of a selected net, and a diamond.
             nail: Color32::from_rgb(186, 150, 255),
             via: Color32::from_rgb(170, 140, 70),
@@ -137,6 +143,7 @@ impl Palette {
             reading_good: Color32::from_rgb(10, 138, 74),
             reading_off: Color32::from_rgb(184, 110, 0),
             reading_bad: Color32::from_rgb(200, 30, 58),
+            marker: Color32::from_rgb(176, 20, 170),
             nail: Color32::from_rgb(124, 72, 200),
             via: Color32::from_rgb(150, 115, 30),
             drill: Color32::from_rgb(250, 250, 250),
@@ -1608,6 +1615,7 @@ impl Palette {
             (&mut self.reading_good, base.reading_good),
             (&mut self.reading_off, base.reading_off),
             (&mut self.reading_bad, base.reading_bad),
+            (&mut self.marker, base.marker),
         ] {
             if *c == unset_color() {
                 *c = b;

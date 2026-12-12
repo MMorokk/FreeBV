@@ -9,19 +9,27 @@
 //! Server-shared AI (FreeBV_SRV, planned) will be another
 //! [`freebv_ai::Provider`]; this panel then only needs a way to pick it.
 
+mod links;
+mod marks;
 mod setup;
 mod tools;
 mod ui;
+pub mod walk;
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use freebv_ai::anthropic::{Anthropic, ApiKey};
 use freebv_ai::{AiError, Conversation, Model, Provider, Response, Step, ToolSpec};
 
+use crate::ext::overlay::Overlay;
 use crate::ext::panels::{Panel, PanelCtx};
 use crate::ext::AppEvent;
+use marks::{Marks, SharedMarks};
+use walk::Walkthrough;
 
 #[cfg(test)]
 pub use setup::MemoryStore;
@@ -40,7 +48,16 @@ something is not on the board, say so. Never invent part names, net names, value
 - A boardview has parts, pins, the net of each pin, and sometimes values and packages. It has \
 no schematic logic. When you infer what a part or net does from its name, value or \
 connections, say that it is an inference.
-- When it helps, point at things with show_part or show_net.
+- Write part and net names exactly as the tools return them, as plain words (no quotes, \
+backticks or bold): FreeBV turns every real name into a link the user can click to see it.
+- Point at things on the board. show_part and show_net select and zoom to one thing; mark \
+draws on the board and can show several at once, with short labels and tones (bad for \
+suspects, good for checked, focus for where to look next). Replace or clear marks when the \
+topic moves on.
+- When a fault needs several checks in order, start a walkthrough with start_walkthrough \
+instead of writing the steps out: one measurement or check per step, each with its part, pin \
+or net and the expected result. Then say in a sentence or two what it checks and why; the \
+user works through it in FreeBV and sends you the results.
 - Give measurements as concrete steps: what to measure, where, in which meter mode, what a \
 normal reading looks like and what an abnormal one would mean. Call typical values typical.
 - Mention safety when it matters: mains voltage, charged capacitors, lithium batteries, and \
@@ -86,6 +103,17 @@ pub struct AiHelp {
     pending: Option<Receiver<Reply>>,
     /// Said with the next question: the board changed mid-conversation.
     board_note: Option<String>,
+    /// What Claude drew on the board, shared with [`marks::MarksOverlay`].
+    marks: SharedMarks,
+    walk: Option<Walkthrough>,
+    /// The board's part and net names, for links in answers.
+    names: links::Names,
+    /// Height of the question box last frame, to size the transcript.
+    input_height: f32,
+    /// Frame the panel was last drawn in, to focus the box on opening.
+    last_frame: u64,
+    /// Scroll the transcript to the newest message next frame.
+    jump: bool,
 }
 
 impl AiHelp {
@@ -107,7 +135,19 @@ impl AiHelp {
             show_settings: false,
             pending: None,
             board_note: None,
+            marks: Rc::new(RefCell::new(Marks::default())),
+            walk: None,
+            names: Default::default(),
+            input_height: 90.0,
+            last_frame: 0,
+            jump: false,
         }
+    }
+
+    /// The overlay that paints this panel's marks; register it with the
+    /// app's overlays next to the panel.
+    pub fn overlay(&self) -> Box<dyn Overlay> {
+        Box::new(marks::MarksOverlay(self.marks.clone()))
     }
 
     #[cfg(test)]
@@ -183,6 +223,8 @@ impl AiHelp {
         self.conv = Conversation::new();
         self.transcript.clear();
         self.board_note = None;
+        self.walk = None;
+        self.marks.borrow_mut().clear();
     }
 
     /// Takes a finished call, runs tools and sends again as needed.
@@ -211,10 +253,19 @@ impl AiHelp {
             Step::Tools { text, calls } => {
                 say(&mut self.transcript, text);
                 let mut outs = Vec::new();
+                let mut marks = self.marks.borrow_mut();
+                let mut tcx = tools::ToolCx {
+                    scene: cx.scene,
+                    selection: cx.selection,
+                    actions: cx.actions,
+                    marks: &mut marks,
+                    walk: &mut self.walk,
+                };
                 for c in &calls {
                     self.transcript.push(Entry::Tool(tools::describe(c)));
-                    outs.push(tools::run(cx.scene, cx.selection, c, cx.actions));
+                    outs.push(tools::run(&mut tcx, c));
                 }
+                drop(marks);
                 self.conv.add_tool_outputs(outs);
                 self.send(ctx);
             }
@@ -241,6 +292,23 @@ impl AiHelp {
     }
 }
 
+/// Adds AI help to the app: the panel, and the overlay for its marks.
+pub fn install(panels: &mut crate::ext::Panels, overlays: &mut crate::ext::Overlays, p: AiHelp) {
+    overlays.register(p.overlay());
+    panels.register(Box::new(p));
+}
+
+impl AiHelp {
+    /// A walkthrough names parts of one board; it ends with that board.
+    fn end_walk_for_board(&mut self) {
+        if self.walk.take().is_some() {
+            self.transcript.push(Entry::Notice(
+                "The walkthrough ended because the board changed.".into(),
+            ));
+        }
+    }
+}
+
 impl Panel for AiHelp {
     fn id(&self) -> &str {
         PANEL_ID
@@ -258,6 +326,7 @@ impl Panel for AiHelp {
         };
         match event {
             AppEvent::BoardOpened { path, .. } => {
+                self.end_walk_for_board();
                 if !self.conv.is_empty() {
                     self.board_note = Some(format!(
                         "(The user has now opened another board: {}.)",
@@ -269,6 +338,7 @@ impl Panel for AiHelp {
             // about it no longer matches the screen, and the board tools
             // have nothing to look at until another one opens.
             AppEvent::BoardClosed { path } => {
+                self.end_walk_for_board();
                 self.board_note = (!self.conv.is_empty()).then(|| {
                     format!(
                         "(The user closed the board {}. No board is open now, so the \
@@ -287,10 +357,15 @@ impl Panel for AiHelp {
         }
     }
 
+    fn default_size(&self) -> Option<egui::Vec2> {
+        Some(egui::vec2(400.0, 600.0))
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx<'_>) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx, cx);
-        self.draw(ui, &ctx);
+        self.names.sync(cx.scene);
+        self.draw(ui, &ctx, cx);
     }
 }
 
@@ -319,7 +394,20 @@ pub mod demo {
                     {"type": "tool_use", "id": "b", "name": "get_part", "input": {"name": "U7"}}
                 ]),
                 3 => json!([
-                    {"type": "tool_use", "id": "c", "name": "show_net", "input": {"name": "/EN_3V3"}}
+                    {"type": "tool_use", "id": "c", "name": "mark", "input": {"items": [
+                        {"part": "U7", "label": "3.3 V regulator?", "tone": "focus"},
+                        {"net": "/EN_3V3", "tone": "info"}
+                    ]}},
+                    {"type": "tool_use", "id": "d", "name": "start_walkthrough", "input": {
+                        "title": "No 3.3 V",
+                        "steps": [
+                            {"text": "Board powered, meter on DC volts: measure /EN_3V3 at R22 pin 2.",
+                             "part": "R22", "pin": "2", "expect": "a few volts (on)"},
+                            {"text": "Power off. Diode mode from U7 pin 6 to ground.",
+                             "part": "U7", "pin": "6", "expect": "about 0.4 to 0.7 V, not 0"},
+                            {"text": "Look at U7 for heat or damage with power on.", "part": "U7"}
+                        ]
+                    }}
                 ]),
                 _ => json!([{"type": "text", "text": DEMO_ANSWER}]),
             };
@@ -344,20 +432,32 @@ pub mod demo {
     }
 
     const DEMO_ANSWER: &str = "\
-/EN_3V3 is the enable line of the 3.3 V supply. On this board it joins R22 pin 2, Q3 pin 1, \
-U7 pin 6 and pin 31 of the J1 header. That U7 is the 3.3 V regulator is an inference from \
-the net name; check its part number on the board.
+**/EN_3V3** is the enable line of the 3.3 V supply. It joins R22 pin 2, Q3 pin 1, U7 pin 6 \
+and pin 31 of J1. That U7 is the 3.3 V regulator is an inference from the net name; check \
+its part number on the board.
 
-1. With the board powered, measure /EN_3V3 at R22 pin 2 in DC volts. A few volts means the \
-regulator is being told to turn on; near 0 V means something holds it off.
-2. If it is low, remove power and measure R22 and Q3 in resistance mode, then look for a \
-short to ground on /EN_3V3.
-3. If it is high but +3V3 is missing, suspect U7 or a short on +3V3.
+I marked U7 and /EN_3V3 on the board and started a three-step walkthrough below:
 
-I have highlighted /EN_3V3 on the board.";
+1. Is U7 being told to turn on?
+2. Is its enable pin shorted?
+3. Is U7 itself damaged?
+
+Send me the results when you are done.";
 
     fn demo(_: ApiKey) -> Arc<dyn Provider> {
         Arc::new(Demo)
+    }
+
+    static PRESS: std::sync::Mutex<Option<(walk::Outcome, String)>> = std::sync::Mutex::new(None);
+
+    /// Records the current walkthrough step on the next frame, as if the
+    /// user typed `note` and pressed the button for `o`.
+    pub fn press(o: walk::Outcome, note: &str) {
+        *PRESS.lock().unwrap() = Some((o, note.to_owned()));
+    }
+
+    pub(super) fn take_press() -> Option<(walk::Outcome, String)> {
+        PRESS.lock().unwrap().take()
     }
 
     /// AI help, off or on with a test key; asks `question` when given.

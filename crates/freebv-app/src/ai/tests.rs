@@ -9,9 +9,18 @@ use crate::app::Action;
 use crate::ext::SelectionInfo;
 use crate::scene::Scene;
 
-/// Canned answers, in order, and the requests seen. One test uses it.
+/// Canned answers, in order, and the requests seen. Tests that use them
+/// hold [`SCRIPTED`] and start by clearing both.
 static SCRIPT: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 static SEEN: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+static SCRIPTED: Mutex<()> = Mutex::new(());
+
+fn script(answers: Vec<Value>) -> std::sync::MutexGuard<'static, ()> {
+    let guard = SCRIPTED.lock().unwrap_or_else(|e| e.into_inner());
+    SEEN.lock().unwrap().clear();
+    *SCRIPT.lock().unwrap() = answers;
+    guard
+}
 
 struct Scripted;
 
@@ -87,6 +96,7 @@ fn off_by_default_and_asks_with_tools() {
     assert!(!p.config.enabled);
     let s = scene();
     let mut acts = Vec::new();
+    let _guard = script(Vec::new());
     // Off: drawing sends nothing.
     settle(&mut p, &s, &mut acts);
     assert!(SEEN.lock().unwrap().is_empty());
@@ -108,7 +118,8 @@ fn off_by_default_and_asks_with_tools() {
     let seen = SEEN.lock().unwrap();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].system, SYSTEM);
-    assert_eq!(seen[0].model.id, "claude-opus-5-5");
+    // Sonnet unless the user picks another.
+    assert_eq!(seen[0].model.id, "claude-sonnet-5-5");
     // Both tool results go back in one user turn.
     let last = seen[1].messages.last().unwrap();
     assert_eq!(last["content"].as_array().unwrap().len(), 2);
@@ -190,4 +201,99 @@ fn closing_the_board_resets_board_state() {
         format: "BRD".into(),
     });
     assert!(p.board_note.unwrap().contains("b.brd"));
+}
+
+/// Claude marks the board and starts a walkthrough; the user goes through
+/// it and sends the results back; another board clears it all.
+#[test]
+fn marks_and_walkthroughs() {
+    let store = MemoryStore::default();
+    store.set("sk-test-not-real").unwrap();
+    let mut p = AiHelp::new(None, Box::new(store)).with_provider(scripted);
+    p.config.enabled = true;
+    let mut overlay = p.overlay();
+    let s = scene();
+    let mut acts = Vec::new();
+    let _guard = script(vec![
+        json!({"stop": "tool_use", "content": [
+            {"type": "tool_use", "id": "a", "name": "mark", "input": {"items": [
+                {"part": "U7100", "label": "suspect", "tone": "bad"}
+            ]}},
+            {"type": "tool_use", "id": "b", "name": "start_walkthrough", "input": {
+                "title": "No 3.3 V",
+                "steps": [
+                    {"text": "Measure PP3V3_S5 in DC volts.", "net": "PP3V3_S5", "expect": "3.3 V"},
+                    {"text": "Feel U7100 for heat.", "part": "U7100"}
+                ]
+            }}
+        ]}),
+        json!({"stop": "end_turn", "content": [{"type": "text", "text": "Start with PP3V3_S5 at U7100."}]}),
+        json!({"stop": "end_turn", "content": [{"type": "text", "text": "Replace U7100."}]}),
+    ]);
+    p.input = "No 3.3 V".into();
+    p.ask(&egui::Context::default());
+    settle(&mut p, &s, &mut acts);
+
+    // Drawn on the board: the bad part with its label, and step 1's net.
+    assert_eq!(p.marks.borrow().list.len(), 1);
+    let pal = crate::render::Palette::dark();
+    let mut drawn = crate::ext::overlay::DrawList::default();
+    overlay.draw(&s, &pal, &mut drawn);
+    let badge = |t: &str| {
+        (drawn.shapes.iter()).any(
+            |(_, sh)| matches!(sh, crate::ext::overlay::Shape::Badge { text, .. } if text == t),
+        )
+    };
+    assert!(badge("suspect") && badge("Step 1"));
+    assert!(matches!(
+        acts.as_slice(),
+        [Action::SelectNet(_), Action::ZoomNet(_)]
+    ));
+
+    // The names in the answer are links to the board.
+    let mut names = links::Names::default();
+    names.sync(Some(&s));
+    let segs = links::segments("Start with PP3V3_S5 at U7100.", &names);
+    assert_eq!(
+        segs.iter()
+            .filter(|x| matches!(x, links::Seg::Link { .. }))
+            .count(),
+        2
+    );
+
+    // Step through and send the results.
+    let w = p.walk.as_mut().unwrap();
+    w.notes[0] = "0 V".into();
+    w.record(walk::Outcome::NotAsExpected);
+    w.record(walk::Outcome::AsExpected);
+    assert!(w.finished());
+    p.input = w.report(Some(&s));
+    p.walk = None;
+    p.ask(&egui::Context::default());
+    settle(&mut p, &s, &mut acts);
+    let seen = SEEN.lock().unwrap();
+    let q = seen[2].messages.last().unwrap()["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(seen);
+    assert!(
+        q.contains("1. Measure PP3V3_S5 in DC volts. [PP3V3_S5]: NOT as expected (I noted: 0 V)"),
+        "{q}"
+    );
+    assert!(
+        q.contains("2. Feel U7100 for heat. [U7100]: as expected"),
+        "{q}"
+    );
+
+    // Another board: marks and any walkthrough go.
+    p.walk = Some(walk::Walkthrough::new("x".into(), Vec::new()));
+    let ev = AppEvent::BoardOpened {
+        path: "/x/other.brd".into(),
+        format: "BRD".into(),
+    };
+    overlay.on_event(&ev);
+    p.on_event(&ev);
+    assert!(p.walk.is_none());
+    assert!(p.marks.borrow().list.is_empty());
 }

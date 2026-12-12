@@ -220,6 +220,15 @@ impl FreeBv {
                     acts.push(Action::OpenSchematicDialog);
                 }
             }
+            let ai = crate::ai::PANEL_ID;
+            let t = keys.tip(
+                &ctx,
+                "AI help: ask Claude about this board",
+                Command::AiHelp,
+            );
+            if toggle(ui, Icon::Ai, label("AI Help"), &t, self.panels.is_open(ai)).clicked() {
+                acts.push(Action::TogglePanel(ai.into()));
+            }
         });
         self.actions.extend(acts);
     }

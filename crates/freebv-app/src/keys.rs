@@ -49,10 +49,11 @@ pub enum Command {
     Back,
     Forward,
     Inspector,
+    AiHelp,
 }
 
 impl Command {
-    pub const ALL: [Command; 34] = [
+    pub const ALL: [Command; 35] = [
         Command::Open,
         Command::Search,
         Command::Multisearch,
@@ -87,6 +88,7 @@ impl Command {
         Command::Back,
         Command::Forward,
         Command::Inspector,
+        Command::AiHelp,
     ];
 
     pub fn label(self) -> &'static str {
@@ -125,6 +127,7 @@ impl Command {
             Command::Back => "Back to the previous place",
             Command::Forward => "Forward again",
             Command::Inspector => "Show or hide the Inspector",
+            Command::AiHelp => "Show or hide AI help",
         }
     }
 
@@ -169,6 +172,7 @@ impl Command {
                 | Command::FindPrevious
                 | Command::FullScreen
                 | Command::Inspector
+                | Command::AiHelp
         )
     }
 
@@ -229,6 +233,8 @@ impl Command {
             Command::Back => vec![cmd(Key::OpenBracket)],
             Command::Forward => vec![cmd(Key::CloseBracket)],
             Command::Inspector => vec![Binding::new(Modifiers::COMMAND | Modifiers::ALT, Key::I)],
+            // K for "ask", as in many apps' command or chat boxes.
+            Command::AiHelp => vec![cmd(Key::K)],
         }
     }
 }

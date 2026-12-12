@@ -267,7 +267,12 @@ impl FreeBv {
                         .on_hover_text("Small text under the toolbar's icons");
                     // Registered panels (AI help, later plugins).
                     for (id, title, open) in self.panels.list() {
-                        if ui.selectable_label(open, title).clicked() {
+                        let mut r = ui.selectable_label(open, title);
+                        if id == crate::ai::PANEL_ID {
+                            let t = self.settings.keys.tip(ui.ctx(), "Ask Claude about this board", Command::AiHelp);
+                            r = r.on_hover_text(t);
+                        }
+                        if r.clicked() {
                             self.actions.push(Action::TogglePanel(id.to_owned()));
                         }
                     }

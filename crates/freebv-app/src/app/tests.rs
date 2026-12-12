@@ -1733,7 +1733,7 @@ fn extension_points_get_events() {
         fn id(&self) -> &str {
             "test/drawn"
         }
-        fn draw(&self, _: &Scene, _: &mut DrawList) {
+        fn draw(&self, _: &Scene, _: &crate::render::Palette, _: &mut DrawList) {
             *self.0.lock().unwrap() += 1;
         }
     }
@@ -2567,6 +2567,26 @@ fn inspector_key_toggles_the_panel() {
     assert!(!app.settings.show_info_panel);
     frame_with(&ctx, &mut app, vec![k], Modifiers::COMMAND | Modifiers::ALT);
     assert!(app.settings.show_info_panel);
+}
+
+/// Cmd+K (Ctrl+K elsewhere) and the toolbar button show and hide AI help,
+/// with or without a board.
+#[test]
+fn ai_help_key_toggles_the_panel() {
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let ai = crate::ai::AiHelp::new(None, Box::new(crate::ai::MemoryStore::default()));
+    crate::ai::install(&mut app.panels, &mut app.overlays, ai);
+    let id = crate::ai::PANEL_ID;
+    let k = key(Key::K, Modifiers::COMMAND);
+    frame_with(&ctx, &mut app, vec![k.clone()], Modifiers::COMMAND);
+    assert!(app.panels.is_open(id));
+    app.install(tiny_scene(), [None, None]);
+    frame_with(&ctx, &mut app, vec![k], Modifiers::COMMAND);
+    assert!(!app.panels.is_open(id));
 }
 
 /// Appearance: System follows the system's theme, and the board colours
