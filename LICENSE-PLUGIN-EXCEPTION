@@ -1,0 +1,39 @@
+FreeBV Plugin Exception, version 1.0
+
+Additional permission under section 7 of the GNU General Public License,
+version 3 ("GPL").
+
+This exception applies to FreeBV and to any program that carries a notice
+saying it is covered by this exception.
+
+1. Definitions
+
+"FreeBV" means the program in this repository, released under the GPL.
+
+"Plugin Interface" means the interface definitions published with FreeBV
+for plugins (the WebAssembly Interface Type files in the `wit/` folder),
+the plugin manifest and package format described in `docs/PLUGINS.md`, and
+code generated from those definitions by any tool.
+
+"Plugin" means a WebAssembly component that FreeBV loads through its
+plugin host, and that exchanges data with FreeBV only through the Plugin
+Interface. A Plugin is not a Plugin for this exception if it contains code
+taken from FreeBV under the GPL, other than code that the Plugin Interface
+itself is made of or that is generated from it.
+
+2. Permission
+
+As a special exception, the copyright holders of FreeBV give you
+permission to write, use, copy, modify and convey a Plugin under terms of
+your choice, and to run FreeBV together with any Plugin, without the
+combination or the Plugin having to be licensed under the GPL.
+
+This permission covers only the Plugin. FreeBV itself, and any changes to
+FreeBV, stay under the GPL. You must follow the GPL for FreeBV in every
+other respect, including when you convey FreeBV and a Plugin together.
+
+3. Changes
+
+If you modify FreeBV, you may extend this exception to your modified
+version, but you are not required to. If you do not wish to, delete this
+exception from your version.

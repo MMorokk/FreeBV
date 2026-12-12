@@ -152,3 +152,8 @@ closed-source viewer, and no binaries are decompiled.
 
 FreeBV is free software under the GNU General Public License, version 3 or
 later. See [LICENSE](LICENSE).
+
+Plugins are an exception: a plugin that talks to FreeBV only through the
+plugin interface may use any licence, open or closed. The exact terms are
+in [LICENSE-PLUGIN-EXCEPTION](LICENSE-PLUGIN-EXCEPTION); FreeBV itself, and
+any change to it, stays under the GPL.
