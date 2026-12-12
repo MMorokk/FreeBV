@@ -14,7 +14,7 @@ use crate::scene::Scene;
 use crate::theme::Theme;
 
 /// Most steps in one walkthrough.
-pub const MAX_STEPS: usize = 20;
+pub const MAX_STEPS: usize = freebv_ai::help::MAX_WALK_STEPS;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WalkStep {

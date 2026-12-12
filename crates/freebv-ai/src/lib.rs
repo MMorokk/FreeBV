@@ -10,6 +10,7 @@
 //! - [`Provider`]: who answers. [`anthropic::Anthropic`] calls the Messages
 //!   API with the user's own key; a FreeBV_SRV provider (server-shared AI,
 //!   planned) will implement the same trait.
+//! - [`help`]: the system prompt and tool list, shared with FreeBV_SRV.
 //! - [`Transport`]: one HTTPS POST, supplied by the app, so this crate
 //!   needs no HTTP or TLS stack and tests can answer with canned JSON.
 //!
@@ -19,6 +20,7 @@
 
 pub mod anthropic;
 mod conversation;
+pub mod help;
 mod models;
 
 pub use conversation::{Conversation, Step, ToolCall, ToolOutput, Usage};
