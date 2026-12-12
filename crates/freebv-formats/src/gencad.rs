@@ -436,7 +436,14 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     continue;
                 };
                 match prim {
-                    "CIRCLE" => p.circles.push((pt(1)?, num(3)? * scale)),
+                    "CIRCLE" => {
+                        // Some exporters write `CIRCLE 0 0 -1` for a pad
+                        // they have no size for: that is no shape at all.
+                        let r = num(3)? * scale;
+                        if r > 0.0 {
+                            p.circles.push((pt(1)?, r));
+                        }
+                    }
                     "RECTANGLE" => {
                         let a = pt(1)?;
                         let b = a + Point::new(num(3)? * scale, num(4)? * scale);
@@ -994,6 +1001,26 @@ $ENDROUTES
             .unwrap();
         assert_eq!(r2_silk.side, Side::Bottom);
         assert!(board.summary().to_string().contains("2 vias"));
+    }
+
+    #[test]
+    fn pads_without_a_size_have_no_shape() {
+        // Some exporters write every round pad as `CIRCLE 0 0 -1`.
+        let src = "$HEADER\nGENCAD 1.4\nUNITS USER 1000\n$ENDHEADER\n\
+$PADS\nPAD NEG ROUND -1\nCIRCLE 0.00 0.00 -1.000\n$ENDPADS\n\
+$SHAPES\nSHAPE S\nPIN 1 NEG 0 0 TOP 0 0\nPIN 2 NEG 20 0 TOP 0 0\n$ENDSHAPES\n\
+$COMPONENTS\nCOMPONENT C1\nPLACE 100 100\nLAYER TOP\nROTATION 0\nSHAPE S 0 0\n$ENDCOMPONENTS\n";
+        let board = parse(src.as_bytes()).unwrap();
+        board.validate().unwrap();
+        assert_eq!(board.pins.len(), 2);
+        for pin in &board.pins {
+            assert!(pin.shape.is_none(), "{:?}", pin.shape);
+            assert!(
+                !matches!(pin.radius, Some(r) if r <= 0.0),
+                "{:?}",
+                pin.radius
+            );
+        }
     }
 
     #[test]

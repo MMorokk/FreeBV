@@ -58,6 +58,12 @@ pub struct PadGeom {
 
 impl PadGeom {
     fn new(shape: &PadShape, center: Point) -> Option<PadGeom> {
+        // A pad with no size (some files write a radius of -1) would draw
+        // as a tiny inside-out polygon, and its anti-aliasing fringe then
+        // shoots long streaks across the board.
+        if shape.extent().partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
         let outline = shape.display_outline(center);
         if outline.len() < 3 {
             return None;
@@ -950,6 +956,15 @@ mod tests {
         );
         assert_eq!(scene.via_at(Point::new(260.0, 0.0), Side::Top, 0.0), None);
         assert!(scene.via_radius[0] > 5.0);
+    }
+
+    #[test]
+    fn pads_without_a_size_are_not_drawn_as_shapes() {
+        let c = Point::new(10.0, 10.0);
+        assert!(PadGeom::new(&PadShape::Circle { radius: -1.0 }, c).is_none());
+        assert!(PadGeom::new(&PadShape::Circle { radius: 0.0 }, c).is_none());
+        assert!(PadGeom::new(&PadShape::Circle { radius: f64::NAN }, c).is_none());
+        assert!(PadGeom::new(&PadShape::Circle { radius: 5.0 }, c).is_some());
     }
 
     #[test]
