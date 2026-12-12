@@ -9,6 +9,7 @@ use egui::{Color32, Stroke};
 use freebv_core::{Point, Side};
 
 use crate::camera::Xf;
+use crate::render::Palette;
 use crate::scene::Scene;
 
 use super::AppEvent;
@@ -38,6 +39,16 @@ pub enum Shape {
         at: Point,
         text: String,
         size_px: f32,
+        color: Color32,
+    },
+    /// A label on a filled rounded box, a fixed size on screen, its
+    /// bottom centre `lift_px` above `at`.
+    Badge {
+        at: Point,
+        text: String,
+        size_px: f32,
+        lift_px: f32,
+        fill: Color32,
         color: Color32,
     },
 }
@@ -110,6 +121,23 @@ impl DrawList {
                         *color,
                     );
                 }
+                Shape::Badge {
+                    at,
+                    text,
+                    size_px,
+                    lift_px,
+                    fill,
+                    color,
+                } => {
+                    let font = egui::FontId::proportional(*size_px);
+                    let g = painter.layout_no_wrap(text.clone(), font, *color);
+                    let pad = egui::vec2(*size_px * 0.4, *size_px * 0.15);
+                    let size = g.size() + pad * 2.0;
+                    let p = xf.to_screen(*at) - egui::vec2(0.0, *lift_px + size.y / 2.0);
+                    let r = egui::Rect::from_center_size(p, size);
+                    painter.rect_filled(r, size.y / 2.0, *fill);
+                    painter.galley(r.min + pad, g, *color);
+                }
             }
         }
     }
@@ -120,7 +148,8 @@ pub trait Overlay {
     /// Stable id, e.g. `"<plugin>/<overlay>"`.
     fn id(&self) -> &str;
     fn on_event(&mut self, _event: &AppEvent) {}
-    fn draw(&self, scene: &Scene, out: &mut DrawList);
+    /// Adds this frame's shapes, in the board palette's colours.
+    fn draw(&self, scene: &Scene, pal: &Palette, out: &mut DrawList);
 }
 
 /// Registered overlays, drawn in registration order.
@@ -150,15 +179,15 @@ impl Overlays {
     }
 
     /// This frame's shapes, or `None` when there are no overlays.
-    pub fn build(&self, scene: &Scene) -> Option<DrawList> {
+    pub fn build(&self, scene: &Scene, pal: &Palette) -> Option<DrawList> {
         if self.list.is_empty() {
             return None;
         }
         let mut out = DrawList::default();
         for o in &self.list {
-            o.draw(scene, &mut out);
+            o.draw(scene, pal, &mut out);
         }
-        Some(out)
+        (!out.is_empty()).then_some(out)
     }
 }
 
@@ -171,7 +200,7 @@ mod tests {
         fn id(&self) -> &str {
             "test/mark"
         }
-        fn draw(&self, _: &Scene, out: &mut DrawList) {
+        fn draw(&self, _: &Scene, _: &Palette, out: &mut DrawList) {
             out.push(
                 Some(Side::Top),
                 Shape::Circle {
@@ -190,9 +219,10 @@ mod tests {
         b.add_part(freebv_core::PartSpec::new("R1", Side::Top));
         let scene = Scene::new(b.finish(), "t".into(), "test");
         let mut o = Overlays::default();
-        assert!(o.build(&scene).is_none());
+        let pal = Palette::dark();
+        assert!(o.build(&scene, &pal).is_none());
         o.register(Box::new(Mark));
         o.register(Box::new(Mark));
-        assert_eq!(o.build(&scene).unwrap().shapes.len(), 1);
+        assert_eq!(o.build(&scene, &pal).unwrap().shapes.len(), 1);
     }
 }

@@ -23,6 +23,8 @@ pub enum Icon {
     Forward,
     /// A question mark in a circle: keyboard shortcuts.
     Help,
+    /// A speech bubble with a spark: AI help.
+    Ai,
 }
 
 /// The size of a toolbar icon's cell, without a label.
@@ -256,6 +258,36 @@ fn paint(p: &Painter, r: Rect, icon: Icon, s: Stroke) {
             pts.push(pos2(x1 - w, y));
             pts.push(pos2(x1, y));
             p.add(Shape::line(pts, Stroke::new(1.2, s.color)));
+        }
+        Icon::Ai => {
+            // A rounded speech bubble with a tail at the bottom left...
+            let b = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 3.5));
+            p.rect_stroke(b, 3.5, s, egui::StrokeKind::Middle);
+            p.add(Shape::line(
+                vec![
+                    pos2(b.left() + 3.0, b.bottom()),
+                    pos2(b.left() + 2.0, r.bottom()),
+                    pos2(b.left() + 7.0, b.bottom()),
+                ],
+                s,
+            ));
+            // ...holding a four-pointed spark.
+            let k = b.center();
+            let (l, w) = (b.height() * 0.36, 1.3);
+            p.add(Shape::convex_polygon(
+                vec![
+                    k + vec2(0.0, -l),
+                    k + vec2(w, -w),
+                    k + vec2(l, 0.0),
+                    k + vec2(w, w),
+                    k + vec2(0.0, l),
+                    k + vec2(-w, w),
+                    k + vec2(-l, 0.0),
+                    k + vec2(-w, -w),
+                ],
+                s.color,
+                Stroke::NONE,
+            ));
         }
         Icon::Help => {
             p.circle_stroke(c, r.width() * 0.5, s);

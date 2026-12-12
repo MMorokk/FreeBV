@@ -22,6 +22,10 @@ pub trait Panel {
     fn title(&self) -> &str;
     /// Called once per frame for each event, open or not.
     fn on_event(&mut self, _event: &AppEvent) {}
+    /// A starting size for a resizable window; `None` fits the content.
+    fn default_size(&self) -> Option<egui::Vec2> {
+        None
+    }
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx<'_>);
 }
 
@@ -82,11 +86,14 @@ impl Panels {
     pub fn show(&mut self, ctx: &egui::Context, cx: &mut PanelCtx<'_>) {
         for e in self.list.iter_mut().filter(|e| e.open) {
             let mut open = true;
-            egui::Window::new(e.panel.title().to_owned())
+            let mut w = egui::Window::new(e.panel.title().to_owned())
                 .id(egui::Id::unique(("panel", e.panel.id().to_owned())))
                 .open(&mut open)
-                .default_width(320.0)
-                .show(ctx, |ui| e.panel.ui(ui, cx));
+                .default_width(320.0);
+            if let Some(size) = e.panel.default_size() {
+                w = w.default_size(size).resizable(true);
+            }
+            w.show(ctx, |ui| e.panel.ui(ui, cx));
             e.open = open;
         }
     }

@@ -573,7 +573,7 @@ pub(super) fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
     egui::Grid::new("custom-theme")
         .num_columns(4)
         .show(ui, |ui| {
-            let rows: [(&str, &mut Color32); 19] = [
+            let rows: [(&str, &mut Color32); 20] = [
                 ("Background", &mut pal.background),
                 ("Board", &mut pal.board_fill),
                 ("Board outline", &mut pal.board_outline),
@@ -593,6 +593,7 @@ pub(super) fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
                 ("Reading near reference", &mut pal.reading_good),
                 ("Reading somewhat off", &mut pal.reading_off),
                 ("Reading far off", &mut pal.reading_bad),
+                ("AI help marks", &mut pal.marker),
             ];
             for (i, (label, c)) in rows.into_iter().enumerate() {
                 ui.color_edit_button_srgba(c);

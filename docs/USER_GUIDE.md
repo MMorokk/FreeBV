@@ -82,8 +82,8 @@ double-click them. It only changes things for your user account.
 The toolbar has buttons for the same things, in groups: open and
 back/forward, search, zoom and rotate, then the side control (**Top**,
 **Bottom**, **Both**; **Both** is the butterfly view), **Flip Vertical**,
-**Mirror** and the **Hidden parts** pop-up. **Schematic**, **Inspector** and
-**Shortcuts** sit on the right. Turn off **Settings > Appearance > Show
+**Mirror** and the **Hidden parts** pop-up. **AI Help**, **Schematic**,
+**Inspector** and **Shortcuts** sit on the right. Turn off **Settings > Appearance > Show
 toolbar labels** for icons only. The side control shows which side you are
 looking at; **Layers > Side label** also puts `TOP` or `BOTTOM` on the
 board.
@@ -459,11 +459,13 @@ To set up a server of your own, see the
 
 ## AI help
 
-**View > AI help** opens a panel where you can ask Claude, an AI model made
-by Anthropic, about the open board: what a net is for, what powers a chip,
-where to start on a board with a missing rail.
+**AI help** on the toolbar, **View > AI help** or **Ctrl+K** opens a panel
+where you can ask Claude, an AI model made by Anthropic, about the open
+board: what a net is for, what powers a chip, where to start on a board with
+a missing rail. **Enter** sends your question; **Shift+Enter** starts a new
+line.
 
-![AI help answering a question, with the net it found highlighted](screenshots/guide-ai-help.png)
+![AI help: an answer with linked names, the parts Claude marked, and a walkthrough](screenshots/guide-ai-help.png)
 
 AI help is off until you turn it on, and it uses your own Anthropic API
 key, so usage is billed to your Anthropic account. Get a key at
@@ -476,16 +478,41 @@ variable is used when none is saved.
 
 Claude looks at the board through FreeBV: it can read the board summary,
 your selection, parts and nets (names, values, packages, connections) and
-search names, and it can select and zoom to a part or net to show you. The
-panel lists every lookup it made. What it reads is sent to Anthropic along
-with your question; nothing is sent while AI help is off. It does not see
-schematics, notes or readings yet.
+search names. What it reads is sent to Anthropic along with your question;
+nothing is sent while AI help is off. It does not see schematics, notes or
+readings yet. The panel folds the lookups it made into one line under each
+answer; click it to see them.
 
-Two models are offered: **Claude Opus 5.5** for diagnosis (thorough, slower,
-costs more) and **Claude Haiku 5.5** for quick lookups (fast and cheap). The
+**Names are links.** Every part or net name in an answer that is really on
+the board is underlined: click it to select it and zoom to it. A name Claude
+got wrong stays plain text.
+
+**Claude can draw on the board.** It outlines parts, rings the pads of a net
+or a single pin, with short labels, in colours by meaning: magenta for
+"look here", red for suspect, green for checked, blue for related. The marks
+stay while you work; **Clear marks** removes them. Their colour is **AI
+help marks** in a custom board theme.
+
+**Walkthroughs.** For a fault that needs several checks in order, Claude
+starts a walkthrough: a card above the question box with one step at a time
+(what to measure, in which meter mode, and the expected result), the step's
+pin, part or net zoomed and marked on the board. Type what you measured if
+you like, then press **As expected**, **Not as expected** or **Skip** to go
+on; the dots show where you are, and you can go **Back** or click any dot.
+**Send results to Claude** sends every step's result in one message, and
+Claude says what to check next.
+
+![A walkthrough on step 2, its pin marked on the board](screenshots/guide-ai-walkthrough.png)
+
+Three models are offered in the picker at the top of the panel: **Claude
+Sonnet 5.5** (the default: good answers at half the price of Opus),
+**Claude Opus 5.5** for hard faults (the most thorough, slower, costs the
+most) and **Claude Haiku 5.5** for quick lookups (fast and cheapest). The
 panel shows the tokens used in this chat and an estimate of the cost at
-list price. **New chat** starts over; **Turn off AI help** stops it until you
-turn it on again.
+list price. Every question resends the whole chat, so start a **New chat**
+for a new topic; the panel reminds you when a chat gets long. **Jump to
+latest** appears when you scroll back. **Turn off AI help** (under
+**Settings** in the panel) stops it until you turn it on again.
 
 Answers can be wrong. Check a suggestion before you act on it, and take
 care around mains power, charged capacitors and batteries.

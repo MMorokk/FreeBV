@@ -117,8 +117,10 @@ Scroll or pinch on a trackpad to pan and zoom; a mouse wheel zooms. Press
 - **Library** to find any board or schematic in your folders by name.
 - **Repair jobs** to keep track of the boards on your bench.
 - **Step-by-step diagnostic guides** you can write and share as text files.
-- **AI help** (optional, off by default): ask Claude about the open board
-  with your own Anthropic API key.
+- **AI help** (optional, off by default, **Ctrl+K**): ask Claude about the
+  open board with your own Anthropic API key. Names in answers are links,
+  Claude can mark parts, nets and pins on the board, and it can guide you
+  through measurements step by step.
 - **Butterfly view:** both sides of the board at once. The selected net is
   joined across the halves by one line, and pointing at a pad shows where
   it continues on the other side.

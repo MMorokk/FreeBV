@@ -192,7 +192,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::{Conversation, Step, ToolSpec, MODELS};
+    use crate::{Conversation, Model, Step, ToolSpec, MODELS};
 
     type Sent = std::sync::Arc<Mutex<Vec<(Vec<(String, String)>, String)>>>;
 
@@ -244,14 +244,15 @@ mod tests {
             input_schema: json!({"type": "object"}),
         }];
         let b = body(&c.request(&MODELS[0], "sys", &tools));
-        assert_eq!(b["model"], "claude-opus-5-5");
+        assert_eq!(b["model"], "claude-sonnet-5-5");
         assert_eq!(b["thinking"]["type"], "adaptive");
         assert_eq!(b["output_config"]["effort"], "medium");
         assert_eq!(b["fallbacks"], "default");
         assert_eq!(b["tools"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(b["system"][0]["text"], "sys");
         assert!(b.get("temperature").is_none());
-        let b = body(&c.request(&MODELS[1], "sys", &[]));
+        let haiku = Model::by_id("claude-haiku-5-5");
+        let b = body(&c.request(haiku, "sys", &[]));
         assert!(b.get("fallbacks").is_none());
         assert!(b.get("tools").is_none());
     }

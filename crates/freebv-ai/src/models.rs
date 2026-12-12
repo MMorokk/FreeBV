@@ -18,11 +18,19 @@ pub struct Model {
 }
 
 /// Offered models; the first is the default.
-pub static MODELS: [Model; 2] = [
+pub static MODELS: [Model; 3] = [
+    Model {
+        id: "claude-sonnet-5-5",
+        label: "Claude Sonnet 5.5",
+        purpose: "Everyday help: good answers at half Opus's price",
+        effort: "medium",
+        server_fallback: true,
+        price: [2.0, 10.0, 0.10, 2.5],
+    },
     Model {
         id: "claude-opus-5-5",
         label: "Claude Opus 5.5",
-        purpose: "Diagnosis: thorough, slower, costs more",
+        purpose: "Hard faults: the most thorough, slower, costs the most",
         effort: "medium",
         server_fallback: true,
         price: [4.0, 20.0, 0.20, 5.0],
@@ -30,7 +38,7 @@ pub static MODELS: [Model; 2] = [
     Model {
         id: "claude-haiku-5-5",
         label: "Claude Haiku 5.5",
-        purpose: "Quick lookups: fast and cheap",
+        purpose: "Quick lookups: fast and cheapest",
         effort: "low",
         // Haiku 5.5 has no server-side fallback.
         server_fallback: false,
@@ -68,6 +76,9 @@ mod tests {
             output: 100_000,
             ..Default::default()
         };
-        assert!((MODELS[0].cost(&u) - 6.0).abs() < 1e-9);
+        // Sonnet is the default: Opus costs too much for everyday use.
+        assert_eq!(MODELS[0].id, "claude-sonnet-5-5");
+        assert!((MODELS[0].cost(&u) - 3.0).abs() < 1e-9);
+        assert!((Model::by_id("claude-opus-5-5").cost(&u) - 6.0).abs() < 1e-9);
     }
 }

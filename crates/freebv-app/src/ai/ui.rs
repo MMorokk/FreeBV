@@ -4,52 +4,115 @@ use egui::{RichText, ScrollArea, TextEdit};
 use freebv_ai::anthropic::ApiKey;
 use freebv_ai::MODELS;
 
+use super::links::{self, Names};
 use super::setup::{self, KeySource};
 use super::{AiHelp, Entry};
+use crate::app::Action;
+use crate::ext::PanelCtx;
 use crate::theme::Theme;
 
 const KEYS_URL: &str = "https://console.anthropic.com/settings/keys";
 const TERMS_URL: &str = "https://www.anthropic.com/legal/commercial-terms";
 
+/// Past this many tokens in one chat, suggest starting a new one.
+const LONG_CHAT_TOKENS: u64 = 150_000;
+
 impl AiHelp {
-    pub(super) fn draw(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn draw(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, cx: &mut PanelCtx<'_>) {
         ui.set_min_width(340.0);
         if !self.config.enabled {
             self.intro(ui);
             return;
         }
-        ui.horizontal(|ui| {
-            let m = self.model();
-            ui.label(RichText::new(m.label).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.toggle_value(&mut self.show_settings, "Settings");
-                if ui
-                    .add_enabled(!self.transcript.is_empty(), egui::Button::new("New chat"))
-                    .clicked()
-                {
-                    self.new_chat();
-                }
-            });
-        });
+        self.header(ui);
         let has_key = self.key_state().key.is_some();
         if self.show_settings || !has_key {
             ui.group(|ui| self.settings(ui));
         }
         ui.separator();
-        self.transcript_ui(ui);
+        let names = std::mem::take(&mut self.names);
+        let height = (ui.available_height() - self.input_height).max(140.0);
+        self.transcript_ui(ui, height, &names, cx);
+        let top = ui.cursor().min.y;
         ui.separator();
+        self.walk_card(ui, cx, &names);
         self.input_ui(ui, ctx, has_key);
+        self.usage_line(ui);
+        self.input_height = ui.cursor().min.y - top + ui.spacing().item_spacing.y;
+        self.names = names;
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let current = self.model();
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("ai-model")
+                .selected_text(current.label)
+                .show_ui(ui, |ui| {
+                    for m in &MODELS {
+                        let [i, o, ..] = m.price;
+                        let text = format!("{}\n{}", m.label, m.purpose);
+                        let r = ui.selectable_label(std::ptr::eq(m, current), text);
+                        let r = r.on_hover_text(format!(
+                            "List price ${i} per million tokens in, ${o} out"
+                        ));
+                        if r.clicked() {
+                            picked = Some(m);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(current.purpose);
+            if let Some(m) = picked.filter(|m| !std::ptr::eq(*m, current)) {
+                self.config.model = m.id.to_owned();
+                self.save_config();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.toggle_value(&mut self.show_settings, "Settings");
+                let busy_or_empty = self.transcript.is_empty() && self.walk.is_none();
+                if ui
+                    .add_enabled(!busy_or_empty, egui::Button::new("New chat"))
+                    .on_hover_text("Forget this conversation and clear the marks")
+                    .clicked()
+                {
+                    self.new_chat();
+                }
+                let marked = !self.marks.borrow().list.is_empty();
+                if marked
+                    && ui
+                        .button("Clear marks")
+                        .on_hover_text("Remove what Claude drew on the board")
+                        .clicked()
+                {
+                    self.marks.borrow_mut().list.clear();
+                }
+            });
+        });
+    }
+
+    fn usage_line(&self, ui: &mut egui::Ui) {
         let u = self.conv.usage;
-        if u != Default::default() {
-            let tokens = u.input + u.output + u.cache_read + u.cache_write;
+        if u == Default::default() {
+            return;
+        }
+        let tokens = u.input + u.output + u.cache_read + u.cache_write;
+        ui.label(
+            RichText::new(format!(
+                "{:.1}k tokens this chat, about ${:.3} (estimate at list price)",
+                tokens as f64 / 1000.0,
+                self.model().cost(&u)
+            ))
+            .small()
+            .weak(),
+        );
+        if tokens > LONG_CHAT_TOKENS {
             ui.label(
-                RichText::new(format!(
-                    "{:.1}k tokens this chat, about ${:.3} (estimate at list price)",
-                    tokens as f64 / 1000.0,
-                    self.model().cost(&u)
-                ))
+                RichText::new(
+                    "This chat is long: every question resends it. Start a new chat for a \
+                     new topic to save cost.",
+                )
                 .small()
-                .weak(),
+                .color(Theme::of(ui).accent),
             );
         }
     }
@@ -83,18 +146,6 @@ impl AiHelp {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Model").small());
-        let current = self.model();
-        for m in &MODELS {
-            let r = ui.radio(std::ptr::eq(m, current), m.label);
-            let r = r.on_hover_text(m.purpose);
-            if r.clicked() && !std::ptr::eq(m, current) {
-                self.config.model = m.id.to_owned();
-                self.save_config();
-            }
-        }
-        ui.label(RichText::new(current.purpose).small().weak());
-        ui.add_space(6.0);
         ui.label(RichText::new("Anthropic API key").small());
         let state = self.key_state();
         let shown = state.key.as_ref().map(|(k, src)| {
@@ -143,61 +194,162 @@ impl AiHelp {
         }
     }
 
-    fn transcript_ui(&mut self, ui: &mut egui::Ui) {
+    fn transcript_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        height: f32,
+        names: &Names,
+        cx: &mut PanelCtx<'_>,
+    ) {
         let th = Theme::of(ui);
-        let height = (ui.available_height() - 90.0).max(160.0);
-        ScrollArea::vertical()
+        let v = ui.visuals().clone();
+        let mut area = ScrollArea::vertical()
+            .id_salt("ai-transcript")
             .max_height(height)
-            .auto_shrink([false, true])
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                if self.transcript.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            "Ask about the open board, for example: \u{201c}What powers \
-                             U7100?\u{201d} or \u{201c}This board has no 3.3 V, where do \
-                             I start?\u{201d}",
-                        )
-                        .weak(),
-                    );
-                }
-                for e in &self.transcript {
-                    match e {
-                        Entry::User(t) => {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(t).strong().color(th.accent));
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
+            .stick_to_bottom(true);
+        if std::mem::take(&mut self.jump) {
+            area = area.vertical_scroll_offset(f32::MAX);
+        }
+        let out = area.show(ui, |ui| {
+            if self.transcript.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Ask about the open board, for example: \u{201c}What powers \
+                         U7100?\u{201d} or \u{201c}This board has no 3.3 V, where do \
+                         I start?\u{201d} Names in answers are links: click one to see \
+                         it on the board.",
+                    )
+                    .weak(),
+                );
+            }
+            let mut i = 0;
+            while i < self.transcript.len() {
+                match &self.transcript[i] {
+                    Entry::User(t) => {
+                        ui.add_space(6.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            egui::Frame::new()
+                                .fill(v.widgets.inactive.weak_bg_fill)
+                                .corner_radius(10.0)
+                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(ui.available_width() * 0.85);
+                                    ui.with_layout(
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.label(t.as_str());
+                                        },
+                                    );
+                                });
+                        });
+                    }
+                    Entry::Assistant(t) => {
+                        ui.add_space(2.0);
+                        egui::Frame::new()
+                            .fill(v.faint_bg_color)
+                            .corner_radius(10.0)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Claude").small().strong().color(th.accent),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .small_button("Copy")
+                                                .on_hover_text("Copy this answer")
+                                                .clicked()
+                                            {
+                                                cx.actions.push(Action::Copy(t.clone()));
+                                            }
+                                        },
+                                    );
+                                });
+                                links::rich(ui, t, names, cx.actions, None);
+                            });
+                    }
+                    Entry::Tool(_) => {
+                        // Lookups in a row fold into one line.
+                        let start = i;
+                        while matches!(self.transcript.get(i + 1), Some(Entry::Tool(_))) {
+                            i += 1;
                         }
-                        Entry::Assistant(t) => {
-                            ui.add(egui::Label::new(t.as_str()).selectable(true));
-                        }
-                        Entry::Tool(t) => {
-                            ui.label(RichText::new(format!("\u{2022} {t}")).small().weak());
-                        }
-                        Entry::Notice(t) => {
+                        let lines: Vec<&str> = (self.transcript[start..=i].iter())
+                            .filter_map(|e| match e {
+                                Entry::Tool(t) => Some(t.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        tool_lines(ui, start, &lines);
+                    }
+                    Entry::Notice(t) => {
+                        ui.vertical_centered(|ui| {
                             ui.label(RichText::new(t).italics().weak());
-                        }
-                        Entry::Error(t) => {
-                            ui.label(RichText::new(t).color(th.danger));
-                        }
+                        });
+                    }
+                    Entry::Error(t) => {
+                        egui::Frame::new()
+                            .stroke(egui::Stroke::new(1.0, th.danger))
+                            .corner_radius(8.0)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(t).color(th.danger));
+                            });
                     }
                 }
-                if self.busy() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(RichText::new("Claude is thinking\u{2026}").weak());
-                    });
-                }
-            });
+                i += 1;
+            }
+            if self.busy() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Claude is thinking\u{2026}").weak());
+                });
+            }
+        });
+        // Scrolled up in a long chat: a way back to the newest message.
+        let rest = out.content_size.y - out.state.clamped_offset().y - out.inner_rect.height();
+        if rest > 40.0 {
+            let r = egui::Rect::from_min_size(
+                out.inner_rect.right_bottom() - egui::vec2(120.0, 32.0),
+                egui::vec2(110.0, 24.0),
+            );
+            if ui
+                .put(r, egui::Button::new("Jump to latest"))
+                .on_hover_text("Scroll to the newest message")
+                .clicked()
+            {
+                self.jump = true;
+            }
+        }
     }
 
     fn input_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, has_key: bool) {
+        let id = egui::Id::unique("ai-help-input");
+        // Enter sends, Shift+Enter starts a new line (taken before the
+        // text box sees it).
+        let focused = ui.memory(|m| m.has_focus(id));
+        let send_key =
+            focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         let edit = TextEdit::multiline(&mut self.input)
+            .id(id)
             .desired_rows(2)
             .desired_width(f32::INFINITY)
-            .hint_text("Ask about this board (Ctrl+Enter to send)");
+            .hint_text("Ask about this board (Enter sends, Shift+Enter: new line)");
         let r = ui.add_enabled(has_key, edit);
-        let send_key =
-            r.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        // Just opened (or shown again): ready to type.
+        let frame = ctx.cumulative_frame_nr();
+        if has_key && frame > self.last_frame + 1 {
+            r.request_focus();
+        }
+        self.last_frame = frame;
         ui.horizontal(|ui| {
             if self.busy() {
                 if ui.button("Stop").clicked() {
@@ -205,11 +357,33 @@ impl AiHelp {
                 }
             } else {
                 let can = has_key && !self.input.trim().is_empty();
-                if ui.add_enabled(can, egui::Button::new("Ask")).clicked() || (send_key && can) {
+                let b = egui::Button::new(RichText::new("Ask").strong());
+                if ui.add_enabled(can, b).clicked() || (send_key && can) {
                     self.ask(ctx);
                 }
             }
             ui.label(RichText::new("AI answers can be wrong.").small().weak());
         });
+    }
+}
+
+/// Board lookups: one line, or a folded list when there are several.
+fn tool_lines(ui: &mut egui::Ui, at: usize, lines: &[&str]) {
+    let line = |ui: &mut egui::Ui, t: &str| {
+        ui.label(RichText::new(format!("\u{2022} {t}")).small().weak());
+    };
+    match lines {
+        [one] => line(ui, one),
+        _ => {
+            let title = format!("{} board lookups: {}, \u{2026}", lines.len(), lines[0]);
+            egui::CollapsingHeader::new(RichText::new(title).small().weak())
+                .id_salt(("ai-tools", at))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for t in lines {
+                        line(ui, t);
+                    }
+                });
+        }
     }
 }

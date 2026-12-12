@@ -744,22 +744,34 @@ fn readings_v2_shots(dir: &std::path::Path) {
     s.shoot(&mut app, "21-reading-sets");
 }
 
-/// 30-31. AI help: the opt-in screen, then a question answered by a
+/// Only the AI help shots (`app::shots::shots_ai`), for quick checks.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_ai() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    ai_shots(&dir);
+}
+
+/// 30-32. AI help: the opt-in screen, then a question answered by a
 /// scripted model (its board lookups and the highlight are real).
 fn ai_shots(dir: &std::path::Path) {
     let mut s = Shooter::new(dir.to_path_buf());
     let mut app = new_app();
     app.open(fixture("gencad/meadow-f7-micro.cad"));
     s.wait_loaded(&mut app);
-    app.panels
-        .register(Box::new(crate::ai::demo::panel(false, None)));
+    let ai = crate::ai::demo::panel(false, None);
+    crate::ai::install(&mut app.panels, &mut app.overlays, ai);
     app.panels.set_open(crate::ai::PANEL_ID, true);
     s.idle(&mut app, 10);
     s.shoot(&mut app, "30-ai-off");
 
     let q = "The board has no 3.3 V. Where do I start?";
-    app.panels
-        .register(Box::new(crate::ai::demo::panel(true, Some(q))));
+    let ai = crate::ai::demo::panel(true, Some(q));
+    crate::ai::install(&mut app.panels, &mut app.overlays, ai);
     app.panels.set_open(crate::ai::PANEL_ID, true);
     for _ in 0..100 {
         s.idle(&mut app, 1);
@@ -767,6 +779,10 @@ fn ai_shots(dir: &std::path::Path) {
     }
     s.idle(&mut app, 30);
     s.shoot(&mut app, "31-ai-answer");
+    // Step 1 measured low: on to step 2, its pin marked and zoomed.
+    crate::ai::demo::press(crate::ai::walk::Outcome::NotAsExpected, "0.1 V");
+    s.idle(&mut app, 30);
+    s.shoot(&mut app, "32-ai-walkthrough");
 }
 
 /// 22-24. Board notes with #tags and a photo, the notes list and a device.
@@ -1272,6 +1288,9 @@ fn ui_symbols_have_glyphs() {
         include_str!("../ai/mod.rs"),
         include_str!("../ai/ui.rs"),
         include_str!("../ai/tools.rs"),
+        include_str!("../ai/links.rs"),
+        include_str!("../ai/walk.rs"),
+        include_str!("../ai/marks.rs"),
         include_str!("actions.rs"),
         include_str!("canvas.rs"),
         include_str!("frame.rs"),
