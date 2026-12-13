@@ -60,6 +60,10 @@ pub struct Palette {
     #[serde(default = "unset_color")]
     pub marker: Color32,
     pub nail: Color32,
+    /// Copper tracks of the side being viewed. Unset like the reading
+    /// colours above.
+    #[serde(default = "unset_color")]
+    pub track: Color32,
     pub via: Color32,
     pub drill: Color32,
     pub silk: Color32,
@@ -108,6 +112,7 @@ impl Palette {
             marker: Color32::from_rgb(240, 90, 230),
             // Violet: apart from the cyan of a selected net, and a diamond.
             nail: Color32::from_rgb(186, 150, 255),
+            track: Color32::from_rgb(54, 96, 70),
             via: Color32::from_rgb(170, 140, 70),
             drill: Color32::from_rgb(10, 10, 12),
             silk: Color32::from_rgba_unmultiplied(235, 235, 225, 200),
@@ -145,6 +150,7 @@ impl Palette {
             reading_bad: Color32::from_rgb(200, 30, 58),
             marker: Color32::from_rgb(176, 20, 170),
             nail: Color32::from_rgb(124, 72, 200),
+            track: Color32::from_rgb(150, 192, 152),
             via: Color32::from_rgb(150, 115, 30),
             drill: Color32::from_rgb(250, 250, 250),
             silk: Color32::from_rgba_unmultiplied(30, 30, 40, 200),
@@ -169,6 +175,7 @@ impl Palette {
             pin_ground: Color32::from_rgb(120, 122, 100),
             pin_nc: Color32::from_rgb(90, 92, 80),
             silk: Color32::from_rgba_unmultiplied(240, 232, 200, 200),
+            track: Color32::from_rgb(96, 104, 56),
             via: Color32::from_rgb(160, 130, 70),
             ..Palette::dark()
         }
@@ -193,6 +200,7 @@ impl Palette {
             text: Color32::WHITE,
             pin_text: Color32::BLACK,
             silk: Color32::from_rgba_unmultiplied(200, 200, 200, 160),
+            track: Color32::from_rgb(0, 72, 96),
             via: Color32::from_rgb(120, 120, 0),
             grid_minor: Color32::from_rgba_unmultiplied(0, 255, 0, 18),
             grid_major: Color32::from_rgba_unmultiplied(0, 255, 0, 40),
@@ -339,6 +347,14 @@ pub fn draw_board(
         painter.circle_stroke(o, 5.0, s);
     }
 
+    // Copper tracks under the parts; the selected net's come later, lit.
+    let lit = lit_nets(scene, settings, hl, pal);
+    if layers.tracks {
+        crate::tracks::draw_board_tracks(&painter, xf, scene, settings, pal, visible, |n| {
+            n.is_some() && lit.iter().any(|&(l, _)| Some(l) == n)
+        });
+    }
+
     // Each part's opacity, or None when hidden. Worked out once here, not
     // for every pin.
     let rules = settings.hide_rules();
@@ -450,6 +466,10 @@ pub fn draw_board(
             &part_state,
         );
         text.flush(&painter);
+    }
+    if !lit.is_empty() {
+        let glow = settings.trace.glow && is_dark(pal.background);
+        crate::tracks::draw_lit_tracks(&painter, xf, scene, &lit, pal.background, glow, visible);
     }
     if layers.vias {
         draw_vias(&painter, xf, scene, settings, hl, pal, visible);
@@ -650,6 +670,28 @@ pub fn draw_board(
         draw_part_label(&mut text, xf, scene, settings, pal, id, alpha);
     }
     text.flush(&painter);
+}
+
+/// Nets whose copper tracks are lit, with their colours: the selected net
+/// and the nets traced from it. Ground and not-connected nets are left
+/// out, as they are from net lines: they would light the whole board.
+fn lit_nets(
+    scene: &Scene,
+    settings: &Settings,
+    hl: &Highlight<'_>,
+    pal: &Palette,
+) -> Vec<(NetId, Color32)> {
+    let Some(net) = hl.net.filter(|_| settings.trace.lit_tracks) else {
+        return Vec::new();
+    };
+    if scene.board.tracks.is_empty() || scene.ground[net.index()] || scene.nc[net.index()] {
+        return Vec::new();
+    }
+    let mut out = vec![(net, selected_net_color(settings, pal))];
+    if let Some(t) = hl.trace {
+        out.extend(t.colors.iter().map(|(&n, &c)| (n, c)));
+    }
+    out
 }
 
 /// Lines joining the pads of the selected net and of the nets traced from
@@ -1616,6 +1658,7 @@ impl Palette {
             (&mut self.reading_off, base.reading_off),
             (&mut self.reading_bad, base.reading_bad),
             (&mut self.marker, base.marker),
+            (&mut self.track, base.track),
         ] {
             if *c == unset_color() {
                 *c = b;

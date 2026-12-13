@@ -21,7 +21,8 @@
 use std::collections::{HashMap, HashSet};
 
 use freebv_core::{
-    BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind, ViaSpec,
+    BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind,
+    TrackSpec, ViaSpec,
 };
 
 use crate::geom::{arc_from, segments, MM};
@@ -177,6 +178,8 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
     let mut outline: Vec<(Point, Point)> = Vec::new();
     let mut design_outline: Vec<(Point, Point)> = Vec::new();
     let mut silk: Vec<(Side, Vec<Point>)> = Vec::new();
+    // (layer name, path, width, net)
+    let mut etch: Vec<(String, Vec<Point>, f64, Option<String>)> = Vec::new();
 
     let mut note_part = |parts: &mut HashMap<String, PartData>, refdes: &str| {
         if !parts.contains_key(refdes) {
@@ -313,6 +316,29 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
             continue;
         }
 
+        // Copper tracks. `SHAPE` records are pour outlines, not tracks.
+        if r.get("CLASS") == Some("ETCH")
+            && refdes.is_none()
+            && !matches!(r.get("GRAPHIC_DATA_10"), Some(k) if k != "CONNECT")
+        {
+            let (Some(layer), Some(path)) = (r.get("SUBCLASS"), graphic_path(&r, scale)) else {
+                continue;
+            };
+            let width = match r.get("GRAPHIC_DATA_NAME") {
+                Some("LINE") => r.num("GRAPHIC_DATA_5"),
+                Some("ARC") => r.num("GRAPHIC_DATA_8"),
+                _ => continue,
+            };
+            let width = width.unwrap_or(0.0).max(0.0) * scale;
+            etch.push((
+                layer.to_owned(),
+                path,
+                width,
+                r.get("NET_NAME").map(str::to_owned),
+            ));
+            continue;
+        }
+
         // Board graphics.
         if r.get("CLASS") == Some("BOARD GEOMETRY") && refdes.is_none() {
             let Some(path) = graphic_path(&r, scale) else {
@@ -339,6 +365,21 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
     };
     for path in crate::bvr::chain_segments(edges) {
         b.add_outline_path(path);
+    }
+    for (layer, path, width, net) in etch {
+        let at = conductors.iter().position(|l| *l == layer);
+        let layer = match (at, layer.as_str()) {
+            (Some(0), _) | (None, "TOP") => CopperLayer::Top,
+            (Some(i), _) if i + 1 == conductors.len() => CopperLayer::Bottom,
+            (None, "BOTTOM") => CopperLayer::Bottom,
+            (Some(i), _) => CopperLayer::Inner(i as u16),
+            (None, _) => continue,
+        };
+        for w in path.windows(2) {
+            let mut spec = TrackSpec::new(w[0], w[1], width, layer);
+            spec.net = net.clone();
+            b.add_track(spec);
+        }
     }
 
     let mut by_part: HashMap<&str, Vec<&(String, String)>> = HashMap::new();

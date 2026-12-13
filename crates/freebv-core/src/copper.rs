@@ -1,0 +1,69 @@
+//! Copper tracks (traces) between pads and vias.
+
+use crate::{NetId, Point, Side};
+
+/// Which copper layer a track is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum CopperLayer {
+    Top,
+    Bottom,
+    /// An inner layer, numbered from the top as the file numbers it
+    /// (the first inner layer is usually 1 or 2).
+    Inner(u16),
+}
+
+impl CopperLayer {
+    /// The side a track on this layer is seen from. Inner layers count as
+    /// `Both`: they are inside the board, under either side.
+    pub fn side(self) -> Side {
+        match self {
+            CopperLayer::Top => Side::Top,
+            CopperLayer::Bottom => Side::Bottom,
+            CopperLayer::Inner(_) => Side::Both,
+        }
+    }
+
+    pub fn is_inner(self) -> bool {
+        matches!(self, CopperLayer::Inner(_))
+    }
+}
+
+/// One straight piece of copper track. Arcs in the file come as several
+/// short pieces.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Track {
+    pub start: Point,
+    pub end: Point,
+    /// Width in mils. `0` means "thinnest visible line".
+    pub width: f64,
+    pub layer: CopperLayer,
+    pub net: Option<NetId>,
+}
+
+/// Everything about a track piece, for [`crate::BoardBuilder::add_track`].
+#[derive(Debug, Clone)]
+pub struct TrackSpec {
+    pub start: Point,
+    pub end: Point,
+    pub width: f64,
+    pub layer: CopperLayer,
+    /// Net name; "no connection" names leave the track unconnected.
+    pub net: Option<String>,
+}
+
+impl TrackSpec {
+    pub fn new(start: Point, end: Point, width: f64, layer: CopperLayer) -> Self {
+        TrackSpec {
+            start,
+            end,
+            width,
+            layer,
+            net: None,
+        }
+    }
+
+    pub fn net(mut self, net: impl Into<String>) -> Self {
+        self.net = Some(net.into());
+        self
+    }
+}

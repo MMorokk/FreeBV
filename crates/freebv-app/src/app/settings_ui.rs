@@ -278,6 +278,10 @@ fn navigation_tab(ui: &mut egui::Ui, s: &mut Settings) {
         &mut t.dim_others,
         "Fade pads that are not on the selected net",
     );
+    ui.checkbox(
+        &mut t.lit_tracks,
+        "Light up the net's copper tracks on every layer (files with tracks)",
+    );
 }
 
 /// Settings > Appearance.
@@ -573,7 +577,7 @@ pub(super) fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
     egui::Grid::new("custom-theme")
         .num_columns(4)
         .show(ui, |ui| {
-            let rows: [(&str, &mut Color32); 20] = [
+            let rows: [(&str, &mut Color32); 21] = [
                 ("Background", &mut pal.background),
                 ("Board", &mut pal.board_fill),
                 ("Board outline", &mut pal.board_outline),
@@ -588,6 +592,7 @@ pub(super) fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
                 ("Pin text", &mut pal.pin_text),
                 ("Silkscreen", &mut pal.silk),
                 ("Vias", &mut pal.via),
+                ("Copper tracks", &mut pal.track),
                 ("Test points", &mut pal.nail),
                 ("Readings", &mut pal.reading),
                 ("Reading near reference", &mut pal.reading_good),

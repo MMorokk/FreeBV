@@ -20,7 +20,8 @@
 use std::collections::HashMap;
 
 use freebv_core::{
-    BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind, ViaSpec,
+    BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind,
+    TrackSpec, ViaSpec,
 };
 
 use crate::geom::{arc_sweep, segments, MM};
@@ -483,17 +484,53 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
 
     // Nets: (part, pin) -> net, from *ROUTE* or *NET* signal blocks.
     let mut pin_nets: HashMap<(String, String), String> = HashMap::new();
+    let mut tracks: Vec<TrackSpec> = Vec::new();
     let mut via_list: Vec<(Point, String, String)> = Vec::new();
+    // Copper layers are numbered 1 (top) to MAXIMUMLAYER (bottom).
+    let max_layer = section(&sections, "PCB")
+        .flatten()
+        .find(|l| l.f.first() == Some(&"MAXIMUMLAYER"))
+        .and_then(|l| l.n(1))
+        .filter(|n| *n >= 1.0)
+        .unwrap_or(2.0) as u16;
+    let copper = |n: f64| -> Option<CopperLayer> {
+        let n = n as u16;
+        match n {
+            1 => Some(CopperLayer::Top),
+            n if n == max_layer && n > 1 => Some(CopperLayer::Bottom),
+            n if n > 1 && n < max_layer => Some(CopperLayer::Inner(n - 1)),
+            _ => None,
+        }
+    };
     for name in ["ROUTE", "NET"] {
         for lines in section(&sections, name) {
             let mut net: Option<&str> = None;
+            // The previous corner of the route being read: position, the
+            // layer and width of the segment leaving it, and whether it
+            // is an arc corner.
+            let mut prev: Option<(Point, Option<CopperLayer>, f64, bool)> = None;
             for l in lines {
                 if l.f[0] == "*SIGNAL*" {
                     net = l.f.get(1).copied();
+                    prev = None;
                     continue;
                 }
                 let Some(net) = net else { continue };
                 if num(l.f[0]).is_some() {
+                    if let (true, Some(x), Some(y)) = (name == "ROUTE", l.n(0), l.n(1)) {
+                        // Corner: X Y LAYER WIDTH FLAGS [ARCDIR/VIANAME] ...
+                        // Arcs are left out rather than drawn straight.
+                        let at = Point::new(x * scale, y * scale);
+                        let arc = l.f.iter().skip(5).any(|s| *s == "CW" || *s == "CCW");
+                        if let Some((from, Some(layer), width, false)) = prev {
+                            if !arc && from.distance(at) > 1e-9 {
+                                tracks.push(TrackSpec::new(from, at, width, layer).net(net));
+                            }
+                        }
+                        let layer = l.n(2).and_then(copper);
+                        let width = l.n(3).unwrap_or(0.0).max(0.0) * scale;
+                        prev = Some((at, layer, width, arc));
+                    }
                     // Route corner; a via name marks a via here.
                     if let (Some(x), Some(y)) = (l.n(0), l.n(1)) {
                         if let Some(v) = l.f.iter().skip(4).find(|s| vias.contains_key(**s)) {
@@ -506,6 +543,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     }
                     continue;
                 }
+                prev = None;
                 for tok in &l.f {
                     if tok.starts_with('.') {
                         continue;
@@ -590,6 +628,9 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
             radius: (size > 0.0).then_some(size / 2.0),
             drill: (drill > 0.0).then_some(drill),
         });
+    }
+    for t in tracks {
+        b.add_track(t);
     }
 
     Ok(b.finish())

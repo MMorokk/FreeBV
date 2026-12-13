@@ -249,6 +249,7 @@ impl FreeBv {
                         }
                         ui.checkbox(&mut t.dashed, "Dashed");
                         ui.checkbox(&mut t.dim_others, "Fade other pads");
+                        ui.checkbox(&mut t.lit_tracks, "Light up tracks");
                     });
                     let mut inspector = self.settings.show_info_panel;
                     if ui
@@ -638,6 +639,12 @@ pub(super) fn layers_menu(ui: &mut egui::Ui, l: &mut crate::settings::Layers) {
                 );
             ui.checkbox(&mut l.drills, "Drill holes");
             ui.checkbox(&mut l.vias, "Vias");
+            ui.checkbox(&mut l.tracks, "Copper tracks")
+                .on_hover_text("Tracks of the side in view, when the file has them");
+            ui.add_enabled(
+                l.tracks,
+                egui::Checkbox::new(&mut l.inner_tracks, "Inner layer tracks"),
+            );
             ui.checkbox(&mut l.test_points, "Test points");
             ui.add_space(4.0);
             heading(ui, "Parts");

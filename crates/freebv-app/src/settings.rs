@@ -258,6 +258,10 @@ pub struct Layers {
     /// Drill holes of through-hole pins and vias.
     pub drills: bool,
     pub vias: bool,
+    /// Copper tracks of the side being viewed, when the file has them.
+    pub tracks: bool,
+    /// Tracks on inner layers too, fainter.
+    pub inner_tracks: bool,
     pub silkscreen: bool,
     /// Silkscreen texts other than reference designators (values).
     pub silk_values: bool,
@@ -295,6 +299,8 @@ impl Layers {
             pad_shapes: on,
             drills: on,
             vias: on,
+            tracks: on,
+            inner_tracks: on,
             silkscreen: on,
             silk_values: on,
             grid: on,
@@ -330,6 +336,8 @@ impl Default for Layers {
             pad_shapes: true,
             drills: true,
             vias: true,
+            tracks: false,
+            inner_tracks: false,
             silkscreen: true,
             silk_values: false,
             grid: false,
@@ -639,6 +647,9 @@ pub struct TraceSettings {
     pub pins_match_lines: bool,
     /// Fade pads that are not on the selected or traced nets.
     pub dim_others: bool,
+    /// Light up the copper tracks of the selected and traced nets, on
+    /// every layer, even with the track layer off.
+    pub lit_tracks: bool,
 }
 
 impl Default for TraceSettings {
@@ -658,6 +669,7 @@ impl Default for TraceSettings {
             glow: true,
             pins_match_lines: true,
             dim_others: true,
+            lit_tracks: true,
         }
     }
 }

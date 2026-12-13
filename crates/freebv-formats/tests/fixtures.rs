@@ -554,3 +554,74 @@ fn pin_numbers_run_counter_clockwise() {
         );
     }
 }
+
+/// Copper tracks reach the pads they connect, on the pad's side: checks
+/// track coordinates, units and layer numbering against the parts.
+#[test]
+fn tracks_reach_pins() {
+    use freebv_core::CopperLayer;
+    let cases: &[(&str, Format)] = &[
+        ("kicad/whitequark-example.kicad_pcb", Format::KiCad),
+        ("kicad/meadow-f7-micro.kicad_pcb", Format::KiCad),
+        ("kicad/stackchan-m5-pantilt.kicad_pcb", Format::KiCad),
+        ("eagle/adafruit-aht20.brd", Format::Eagle),
+        ("eagle/blink1_b1a-binary-v5.brd", Format::Eagle),
+        ("easyeda-pro/yuzuki-chameleon.epro", Format::EasyEdaPro),
+        ("hyperlynx/LCRDT-Tester.hyp", Format::HyperLynx),
+        ("hyperlynx/oshw-active-probe-input.hyp", Format::HyperLynx),
+        ("gencad/meadow-f7-micro.cad", Format::GenCad),
+        ("gencad/hexberry-v-20q100.cad", Format::GenCad),
+        ("gencad/flypi.cad", Format::GenCad),
+        ("pads-asc/ClaySight_MK1.asc", Format::Pads),
+        ("pads-asc/LCORE_2.asc", Format::Pads),
+        ("external/CutiePi_V2_3.brd.alg", Format::Allegro),
+        ("external/BeagleBone-AI.brd.alg", Format::Allegro),
+    ];
+    for &(rel, format) in cases {
+        let Some(b) = load(rel, format) else {
+            continue;
+        };
+        assert!(b.tracks.len() > 20, "{rel}: only {} tracks", b.tracks.len());
+        let (mut hit, mut total, mut bottom) = (0, 0, 0);
+        for pin in &b.pins {
+            let Some(net) = pin.net else { continue };
+            let tracks = &b.net(net).tracks;
+            // Ground mostly reaches its pads through pours and planes.
+            if tracks.is_empty() || b.net(net).is_ground() {
+                continue;
+            }
+            total += 1;
+            let reach = pin.shape.as_ref().map_or(10.0, |s| s.extent()) + 1.0;
+            let reaches = tracks.iter().any(|&i| {
+                let t = &b.tracks[i];
+                let layer_ok = match pin.side {
+                    Side::Top => t.layer == CopperLayer::Top,
+                    Side::Bottom => t.layer == CopperLayer::Bottom,
+                    Side::Both => true,
+                };
+                layer_ok
+                    && (t.start.distance(pin.position) <= reach + t.width / 2.0
+                        || t.end.distance(pin.position) <= reach + t.width / 2.0)
+            });
+            if reaches {
+                hit += 1;
+                if pin.side == Side::Bottom {
+                    bottom += 1;
+                }
+            }
+        }
+        // Some pads connect only through pours or planes.
+        assert!(
+            hit * 100 >= total * 70,
+            "{rel}: {hit} of {total} pins reached by a track"
+        );
+        let bottom_pins = b.pins.iter().filter(|p| p.side == Side::Bottom).count();
+        if bottom_pins > 20 {
+            assert!(bottom > 0, "{rel}: no bottom pin reached by a bottom track");
+        }
+        eprintln!(
+            "{rel}: {} tracks, {hit}/{total} pins, {bottom} bottom",
+            b.tracks.len()
+        );
+    }
+}

@@ -17,11 +17,13 @@
 //! the cross references and a fallback outline.
 
 mod builder;
+mod copper;
 mod geometry;
 mod shapes;
 pub mod trace;
 
 pub use builder::{BoardBuilder, PartSpec, PinSpec, ViaSpec};
+pub use copper::{CopperLayer, Track, TrackSpec};
 pub use geometry::{Point, Rect};
 pub use shapes::{circle_points, point_in_polygon, PadShape, Silk, SilkKind, SilkText, Via};
 
@@ -157,6 +159,10 @@ pub struct Net {
     pub nails: Vec<usize>,
     /// Every via on this net, as indices into [`Board::vias`].
     pub vias: Vec<usize>,
+    /// Every copper track piece on this net, as indices into
+    /// [`Board::tracks`].
+    #[serde(default)]
+    pub tracks: Vec<usize>,
 }
 
 impl Net {
@@ -239,6 +245,9 @@ pub struct Board {
     pub vias: Vec<Via>,
     /// Silkscreen artwork, when the format records it.
     pub silkscreen: Vec<Silk>,
+    /// Copper tracks, when the format records them.
+    #[serde(default)]
+    pub tracks: Vec<Track>,
 }
 
 impl Board {
@@ -318,6 +327,7 @@ impl Board {
             nails: self.nails.len(),
             vias: self.vias.len(),
             silkscreen: self.silkscreen.len(),
+            tracks: self.tracks.len(),
             outline_points: self.outline.iter().map(Vec::len).sum(),
         }
     }
@@ -396,6 +406,28 @@ impl Board {
                 }
             }
         }
+        for (i, track) in self.tracks.iter().enumerate() {
+            if let Some(net) = track.net {
+                let n = self
+                    .nets
+                    .get(net.index())
+                    .ok_or(format!("track {i}: bad net"))?;
+                if !n.tracks.contains(&i) {
+                    return Err(format!("track {i} missing from net {}", n.name));
+                }
+            }
+        }
+        for (i, net) in self.nets.iter().enumerate() {
+            for &t in &net.tracks {
+                let track = self
+                    .tracks
+                    .get(t)
+                    .ok_or(format!("net {i}: bad track {t}"))?;
+                if track.net != Some(NetId(i as u32)) {
+                    return Err(format!("net {} lists track {t} of another net", net.name));
+                }
+            }
+        }
         for (i, silk) in self.silkscreen.iter().enumerate() {
             if let Some(part) = silk.part {
                 if part.index() >= self.parts.len() {
@@ -418,6 +450,8 @@ pub struct BoardSummary {
     pub nails: usize,
     pub vias: usize,
     pub silkscreen: usize,
+    #[serde(default)]
+    pub tracks: usize,
     pub outline_points: usize,
 }
 
@@ -439,6 +473,9 @@ impl fmt::Display for BoardSummary {
         }
         if self.silkscreen > 0 {
             write!(f, ", {} silkscreen items", self.silkscreen)?;
+        }
+        if self.tracks > 0 {
+            write!(f, ", {} track pieces", self.tracks)?;
         }
         Ok(())
     }

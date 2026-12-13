@@ -27,8 +27,8 @@
 use std::collections::HashMap;
 
 use freebv_core::{
-    Board, BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind, SilkText,
-    ViaSpec,
+    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk,
+    SilkKind, SilkText, TrackSpec, ViaSpec,
 };
 
 use crate::bvr::chain_segments;
@@ -347,6 +347,11 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
     let mut current_device: Option<String> = None;
     let mut signals: HashMap<(String, String), String> = HashMap::new();
     let mut current_signal: Option<String> = None;
+    // Track widths from `$TRACKS`, and the route's current width and layer.
+    let mut track_widths: HashMap<String, f64> = HashMap::new();
+    let mut route_width = 0.0;
+    let mut route_layer: Option<CopperLayer> = None;
+    let mut tracks: Vec<TrackSpec> = Vec::new();
 
     for (n, line) in numbered_lines(&text) {
         let t = tokenize(line);
@@ -593,6 +598,43 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
             ("ROUTES", "ROUTE") => {
                 current_route = Some(rest_of_line(line, "ROUTE").to_owned());
             }
+            ("TRACKS", "TRACK") => {
+                if let Some(name) = t.get(1) {
+                    track_widths.insert(name.clone(), num(2)? * scale);
+                }
+            }
+            ("ROUTES", "TRACK") => {
+                route_width = t
+                    .get(1)
+                    .and_then(|n| track_widths.get(n))
+                    .copied()
+                    .unwrap_or(0.0);
+            }
+            ("ROUTES", "LAYER") => {
+                let l = t.get(1).map(|s| s.to_ascii_uppercase()).unwrap_or_default();
+                route_layer = match l.as_str() {
+                    "TOP" => Some(CopperLayer::Top),
+                    "BOTTOM" => Some(CopperLayer::Bottom),
+                    _ => l
+                        .strip_prefix("INNER")
+                        .and_then(|n| n.parse().ok())
+                        .map(CopperLayer::Inner),
+                };
+            }
+            ("ROUTES", kind @ ("LINE" | "ARC")) => {
+                if let Some(layer) = route_layer {
+                    let pts = if kind == "ARC" {
+                        arc_points(pt(1)?, pt(3)?, pt(5)?)
+                    } else {
+                        vec![pt(1)?, pt(3)?]
+                    };
+                    for (a, e) in to_segments(&pts) {
+                        let mut spec = TrackSpec::new(a, e, route_width, layer);
+                        spec.net = current_route.clone();
+                        tracks.push(spec);
+                    }
+                }
+            }
             ("ROUTES", "VIA") => vias.push((
                 t.get(1).cloned().unwrap_or_default(),
                 ViaSpec {
@@ -628,6 +670,9 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
     let mut b = BoardBuilder::new();
     for path in chain_segments(board_segments) {
         b.add_outline_path(path);
+    }
+    for t in tracks {
+        b.add_track(t);
     }
 
     // Resolves a pad or padstack name.

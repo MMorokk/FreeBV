@@ -59,6 +59,7 @@ mod settings;
 mod softshot;
 mod theme;
 mod tracing;
+mod tracks;
 mod update;
 mod winsys;
 
