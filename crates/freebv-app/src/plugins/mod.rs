@@ -10,7 +10,10 @@
 //! Until signed packages arrive, plugins load only in developer mode, from
 //! a local folder (`source = "dev:<folder>"` in the settings).
 
+pub mod browse;
+pub mod cli;
 pub mod formats;
+pub mod install;
 mod net;
 pub mod runner;
 pub mod ui;
@@ -61,6 +64,7 @@ pub struct Loaded {
 }
 
 /// The install (consent) screen.
+#[derive(Debug)]
 pub struct Consent {
     pub manifest: Manifest,
     pub folder: PathBuf,
@@ -79,6 +83,18 @@ pub struct Consent {
 pub struct Plugins {
     /// Where plugins keep their own data, one folder each.
     pub data_dir: Option<PathBuf>,
+    /// Where installed packages are unpacked, one folder each.
+    pub pkg_dir: Option<PathBuf>,
+    /// Registries as last fetched.
+    pub catalog: Vec<install::Fetched>,
+    /// Registry fetches and downloads in progress.
+    pub tasks: Vec<install::Task>,
+    /// The package on the install screen.
+    pub pending: Option<install::PendingPackage>,
+    /// Update state of registry plugins, from the last refresh.
+    pub updates: BTreeMap<String, freebv_plugin_host::registry::UpdateState>,
+    /// The registry URL being typed.
+    pub new_registry: String,
     /// By plugin id: what is installed and loaded this session.
     pub loaded: BTreeMap<String, Loaded>,
     pub window: bool,
@@ -156,6 +172,7 @@ impl Plugins {
     pub fn new(store_dir: Option<&Path>) -> Plugins {
         Plugins {
             data_dir: store_dir.map(|d| d.join("plugin-data")),
+            pkg_dir: store_dir.map(|d| d.join("plugins")),
             ..Plugins::default()
         }
     }
@@ -174,11 +191,14 @@ impl Plugins {
         let Some(entry) = s.installed.get(id) else {
             return;
         };
-        let Some(folder) = dev_folder(entry) else {
-            // Packages arrive with the registry; nothing else to load yet.
-            return;
+        let read = match dev_folder(entry) {
+            Some(folder) => read_folder(&folder),
+            None => match &self.pkg_dir {
+                Some(d) => install::read_installed(&d.join(id), entry),
+                None => Err("no place to keep plugins on this computer".into()),
+            },
         };
-        let (manifest, wasm) = match read_folder(&folder) {
+        let (manifest, wasm) = match read {
             Ok(x) => x,
             Err(e) => {
                 self.loaded.insert(id.to_owned(), failed(id, e));
@@ -193,7 +213,7 @@ impl Plugins {
         };
         if l.manifest.id != id {
             l.error = Some(format!("plugin.toml now says id {:?}", l.manifest.id));
-        } else if !s.developer_mode {
+        } else if !s.developer_mode && dev_folder(entry).is_some() {
             l.error = Some("Unsigned: runs only in developer mode".into());
         } else if !entry.enabled {
             l.error = None;

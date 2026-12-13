@@ -123,7 +123,8 @@ fn register(args: &[String]) -> Result<(), String> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  freebv [board file] [pdf file]\n  freebv info <file>...\n  freebv convert <input> <output.bvr>\n  freebv --register-file-types [--pdf] [ext...]\n  freebv --unregister-file-types"
+        "usage:\n  freebv [board file] [pdf file]\n  freebv info <file>...\n  freebv convert <input> <output.bvr>\n  freebv --register-file-types [--pdf] [ext...]\n  freebv --unregister-file-types\n{}",
+        plugins::cli::USAGE
     );
     ExitCode::from(2)
 }
@@ -198,7 +199,7 @@ fn main() -> ExitCode {
         .collect();
     let viewer = match args.first().map(String::as_str) {
         None => true,
-        Some(f) => !matches!(f, "info" | "convert" | "help") && !f.starts_with('-'),
+        Some(f) => !matches!(f, "info" | "convert" | "plugin" | "help") && !f.starts_with('-'),
     };
     if !viewer {
         freebv_os::attach_parent_console();
@@ -219,13 +220,14 @@ fn main() -> ExitCode {
             }
         }
         Some("convert") if args.len() == 3 => convert(Path::new(&args[1]), Path::new(&args[2])),
+        Some("plugin") => plugins::cli::run(&args[1..]),
         Some("--register-file-types") => register(&args[1..]),
         Some("--unregister-file-types") if args.len() == 1 => {
             assoc::unregister().map(|m| println!("{m}"))
         }
         None => return run_viewer(Vec::new()),
         Some("-h" | "--help" | "help") => return usage(),
-        Some(f) if !matches!(f, "info" | "convert") && !f.starts_with('-') => {
+        Some(f) if !matches!(f, "info" | "convert" | "plugin") && !f.starts_with('-') => {
             return run_viewer(args.iter().map(PathBuf::from).collect())
         }
         _ => return usage(),

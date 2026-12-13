@@ -20,8 +20,13 @@ fn plugin_folder(dir: &str, wasm: &str) -> Option<PathBuf> {
         eprintln!("skipping: plugins not built");
         return None;
     }
-    let folder =
-        std::env::temp_dir().join(format!("freebv-app-plugin-{}-{wasm}", std::process::id()));
+    // One folder per call: tests run in parallel and remove their folders.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!(
+        "freebv-app-plugin-{}-{n}-{wasm}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::copy(
         root.join("plugins").join(dir).join("plugin.toml"),
@@ -137,5 +142,48 @@ fn format_and_viewer_plugins_in_the_app() {
     assert!(!app.panels.list().any(|(id, _, _)| id.starts_with("hello/")));
     assert!(app.commands.get("hello/count").is_none());
     std::fs::remove_dir_all(&pinlist).ok();
+    std::fs::remove_dir_all(&hello).ok();
+}
+
+#[test]
+fn signed_package_installs_and_runs_without_developer_mode() {
+    let Some(hello) = plugin_folder("examples/hello", "hello.wasm") else {
+        return;
+    };
+    let (sk, pk) = freebv_plugin_host::package::generate_key().unwrap();
+    let text = std::fs::read_to_string(hello.join("plugin.toml")).unwrap();
+    let wasm = std::fs::read(hello.join("hello.wasm")).unwrap();
+    let bytes = freebv_plugin_host::package::pack(&text, &wasm, &sk).unwrap();
+    let file = hello.join("hello-0.1.0.fbvp");
+    std::fs::write(&file, bytes).unwrap();
+
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.plugins.pkg_dir = Some(hello.join("installed"));
+    app.install_file_for_test(&file);
+    let c = app.plugins.consent.as_ref().expect("install screen");
+    assert!(c.signature.contains("check this key"), "{}", c.signature);
+    app.plugin_action_install_for_test(&ctx);
+    assert_eq!(app.settings.plugins.installed["hello"].key, pk);
+    assert!(!app.settings.plugins.developer_mode);
+    frames(&mut app, &ctx, |a| {
+        a.panels.list().any(|(id, _, _)| id == "hello/parts")
+    });
+
+    // Tampering with the installed copy stops it from loading next time.
+    std::fs::write(
+        hello.join("installed/hello/hello.wasm"),
+        b"\0asm\x0d\0\x01\0",
+    )
+    .unwrap();
+    app.start_plugins(&ctx);
+    let err = app.plugins.loaded["hello"]
+        .error
+        .clone()
+        .unwrap_or_default();
+    assert!(err.contains("changed on disk"), "{err}");
     std::fs::remove_dir_all(&hello).ok();
 }

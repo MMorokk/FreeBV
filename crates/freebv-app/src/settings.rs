@@ -450,13 +450,25 @@ pub struct Settings {
 }
 
 /// Plugin state kept in the settings file.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PluginSettings {
     /// Allows unsigned plugins from a local folder (shown with a banner).
     pub developer_mode: bool,
     /// By plugin id.
     pub installed: std::collections::BTreeMap<String, PluginEntry>,
+    /// Registry index URLs, the official one first.
+    pub registries: Vec<String>,
+}
+
+impl Default for PluginSettings {
+    fn default() -> Self {
+        PluginSettings {
+            developer_mode: false,
+            installed: Default::default(),
+            registries: vec![freebv_plugin_host::registry::OFFICIAL.to_owned()],
+        }
+    }
 }
 
 /// One installed plugin.
