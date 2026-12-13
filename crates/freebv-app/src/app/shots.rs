@@ -1546,6 +1546,8 @@ fn ui_symbols_have_glyphs() {
         include_str!("../search.rs"),
         include_str!("../servers_ui.rs"),
         include_str!("../server_ai_admin.rs"),
+        include_str!("../server_plugins.rs"),
+        include_str!("../server_plugins_admin.rs"),
         include_str!("../ai/server.rs"),
         include_str!("../ai/ui.rs"),
         include_str!("../server_blocked.rs"),

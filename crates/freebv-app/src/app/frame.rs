@@ -81,6 +81,7 @@ impl FreeBv {
             .window(&ctx, self.headless, board_path.as_deref(), &mut lib_acts);
         self.actions.extend(lib_acts);
         self.servers.window(&ctx);
+        self.server_plugin_requests(&ctx);
         if std::mem::take(&mut self.servers.want_browser) {
             self.panels.set_open(crate::server_browser::PANEL_ID, true);
         }

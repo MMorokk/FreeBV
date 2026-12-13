@@ -270,6 +270,12 @@ pub struct ServersUi {
     pub sync_now: Vec<SavedServer>,
     /// The user asked for the Browse servers window; taken by the app.
     pub want_browser: bool,
+    /// Installed plugins (id, version), kept up to date by the app.
+    pub installed_plugins: std::collections::BTreeMap<String, String>,
+    /// A plugin the user wants from a server; taken by the app.
+    pub want_plugin: Option<(SavedServer, freebv_client::api::info::PluginRef)>,
+    /// Servers taken off the list; the app removes their plugins.
+    pub removed: Vec<String>,
 }
 
 /// What the page of a signed-in server shows.
@@ -895,6 +901,11 @@ impl ServersUi {
                     }
                 });
             }
+            if let Some(p) =
+                crate::server_plugins::plugins_ui(ui, &i.plugins, &self.installed_plugins)
+            {
+                self.want_plugin = Some((s.clone(), p));
+            }
         }
         if let Some(n) = &self.notice {
             ui.add_space(4.0);
@@ -957,6 +968,7 @@ impl ServersUi {
                 if ui.button("Remove").clicked() {
                     if let Some(i) = self.selected.take() {
                         let s = self.list.servers.remove(i);
+                        self.removed.push(s.address.clone());
                         if s.token.is_some() {
                             if let Ok(mut c) = s.client() {
                                 // Best effort: end the session on the server too.

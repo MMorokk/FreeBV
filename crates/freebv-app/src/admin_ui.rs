@@ -32,6 +32,7 @@ pub enum Tab {
     Submissions,
     Blocked,
     Ai,
+    Plugins,
     Storage,
     Audit,
 }
@@ -47,6 +48,7 @@ impl Tab {
             Tab::Submissions => "Submissions",
             Tab::Blocked => "Blocked files",
             Tab::Ai => "AI",
+            Tab::Plugins => "Plugins",
             Tab::Storage => "Storage",
             Tab::Audit => "Audit log",
         }
@@ -129,6 +131,7 @@ pub struct AdminUi {
     review: crate::server_submissions::Submissions,
     blocked: crate::server_blocked::Blocked,
     ai: crate::server_ai_admin::AiAdminTab,
+    plugins: crate::server_plugins_admin::PluginsTab,
 }
 
 #[derive(Default)]
@@ -232,6 +235,9 @@ impl AdminUi {
         if has(builtin::AI_ADMIN) || has(builtin::AI_MODERATE) {
             v.push(Tab::Ai);
         }
+        if has(builtin::MANAGE_PLUGINS) {
+            v.push(Tab::Plugins);
+        }
         if has(builtin::MANAGE_STORAGE) {
             v.push(Tab::Storage);
         }
@@ -293,6 +299,7 @@ impl AdminUi {
             Tab::Submissions => self.review.reset(),
             Tab::Blocked => self.blocked.reset(),
             Tab::Ai => self.ai.reset(),
+            Tab::Plugins => self.plugins.reset(),
             Tab::Audit => self.run(ctx, server, |c| {
                 Reply::Audit(c.audit(None, AUDIT_PAGE).map(|v| (v, false)))
             }),
@@ -485,6 +492,13 @@ impl AdminUi {
                         let admin = self.can(builtin::AI_ADMIN);
                         self.ai.ui(ui, server, admin);
                         if self.ai.take_needs_code() {
+                            self.need_code = true;
+                            self.loaded = None;
+                        }
+                    }
+                    Tab::Plugins => {
+                        self.plugins.ui(ui, server);
+                        if self.plugins.take_needs_code() {
                             self.need_code = true;
                             self.loaded = None;
                         }
@@ -1644,6 +1658,7 @@ fn permission_text(p: &str) -> String {
         builtin::AI_USE => "Use AI help paid for by this server",
         builtin::AI_MODERATE => "Block people from AI help and give or take their credits",
         builtin::AI_ADMIN => "Change AI help settings and the server's API key",
+        builtin::MANAGE_PLUGINS => "Install, set up and remove plugins",
         other => return other.to_owned(),
     };
     s.to_owned()
@@ -1681,6 +1696,7 @@ mod tests {
                 Tab::Submissions,
                 Tab::Blocked,
                 Tab::Ai,
+                Tab::Plugins,
                 Tab::Storage,
                 Tab::Audit
             ]

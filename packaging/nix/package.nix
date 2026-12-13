@@ -50,6 +50,9 @@ rustPlatform.buildRustPackage {
       (root + "/packaging")
       # WIT files the plugin host compiles its bindings from.
       (root + "/wit")
+      # The plugin template `freebv plugin new` writes out.
+      (root + "/plugins/template/src")
+      (root + "/plugins/template/plugin.toml")
     ];
   };
 

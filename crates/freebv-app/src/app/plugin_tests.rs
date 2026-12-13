@@ -5,6 +5,10 @@
 use super::*;
 use crate::settings::PluginEntry;
 
+/// Plugin formats live in one process-wide registry, so tests that start
+/// plugins take turns.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn plugin_folder(dir: &str, wasm: &str) -> Option<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let built = std::env::var_os("FREEBV_TEST_PLUGINS")
@@ -80,6 +84,7 @@ impl RawInputFor {
 
 #[test]
 fn format_and_viewer_plugins_in_the_app() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (Some(pinlist), Some(hello)) = (
         plugin_folder("examples/pinlist", "pinlist.wasm"),
         plugin_folder("examples/hello", "hello.wasm"),
@@ -147,6 +152,7 @@ fn format_and_viewer_plugins_in_the_app() {
 
 #[test]
 fn signed_package_installs_and_runs_without_developer_mode() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let Some(hello) = plugin_folder("examples/hello", "hello.wasm") else {
         return;
     };

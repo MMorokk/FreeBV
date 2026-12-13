@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
+use freebv_client::api::info::PluginRef;
 use freebv_plugin_host::package::{key_id, sha256_hex, verify, Package, MAX_PACKAGE};
 use freebv_plugin_host::registry::{Entry, Index, Version, MAX_INDEX};
 use freebv_plugin_host::{Kind, Manifest};
@@ -18,6 +19,9 @@ use super::{Consent, Plugins};
 pub const REGISTRY_PREFIX: &str = "registry:";
 /// Settings `source` of plugins installed from a `.fbvp` file.
 pub const FILE_SOURCE: &str = "file";
+/// Settings `source` of plugins a server asked for: `server:<address>`.
+/// Removing the server from the list removes them.
+pub const SERVER_PREFIX: &str = "server:";
 
 /// A registry as last fetched.
 pub struct Fetched {
@@ -48,6 +52,13 @@ pub enum Done {
         version: Box<Version>,
         result: Result<Vec<u8>, String>,
         auto: bool,
+    },
+    /// A package a server offers, downloaded from that server.
+    ServerPackage {
+        address: String,
+        server_name: String,
+        plugin: Box<PluginRef>,
+        result: Result<Vec<u8>, String>,
     },
 }
 
@@ -123,6 +134,80 @@ pub fn download(
         ctx.request_repaint();
     });
     rx
+}
+
+/// Downloads a plugin a server offers, checked against the hash its
+/// info gave.
+pub fn download_from_server(
+    server: &crate::servers_ui::SavedServer,
+    plugin: PluginRef,
+    ctx: egui::Context,
+) -> Task {
+    let (tx, rx) = channel();
+    let client = server.client();
+    let address = server.address.clone();
+    let server_name = if server.name.is_empty() {
+        server.address.clone()
+    } else {
+        server.name.clone()
+    };
+    std::thread::spawn(move || {
+        let result = client
+            .and_then(|c| c.plugin_package(&plugin.id, &plugin.hash))
+            .map_err(|e| crate::servers_ui::describe(&e));
+        let _ = tx.send(Done::ServerPackage {
+            address,
+            server_name,
+            plugin: Box::new(plugin),
+            result,
+        });
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// A package a server offers: hash, id, version and key match the server's
+/// info. The install screen says which server asked for it; the server
+/// grants nothing.
+pub fn from_server(
+    bytes: &[u8],
+    address: &str,
+    server_name: &str,
+    r: &PluginRef,
+    s: &PluginSettings,
+) -> Result<(Consent, PendingPackage), String> {
+    if sha256_hex(bytes) != r.hash.to_ascii_lowercase() {
+        return Err(format!(
+            "the download of {} does not match the server's list",
+            r.name
+        ));
+    }
+    let p = Package::read(bytes).map_err(|e| e.to_string())?;
+    if p.manifest.id != r.id || p.manifest.version != r.version {
+        return Err("the package is not the plugin the server lists".into());
+    }
+    if !Plugins::runs_here(p.manifest.kind) {
+        return Err(format!(
+            "{} runs on the server, not in FreeBV",
+            p.manifest.name
+        ));
+    }
+    p.verify(&r.key).map_err(|e| e.to_string())?;
+    against_installed(&p, &r.key, s)?;
+    let signature = format!(
+        "Signed by {} (key {}), offered by the server {server_name}",
+        p.manifest.publisher,
+        key_id(&r.key)
+    );
+    let (mut c, pending) = consent(
+        p,
+        format!("{SERVER_PREFIX}{address}"),
+        r.key.clone(),
+        signature,
+        s,
+    );
+    c.requested_by = format!("the server {server_name}");
+    Ok((c, pending))
 }
 
 /// Checks a package against what is installed: same key as pinned, and
@@ -417,5 +502,45 @@ mod tests {
         assert!(from_registry(&other, "https://r", "Test", &entry, &v2, &s)
             .unwrap_err()
             .contains("signature"));
+    }
+
+    #[test]
+    fn server_offers_are_checked_against_its_list() {
+        let (sk, pk) = freebv_plugin_host::package::generate_key().unwrap();
+        let s = PluginSettings::default();
+        let bytes = pkg("1.0.0", &sk);
+        let r = PluginRef {
+            id: "demo".into(),
+            version: "1.0.0".into(),
+            hash: sha256_hex(&bytes),
+            required: true,
+            name: "Demo".into(),
+            kind: "viewer".into(),
+            key: pk.clone(),
+            source: String::new(),
+            permissions: Vec::new(),
+        };
+        let (c, p) = from_server(&bytes, "https://srv.example:8443", "Shop", &r, &s).unwrap();
+        assert_eq!(c.requested_by, "the server Shop");
+        assert_eq!(p.source, "server:https://srv.example:8443");
+        // Network still starts unticked: the server grants nothing.
+        assert_eq!(c.ticks.iter().filter(|(_, on)| *on).count(), 1);
+
+        let wrong_hash = PluginRef {
+            hash: "00".repeat(32),
+            ..r.clone()
+        };
+        assert!(from_server(&bytes, "a", "Shop", &wrong_hash, &s).is_err());
+        let (_, other) = freebv_plugin_host::package::generate_key().unwrap();
+        let wrong_key = PluginRef {
+            key: other,
+            ..r.clone()
+        };
+        assert!(from_server(&bytes, "a", "Shop", &wrong_key, &s).is_err());
+        let wrong_version = PluginRef {
+            version: "1.0.1".into(),
+            ..r
+        };
+        assert!(from_server(&bytes, "a", "Shop", &wrong_version, &s).is_err());
     }
 }

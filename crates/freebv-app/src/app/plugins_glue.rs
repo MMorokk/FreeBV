@@ -96,6 +96,53 @@ impl FreeBv {
                         Err(e) => self.plugins.notice = Some(e),
                     }
                 }
+                install::Done::ServerPackage {
+                    address,
+                    server_name,
+                    plugin,
+                    result,
+                } => {
+                    let r = result.and_then(|bytes| {
+                        install::from_server(
+                            &bytes,
+                            &address,
+                            &server_name,
+                            &plugin,
+                            &self.settings.plugins,
+                        )
+                    });
+                    match r {
+                        Ok((c, pending)) => {
+                            self.plugins.consent = Some(c);
+                            self.plugins.pending = Some(pending);
+                            self.plugins.notice = None;
+                        }
+                        Err(e) => self.plugins.notice = Some(e),
+                    }
+                    self.plugins.window = true;
+                }
+            }
+        }
+    }
+
+    /// Plugins the Servers window asked for, and plugins of servers taken
+    /// off the list (they go with the server).
+    pub(super) fn server_plugin_requests(&mut self, ctx: &egui::Context) {
+        self.servers.installed_plugins = (self.settings.plugins.installed.iter())
+            .map(|(id, e)| (id.clone(), e.version.clone()))
+            .collect();
+        if let Some((server, plugin)) = self.servers.want_plugin.take() {
+            let t = install::download_from_server(&server, plugin, ctx.clone());
+            self.plugins.tasks.push(t);
+        }
+        for address in std::mem::take(&mut self.servers.removed) {
+            let source = format!("{}{address}", install::SERVER_PREFIX);
+            let ids: Vec<String> = (self.settings.plugins.installed.iter())
+                .filter(|(_, e)| e.source == source)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                self.plugin_action(ctx, PluginAction::Uninstall(id));
             }
         }
     }
