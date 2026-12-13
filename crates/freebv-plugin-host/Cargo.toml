@@ -12,6 +12,12 @@ authors.workspace = true
 
 [dependencies]
 freebv-core.workspace = true
+# Signs and checks .fbvp packages (Ed25519 keys, as the minisign tool makes).
+minisign = { version = "0.11", default-features = false }
+serde_json = "1"
+# .fbvp packages are tar + zstd, like .fbvpack.
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 thiserror.workspace = true

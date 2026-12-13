@@ -6,9 +6,8 @@ plugins. Everything a plugin can do is a host call, and every host call
 checks a permission the user granted. Native plugins (`.dll`, `.so`,
 scripts) are not supported and never will be.
 
-> Status: API `0.1`, unstable until FreeBV 1.0. The app runs plugins from
-> a local folder in developer mode; signed packages, the registry and
-> server plugins follow.
+> Status: API `0.1`, unstable until FreeBV 1.0. Signed packages, registries
+> and developer-mode folders work in the app; server plugins follow.
 
 ## Try one
 
@@ -118,6 +117,49 @@ instance (its in-memory state is lost); after three faults it is turned
 off until FreeBV loads it again. Plugin UI is drawn by FreeBV from
 declarative widgets inside a frame that names the plugin; a plugin cannot
 open windows or dialogs, and its overlay colours are theme roles, not RGB.
+
+## Sign and publish
+
+Every plugin outside developer mode is a signed `.fbvp` package: a
+tar + zstd archive with `plugin.toml` (carrying the component's
+`sha256`), the component, `plugin.sig` (a minisign Ed25519 signature of
+`plugin.toml`) and `plugin.pub` (your public key).
+
+```sh
+freebv plugin keygen ~/.freebv-keys          # once; keep plugin.key private
+cargo build --release --target wasm32-unknown-unknown
+freebv plugin pack . ~/.freebv-keys/plugin.key   # writes <id>-<version>.fbvp, prints its sha256
+```
+
+FreeBV pins your key on first install, like SSH. A later version signed
+by another key is refused, and so is an older version than the one
+installed. Users can install a `.fbvp` with **Install from file…**; the
+install screen shows your key id so they can check it with you.
+
+### Registries
+
+A registry is a git repository with an `index.json`, read over HTTPS
+(the official one is `MMorokk/FreeBV-plugins`). Users can add others in
+the Plugins window. Each entry pins the publisher key and each version's
+package hash:
+
+```json
+{ "registry": 1, "name": "FreeBV plugins",
+  "plugins": [ { "id": "hello", "name": "Hello board", "publisher": "You",
+    "key": "<contents of plugin.pub>", "source": "https://github.com/you/hello",
+    "description": "...", "kind": "viewer",
+    "versions": [ { "version": "0.1.0", "api": "0.1",
+      "url": "https://github.com/you/hello/releases/download/v0.1.0/hello-0.1.0.fbvp",
+      "sha256": "<printed by freebv plugin pack>",
+      "permissions": ["board.read", "ui.panel"], "revoked": null } ] } ] }
+```
+
+A download must match the listed hash, id, version and key. Updates are
+never silent: a version asking for nothing new is one click (or
+automatic, if the user ticks **Update on its own**); one asking for more
+shows the install screen again. Setting `revoked` to a reason turns that
+version off for everyone on their next refresh. Entries that fail a
+check are left out with a note; they never hide the rest of the index.
 
 ## Testing the host
 

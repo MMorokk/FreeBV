@@ -16,13 +16,16 @@ mod board;
 mod engine;
 mod format;
 mod manifest;
+pub mod package;
 mod permission;
+pub mod registry;
 mod storage;
 mod viewer;
 
 pub use engine::{compile, componentize, engine, is_component, Limits};
 pub use format::FormatPlugin;
 pub use manifest::{valid_id, FormatDecl, Kind, Manifest, ManifestError, API_VERSIONS};
+pub use package::Package;
 pub use permission::{valid_host, Grants, Permission, Risk};
 pub use storage::{Storage, DEFAULT_CAP};
 pub use viewer::{

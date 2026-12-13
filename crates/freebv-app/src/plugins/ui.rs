@@ -21,6 +21,16 @@ pub enum PluginAction {
     RemoveData(String),
     Install,
     CancelInstall,
+    /// Pick a `.fbvp` file and install it.
+    InstallFile,
+    RefreshRegistries,
+    /// Registry URL and plugin id.
+    InstallFromRegistry(String, String),
+    /// Update to the registry's latest (consent first if it asks for more).
+    Update(String),
+    AutoUpdate(String, bool),
+    AddRegistry(String),
+    RemoveRegistry(String),
 }
 
 fn risk_text(r: Risk) -> &'static str {
@@ -90,15 +100,24 @@ pub fn window(
             ui.label(
                 RichText::new(
                     "Plugins run in a sandbox and can only do what you allow below. \
-                     Signed plugins from the registry are coming; for now plugins load \
-                     from a folder in developer mode.",
+                     Install signed plugins from a registry or a .fbvp file; developer \
+                     mode also runs unsigned ones from a folder.",
                 )
                 .small()
                 .weak(),
             );
-            if s.developer_mode && ui.button("Load plugin folder…").clicked() {
-                out.push(PluginAction::LoadFolder);
-            }
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Install from file…")
+                    .on_hover_text("A signed .fbvp package")
+                    .clicked()
+                {
+                    out.push(PluginAction::InstallFile);
+                }
+                if s.developer_mode && ui.button("Load plugin folder…").clicked() {
+                    out.push(PluginAction::LoadFolder);
+                }
+            });
             if let Some(n) = &p.notice {
                 ui.label(RichText::new(n).color(theme.danger));
             }
@@ -113,6 +132,14 @@ pub fn window(
                         plugin_ui(ui, p, s, id, entry, &theme, out);
                         ui.separator();
                     }
+                    super::browse::browse_ui(
+                        ui,
+                        &p.catalog,
+                        !p.tasks.is_empty(),
+                        s,
+                        &mut p.new_registry,
+                        out,
+                    );
                 });
         });
     p.window = open;
@@ -152,6 +179,20 @@ fn plugin_ui(
         if !m.description.is_empty() {
             ui.label(RichText::new(&m.description).small().weak());
         }
+    }
+    if !entry.key.is_empty() {
+        let from = match Plugins::registry_of(entry) {
+            Some(url) => format!("from {url}"),
+            None => "installed from a file".into(),
+        };
+        ui.label(
+            RichText::new(format!(
+                "Signed (key {}), {from}",
+                freebv_plugin_host::package::key_id(&entry.key)
+            ))
+            .small()
+            .weak(),
+        );
     }
     if let Some(f) = dev_folder(entry) {
         ui.label(
@@ -216,6 +257,50 @@ fn plugin_ui(
                     }
                 });
         }
+    }
+    if Plugins::registry_of(entry).is_some() {
+        ui.horizontal(|ui| {
+            if let Some(u) = p.updates.get(id) {
+                use freebv_plugin_host::registry::UpdateState;
+                match u {
+                    UpdateState::Update(v) => {
+                        if ui
+                            .small_button(format!("Update to {}", v.version))
+                            .clicked()
+                        {
+                            out.push(PluginAction::Update(id.to_owned()));
+                        }
+                    }
+                    UpdateState::NeedsConsent(v, new) => {
+                        if ui
+                            .small_button(format!("Update to {}…", v.version))
+                            .on_hover_text(format!("Asks for more: {}", new.join(", ")))
+                            .clicked()
+                        {
+                            out.push(PluginAction::Update(id.to_owned()));
+                        }
+                    }
+                    UpdateState::Revoked(why) => {
+                        ui.label(
+                            RichText::new(format!("Pulled from the registry: {why}"))
+                                .small()
+                                .color(theme.danger),
+                        );
+                    }
+                    UpdateState::UpToDate => {
+                        ui.label(RichText::new("Up to date").small().weak());
+                    }
+                }
+            }
+            let mut auto = entry.auto_update;
+            if ui
+                .checkbox(&mut auto, RichText::new("Update on its own").small())
+                .on_hover_text("Only when the new version asks for nothing new")
+                .changed()
+            {
+                out.push(PluginAction::AutoUpdate(id.to_owned(), auto));
+            }
+        });
     }
     ui.horizontal(|ui| {
         if s.developer_mode && ui.small_button("Reload").clicked() {

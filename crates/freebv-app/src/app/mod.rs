@@ -598,6 +598,7 @@ impl FreeBv {
         crate::ai::install(&mut app.panels, &mut app.overlays, ai);
         app.plugins = crate::plugins::Plugins::new(app.notes.store.as_ref().map(|s| s.dir()));
         app.start_plugins(&cc.egui_ctx);
+        app.plugins_startup_check(&cc.egui_ctx);
         crate::perf::mark("app state loaded");
         app
     }

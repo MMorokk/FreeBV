@@ -1535,6 +1535,8 @@ fn ui_symbols_have_glyphs() {
         include_str!("../plugins/mod.rs"),
         include_str!("../plugins/ui.rs"),
         include_str!("../plugins/view.rs"),
+        include_str!("../plugins/browse.rs"),
+        include_str!("../plugins/install.rs"),
         include_str!("plugins_glue.rs"),
         include_str!("../notes_ui.rs"),
         include_str!("../readings_ui.rs"),
