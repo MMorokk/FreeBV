@@ -451,6 +451,10 @@ fn add_footprint(
         package,
         outline: Vec::new(),
     });
+    // KiCad 7 and later: `(attr smd dnp)` marks a do-not-populate part.
+    if fp.find("attr").is_some_and(|a| a.has_flag("dnp")) {
+        b.part_mut(part).dnp = true;
+    }
 
     for pad in pads {
         let pad_at = pad.nums("at");
@@ -578,6 +582,9 @@ pub(crate) mod tests {
     (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Paste"))
   )
   (footprint "Logo" (layer "F.Cu") (at 1 1) (fp_text reference "G1" (at 0 0) (layer "F.SilkS")))
+  (footprint "R_0402" (layer "F.Cu") (at 40 10) (attr smd dnp)
+    (fp_text reference "R9" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu")))
   (via (at 20 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
 )
 "#;
@@ -591,7 +598,10 @@ pub(crate) mod tests {
         assert!(is_kicad(SAMPLE.as_bytes()));
         let board = parse(SAMPLE.as_bytes()).unwrap();
         board.validate().unwrap();
-        assert_eq!(board.parts.len(), 2, "logo without pads is skipped");
+        assert_eq!(board.parts.len(), 3, "logo without pads is skipped");
+        let r9 = board.part(board.find_part("R9").unwrap());
+        assert!(r9.dnp);
+        assert!(!board.part(board.find_part("R1").unwrap()).dnp);
         assert_eq!(board.nets.len(), 2);
 
         let r1 = board.find_part("R1").unwrap();

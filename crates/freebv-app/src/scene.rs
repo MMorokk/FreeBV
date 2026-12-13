@@ -16,6 +16,7 @@ pub enum HideReason {
     AllUnconnected,
     AllGround,
     TooLarge,
+    NotFitted,
 }
 
 impl HideReason {
@@ -25,6 +26,7 @@ impl HideReason {
             HideReason::AllUnconnected => "no pin is connected",
             HideReason::AllGround => "every pin is ground",
             HideReason::TooLarge => "larger than the size limit",
+            HideReason::NotFitted => "not fitted (DNP)",
         }
     }
 }
@@ -36,6 +38,7 @@ pub struct HideRules {
     pub all_unconnected: bool,
     pub all_ground: bool,
     pub too_large: bool,
+    pub not_fitted: bool,
     /// Size limit as a fraction of the board's bounding box area.
     pub max_area_fraction: f64,
 }
@@ -109,11 +112,15 @@ pub struct PartInfo {
     pub area_fraction: f64,
     /// Number of pins, a common reason to show it in the UI.
     pub pin_count: usize,
+    /// Left off the board: marked so in the file, or by its value.
+    pub not_fitted: Option<freebv_core::NotFitted>,
 }
 
 impl PartInfo {
     pub fn hide_reason(&self, rules: &HideRules) -> Option<HideReason> {
-        if rules.mechanical && self.mechanical {
+        if rules.not_fitted && self.not_fitted.is_some() {
+            Some(HideReason::NotFitted)
+        } else if rules.mechanical && self.mechanical {
             Some(HideReason::Mechanical)
         } else if rules.all_unconnected && self.all_unconnected {
             Some(HideReason::AllUnconnected)
@@ -349,6 +356,7 @@ impl Scene {
                     all_ground,
                     area_fraction: bounds.width() * bounds.height() / board_area,
                     pin_count: part.pins.len(),
+                    not_fitted: part.not_fitted(),
                 }
             })
             .collect();

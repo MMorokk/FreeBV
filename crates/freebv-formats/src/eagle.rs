@@ -354,9 +354,21 @@ fn parse_text(text: &str) -> Result<Board, Error> {
 
     let mut b = BoardBuilder::new();
 
+    // The assembly variant in use (`<variantdef current="yes">`): an
+    // element's `<variant name=... populate="no"/>` leaves it off.
+    let variant = board
+        .document()
+        .descendants()
+        .find(|n| n.has_tag_name("variantdef") && n.attribute("current") == Some("yes"))
+        .and_then(|n| n.attribute("name"));
     if let Some(elements) = child(board, "elements") {
         for el in children(elements, "element") {
-            add_element(&mut b, el, &packages, &pin_nets);
+            let dnp = variant.is_some_and(|v| {
+                children(el, "variant").any(|n| {
+                    n.attribute("name") == Some(v) && n.attribute("populate") == Some("no")
+                })
+            });
+            add_element(&mut b, el, &packages, &pin_nets, dnp);
         }
     }
 
@@ -430,6 +442,7 @@ fn add_element(
     el: Node,
     packages: &HashMap<(String, String), Node>,
     pin_nets: &HashMap<(String, String), String>,
+    dnp: bool,
 ) {
     let name = el.attribute("name").unwrap_or_default();
     let lib = el.attribute("library").unwrap_or_default();
@@ -473,6 +486,7 @@ fn add_element(
         package: Some(pkg_name.to_owned()).filter(|v| !v.is_empty()),
         outline: Vec::new(),
     });
+    b.part_mut(part).dnp = dnp;
 
     for pad in pads {
         let Some(local) = xy(pad, "x", "y") else {
@@ -613,9 +627,17 @@ pub(crate) mod tests {
 </packages>
 </library>
 </libraries>
+<variantdefs>
+<variantdef name="LITE" current="yes"/>
+<variantdef name="FULL"/>
+</variantdefs>
 <elements>
-<element name="R1" library="lib" package="R0603" value="10k" x="5" y="5" rot="R90"/>
-<element name="J1" library="lib" package="HDR" value="" x="10" y="5" rot="MR90"/>
+<element name="R1" library="lib" package="R0603" value="10k" x="5" y="5" rot="R90">
+<variant name="FULL" populate="no"/>
+</element>
+<element name="J1" library="lib" package="HDR" value="" x="10" y="5" rot="MR90">
+<variant name="LITE" populate="no"/>
+</element>
 <element name="U$1" library="lib" package="LOGO" value="" x="1" y="1"/>
 </elements>
 <signals>
@@ -670,6 +692,8 @@ pub(crate) mod tests {
 
         // Rotated 90 degrees, then mirrored in X.
         let j1 = board.find_part("J1").unwrap();
+        assert!(board.part(j1).dnp, "left off in the current variant");
+        assert!(!board.part(board.find_part("R1").unwrap()).dnp);
         assert_eq!(board.part(j1).side, Side::Bottom);
         let p2 = board.pin(board.find_pin(j1, "2").unwrap());
         assert!(near(p2.position, 10.0, 5.0 + 2.54), "{:?}", p2.position);

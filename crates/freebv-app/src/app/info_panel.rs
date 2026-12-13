@@ -292,6 +292,14 @@ impl FreeBv {
                         copy_label(ui, pk, &mut acts);
                         ui.end_row();
                     }
+                    if let Some(nf) = info.not_fitted {
+                        ui.label("Fitted");
+                        ui.label(match nf {
+                            freebv_core::NotFitted::File => "no: marked do-not-populate in the file",
+                            freebv_core::NotFitted::Value => "no, going by its value",
+                        });
+                        ui.end_row();
+                    }
                     if let Some(reason) = info.hide_reason(&self.settings.hide_rules()) {
                         ui.label("Hidden");
                         ui.label(reason.label());

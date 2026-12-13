@@ -140,6 +140,7 @@ impl BoardBuilder {
             value: spec.value,
             package: spec.package,
             outline: spec.outline,
+            dnp: false,
             pins: Vec::new(),
         });
         id
