@@ -525,9 +525,19 @@ the board, add a panel, connect to one named website, and so on), and you
 can untick anything later in **File > Plugins…**. A plugin that misbehaves
 is stopped and, after three faults, turned off.
 
-Signed plugins from a registry are on the way. Until then plugins load
-only in **developer mode** (a red banner shows while it is on), from a
-folder on your computer. See [PLUGINS.md](PLUGINS.md) to write one.
+Install signed plugins from a registry in **File > Plugins…**, or a
+`.fbvp` file with **Install from file…**. FreeBV remembers each plugin's
+signing key and refuses an update signed by another key or an older
+version. Unsigned plugins load only in **developer mode** (a red banner
+shows while it is on), from a folder on your computer. See
+[PLUGINS.md](PLUGINS.md) to write one.
+
+**Plugins from a server.** A server's page lists the plugins it runs
+(server plugins that check uploads or submissions) and the FreeBV plugins it
+offers or requires. **Review and install…** downloads one, checks it
+against the server's list and shows the normal install screen; the server
+can't tick anything for you. Plugins installed this way are removed when you
+remove that server. Server admins manage plugins in **Admin > Plugins**.
 
 ## What is shown on the board
 

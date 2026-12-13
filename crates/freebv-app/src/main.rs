@@ -53,6 +53,8 @@ mod server_blocked;
 mod server_browser;
 mod server_devices;
 mod server_groups;
+mod server_plugins;
+mod server_plugins_admin;
 mod server_submissions;
 mod server_submit;
 mod servers_ui;
