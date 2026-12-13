@@ -40,7 +40,8 @@ impl FreeBv {
                     return;
                 }
                 let mut dlg = rfd::FileDialog::new().set_title("Open board or PDF");
-                let mut exts: Vec<&str> = freebv_formats::Registry::builtin().extensions();
+                let registry = crate::plugins::formats::registry();
+                let mut exts: Vec<&str> = registry.extensions();
                 exts.sort_unstable();
                 exts.dedup();
                 let mut all = exts.clone();

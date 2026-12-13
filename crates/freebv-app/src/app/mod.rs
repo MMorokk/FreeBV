@@ -297,6 +297,10 @@ pub struct FreeBv {
     pub panels: crate::ext::Panels,
     pub overlays: crate::ext::Overlays,
     pub events: crate::ext::EventBus,
+    /// Plugins: loaded, running, and the Plugins window.
+    pub plugins: crate::plugins::Plugins,
+    /// Plugin actions queued from outside the Plugins window (the banner).
+    plugin_acts: Vec<crate::plugins::ui::PluginAction>,
     pub settings: Settings,
     pub recent: Vec<PathBuf>,
     pub scene: Option<Scene>,
@@ -428,6 +432,8 @@ impl Default for FreeBv {
             panels: Default::default(),
             overlays: Default::default(),
             events: Default::default(),
+            plugins: Default::default(),
+            plugin_acts: Vec::new(),
             settings: Settings::default(),
             recent: Vec::new(),
             scene: None,
@@ -505,25 +511,30 @@ impl Default for FreeBv {
 /// Reads, parses and prepares a board. Runs on a worker thread.
 pub fn load_scene(path: &Path, options: &freebv_formats::LoadOptions) -> LoadResult {
     use freebv_formats::Error;
-    let loaded = freebv_formats::load_path_with(path, options).map_err(|e| match e {
-        Error::FzKeyRequired => LoadError::Key {
-            kind: KeyKind::Fz,
-            rejected: false,
-        },
-        Error::FzKeyRejected => LoadError::Key {
-            kind: KeyKind::Fz,
-            rejected: true,
-        },
-        Error::XzzKeyRequired => LoadError::Key {
-            kind: KeyKind::Xzz,
-            rejected: false,
-        },
-        Error::XzzKeyRejected => LoadError::Key {
-            kind: KeyKind::Xzz,
-            rejected: true,
-        },
-        e => LoadError::Message(e.to_string()),
-    })?;
+    let ext = path.extension().and_then(|e| e.to_str());
+    let registry = crate::plugins::formats::registry();
+    let loaded = std::fs::read(path)
+        .map_err(Error::from)
+        .and_then(|bytes| freebv_formats::load_from(&registry, &bytes, ext, options))
+        .map_err(|e| match e {
+            Error::FzKeyRequired => LoadError::Key {
+                kind: KeyKind::Fz,
+                rejected: false,
+            },
+            Error::FzKeyRejected => LoadError::Key {
+                kind: KeyKind::Fz,
+                rejected: true,
+            },
+            Error::XzzKeyRequired => LoadError::Key {
+                kind: KeyKind::Xzz,
+                rejected: false,
+            },
+            Error::XzzKeyRejected => LoadError::Key {
+                kind: KeyKind::Xzz,
+                rejected: true,
+            },
+            e => LoadError::Message(e.to_string()),
+        })?;
     let scene = Scene::new(loaded.board, path.to_path_buf(), loaded.format_name);
     Ok((scene, load_photos(path)))
 }
@@ -585,6 +596,8 @@ impl FreeBv {
         let ai = crate::ai::AiHelp::new(ai_config, Box::new(crate::ai::Keychain))
             .with_servers(app.servers.path.clone());
         crate::ai::install(&mut app.panels, &mut app.overlays, ai);
+        app.plugins = crate::plugins::Plugins::new(app.notes.store.as_ref().map(|s| s.dir()));
+        app.start_plugins(&cc.egui_ctx);
         crate::perf::mark("app state loaded");
         app
     }
@@ -884,6 +897,9 @@ mod hud;
 mod info_panel;
 mod menus;
 mod nav;
+#[cfg(test)]
+mod plugin_tests;
+mod plugins_glue;
 mod search_ui;
 mod settings_ui;
 mod toolbar;

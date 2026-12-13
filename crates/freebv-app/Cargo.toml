@@ -16,6 +16,7 @@ freebv-formats.workspace = true
 freebv-os.workspace = true
 freebv-client.workspace = true
 freebv-pdf = { workspace = true, features = ["serde"] }
+freebv-plugin-host.workspace = true
 freebv-store.workspace = true
 eframe = { version = "0.37", default-features = false, features = [
     "accesskit",

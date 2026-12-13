@@ -26,7 +26,7 @@ pub use manifest::{valid_id, FormatDecl, Kind, Manifest, ManifestError, API_VERS
 pub use permission::{valid_host, Grants, Permission, Risk};
 pub use storage::{Storage, DEFAULT_CAP};
 pub use viewer::{
-    HttpRequest, HttpResponse, LogLine, Net, NoteInfo, Request, ViewerPlugin, ViewerSetup,
+    Header, HttpRequest, HttpResponse, LogLine, Net, NoteInfo, Request, ViewerPlugin, ViewerSetup,
 };
 
 /// Types of the plugin interface, as Rust types.
@@ -35,7 +35,7 @@ pub mod wit {
         CommandInfo, Event, PanelInfo, Registration,
     };
     pub use crate::bindings::freebv::plugin::host::NavigateTo;
-    pub use crate::bindings::freebv::plugin::types::{Level, Selection, Side};
+    pub use crate::bindings::freebv::plugin::types::{Level, Point, Selection, Side};
     pub use crate::bindings::freebv::plugin::ui::{
         Button, Checkbox, Draw, Input, KeyValue, Shape, Table, TextInput, Tone, Widget,
     };

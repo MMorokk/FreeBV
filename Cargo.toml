@@ -16,6 +16,7 @@ freebv-core = { path = "crates/freebv-core", version = "0.1.0-alpha.10" }
 freebv-os = { path = "crates/freebv-os", version = "0.1.0-alpha.10" }
 freebv-formats = { path = "crates/freebv-formats", version = "0.1.0-alpha.10" }
 freebv-pdf = { path = "crates/freebv-pdf", version = "0.1.0-alpha.10" }
+freebv-plugin-host = { path = "crates/freebv-plugin-host", version = "0.1.0-alpha.10" }
 freebv-proto = { path = "crates/freebv-proto", version = "0.1.0-alpha.10" }
 freebv-store = { path = "crates/freebv-store", version = "0.1.0-alpha.10" }
 # FreeBV_SRV's client (and its wire protocol crate, freebv-api). Pinned by

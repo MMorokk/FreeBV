@@ -6,9 +6,24 @@ plugins. Everything a plugin can do is a host call, and every host call
 checks a permission the user granted. Native plugins (`.dll`, `.so`,
 scripts) are not supported and never will be.
 
-> Status: the plugin host and the interface are in place (API `0.1`,
-> unstable until FreeBV 1.0). Loading plugins in the app, signed packages,
-> the registry and server plugins follow.
+> Status: API `0.1`, unstable until FreeBV 1.0. The app runs plugins from
+> a local folder in developer mode; signed packages, the registry and
+> server plugins follow.
+
+## Try one
+
+1. `sh scripts/build-plugins.sh` (or build a plugin yourself, below).
+2. In FreeBV: **File > Plugins…**, tick **Developer mode** (a red banner
+   stays up while it is on).
+3. **Load plugin folder…** and pick the folder with `plugin.toml`. FreeBV
+   looks for the `.wasm` next to it or under
+   `target/wasm32-unknown-unknown/release/`.
+4. Check the permissions on the install screen and click **Install**.
+
+Viewer plugins' panels appear under **View**, their commands under
+**File > Plugin commands**. Format plugins' formats are tried after the
+built-in ones when you open a file. **Reload** in the Plugins window picks
+up a rebuilt `.wasm`; unticking a permission applies at once.
 
 Plugins may use any licence; see
 [LICENSE-PLUGIN-EXCEPTION](../LICENSE-PLUGIN-EXCEPTION). The interface

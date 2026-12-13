@@ -1676,6 +1676,7 @@ dependencies = [
  "freebv-formats",
  "freebv-os",
  "freebv-pdf",
+ "freebv-plugin-host",
  "freebv-store",
  "hmac",
  "image",

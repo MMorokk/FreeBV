@@ -48,6 +48,8 @@ rustPlatform.buildRustPackage {
       (root + "/Cargo.lock")
       (root + "/crates")
       (root + "/packaging")
+      # WIT files the plugin host compiles its bindings from.
+      (root + "/wit")
     ];
   };
 
