@@ -82,6 +82,9 @@ pub enum Action {
     Fit,
     Rotate(i32),
     FlipSide(Option<Pos2>),
+    /// A click on the marker of a pad on the hidden side: flip to that
+    /// side around the marker and select the pad.
+    DiveTo(PinId, Pos2),
     FlipVertical,
     Mirror,
     ToggleButterfly,

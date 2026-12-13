@@ -201,6 +201,10 @@ impl FreeBv {
                 };
                 self.cam.flip_side(self.main_vp.0, anchor);
             }
+            Action::DiveTo(pin, at) => {
+                self.cam.flip_side(self.main_vp.0, at);
+                self.apply(ctx, Action::SelectPin(pin));
+            }
             Action::FlipVertical => self
                 .cam
                 .flip_vertical(self.main_vp.0, self.main_vp.0.center()),
