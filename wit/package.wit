@@ -1,0 +1,6 @@
+// The FreeBV plugin interface. Unstable until FreeBV 1.0, when it becomes
+// freebv:plugin@1.0.0 and only grows by additions.
+//
+// These files are under MIT OR Apache-2.0 so plugins under any licence can
+// include them; see LICENSE-PLUGIN-EXCEPTION in the repository root.
+package freebv:plugin@0.1.0;

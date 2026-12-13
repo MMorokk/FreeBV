@@ -1,0 +1,25 @@
+[package]
+name = "freebv-plugin-host"
+description = "Runs FreeBV plugins (WebAssembly components) in a sandbox with permission-checked host calls."
+version.workspace = true
+edition.workspace = true
+# Wasmtime needs a newer compiler than the other library crates; this
+# crate follows the viewer.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+freebv-core.workspace = true
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+thiserror.workspace = true
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+# 49+ needs Rust 1.96; the viewer's MSRV is 1.95.
+wasmtime = { version = ">=48.0.11, <49", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
+# Turns a core module built with wit-bindgen into a component.
+wit-component = { version = "0.264", default-features = false }
+
+[dev-dependencies]
+wat = "1"

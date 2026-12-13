@@ -1,0 +1,18 @@
+// Format plugins: read board files FreeBV does not know. They get bytes in
+// and return a board; nothing else.
+
+interface format-plugin {
+    use types.{board};
+
+    /// Whether `head` (the first 64 KiB of a file) looks like format `id`
+    /// from the manifest. Must be cheap.
+    sniff: func(id: string, head: list<u8>) -> bool;
+    /// Reads a whole file as format `id`.
+    parse: func(id: string, data: list<u8>) -> result<board, string>;
+}
+
+world format {
+    use types.{level};
+    import log: func(level: level, message: string);
+    export format-plugin;
+}

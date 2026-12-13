@@ -1,0 +1,23 @@
+# Example and test plugins, built for wasm32-unknown-unknown by
+# scripts/build-plugins.sh. A separate workspace: these are not part of the
+# app, and they are licensed MIT OR Apache-2.0 so plugin authors can copy
+# them under any licence (see LICENSE-PLUGIN-EXCEPTION).
+[workspace]
+resolver = "2"
+members = ["examples/*", "tests/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+wit-bindgen = { version = "0.64", default-features = false, features = ["macros", "realloc"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
