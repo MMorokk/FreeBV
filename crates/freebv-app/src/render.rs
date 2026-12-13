@@ -770,11 +770,10 @@ fn draw_net_lines(
             }
         } else if !hl.butterfly {
             batch.segment(pa, pb, fade(color, 0.6), &hidden_style, clip);
-            if dashed {
-                for (p, vis) in [(pa, a_vis), (pb, b_vis)] {
-                    if !vis && clip.contains(p) {
-                        far_ends.push((p, color));
-                    }
+            // A ring on the far pad; clicking it flips there (canvas).
+            for (p, vis) in [(pa, a_vis), (pb, b_vis)] {
+                if !vis && clip.contains(p) {
+                    far_ends.push((p, color));
                 }
             }
         }

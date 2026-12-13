@@ -2769,3 +2769,65 @@ fn not_fitted_parts_can_be_hidden() {
     );
     assert_eq!(scene.parts[1].hide_reason(&rules), None);
 }
+
+/// Clicking the ring of a selected net's pad on the hidden side flips the
+/// view there and selects that pad, which stays under the pointer.
+#[test]
+fn clicking_a_hidden_side_ring_flips_there() {
+    let Some(path) = fixtures()
+        .into_iter()
+        .find(|p| p.ends_with("meadow-f7-micro.cad"))
+    else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let frame = |app: &mut FreeBv, ev: Vec<Event>| {
+        let mut out = ctx.run_ui(input(ev, Modifiers::NONE), |ui| app.show(ui));
+        out.textures_delta.clear();
+    };
+    app.open_now(&path).unwrap();
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    // A net with pads on both sides; select it from a top pad.
+    let (net, far) = {
+        let sc = app.scene.as_ref().unwrap();
+        let b = &sc.board;
+        (0..b.nets.len())
+            .map(|n| NetId(n as u32))
+            .filter(|&n| !sc.ground[n.index()] && !sc.nc[n.index()])
+            .find_map(|n| {
+                let pins = &b.net(n).pins;
+                let top = pins.iter().any(|&p| b.pin(p).side == Side::Top);
+                let far = pins
+                    .iter()
+                    .copied()
+                    .find(|&p| b.pin(p).side == Side::Bottom)?;
+                top.then_some((n, far))
+            })
+            .expect("a net on both sides")
+    };
+    app.cam.side = Side::Top;
+    app.actions.push(Action::SelectNet(net));
+    for _ in 0..5 {
+        frame(&mut app, vec![]);
+    }
+    let at = {
+        let (vp, side) = app.main_vp;
+        let xf = Xf::new(app.cam, side, vp);
+        xf.to_screen(app.scene.as_ref().unwrap().board.pin(far).position)
+    };
+    assert!(app.main_vp.0.contains(at), "far pad off screen");
+    frame(&mut app, click(at, PointerButton::Primary));
+    frame(&mut app, vec![]);
+    assert_eq!(app.cam.side, Side::Bottom);
+    assert_eq!(app.sel.pin, Some(far));
+    let (vp, side) = app.main_vp;
+    let xf = Xf::new(app.cam, side, vp);
+    let now = xf.to_screen(app.scene.as_ref().unwrap().board.pin(far).position);
+    assert!(now.distance(at) < 1.0, "pad moved from {at:?} to {now:?}");
+}

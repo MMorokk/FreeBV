@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// How close (in points) a click must be to a hidden-side pad ring.
+const DIVE_MARKER_PX: f32 = 7.0;
+
 impl FreeBv {
     pub(super) fn viewports(&self, rect: ScreenRect) -> Vec<(ScreenRect, Side)> {
         if self.butterfly {
@@ -107,7 +110,43 @@ impl FreeBv {
                 })
                 .or_else(|| scene.part_at(bp, aside, accept_part).map(Item::Part))
         });
+        // The ring on a pad of the selected net on the hidden side (drawn
+        // with the net lines) can be clicked to flip there.
+        let dive = hover_pos
+            .filter(|_| active.is_some() && vps.len() == 1 && self.settings.layers.net_web)
+            .and_then(|p| {
+                let net = self.sel.net?;
+                if scene.ground[net.index()] || scene.nc[net.index()] {
+                    return None;
+                }
+                let b = &scene.board;
+                b.net(net)
+                    .pins
+                    .iter()
+                    .copied()
+                    .filter(|&pin| {
+                        let pn = b.pin(pin);
+                        !pn.side.visible_from(aside) && self.part_active(scene, pn.part)
+                    })
+                    .map(|pin| (pin, xf_active.to_screen(b.pin(pin).position)))
+                    .filter(|(_, at)| at.distance(p) <= DIVE_MARKER_PX)
+                    .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)))
+            });
+        let hit = if dive.is_some() { None } else { hit };
         self.hover_board = hit;
+        let response = match dive {
+            Some((pin, _)) => {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                let pn = scene.board.pin(pin);
+                let side = if aside == Side::Top { "bottom" } else { "top" };
+                response.on_hover_text(format!(
+                    "{}.{} is on the {side}: click to flip there",
+                    scene.board.part(pn.part).name,
+                    pn.number
+                ))
+            }
+            None => response,
+        };
 
         // Alt+click (Option-click) on a part or pin searches the
         // schematic for it.
@@ -117,7 +156,9 @@ impl FreeBv {
         let alt_query = hit
             .filter(|_| alt_search)
             .and_then(|h| schematic_query(scene, h));
-        if let Some(a) = alt_query {
+        if let (true, Some((pin, at))) = (response.clicked(), dive) {
+            self.actions.push(Action::DiveTo(pin, at));
+        } else if let Some(a) = alt_query {
             self.actions.push(a);
         } else if response.clicked() {
             let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
