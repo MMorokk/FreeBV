@@ -47,6 +47,7 @@ mod render;
 mod scene;
 mod schematic;
 mod search;
+mod server_ai_admin;
 mod server_blocked;
 mod server_browser;
 mod server_devices;

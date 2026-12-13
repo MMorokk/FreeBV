@@ -20,6 +20,10 @@ pub struct AiConfig {
     pub enabled: bool,
     /// Model id; empty means the default.
     pub model: String,
+    /// Address of the FreeBV server that pays for AI help; empty: the
+    /// user's own Anthropic key.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub server: String,
 }
 
 impl AiConfig {
@@ -211,6 +215,7 @@ mod tests {
         let c = AiConfig {
             enabled: true,
             model: "claude-haiku-5-5".into(),
+            server: String::new(),
         };
         c.save(&p).unwrap();
         assert_eq!(AiConfig::load(&p), c);

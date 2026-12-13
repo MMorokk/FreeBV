@@ -82,6 +82,10 @@ pub enum AiError {
     Network(String),
     #[error("unexpected answer from the AI service: {0}")]
     Parse(String),
+    /// A FreeBV server turned the call down (no credits, blocked, over a
+    /// limit); the message says why, in words for the user.
+    #[error("{0}")]
+    Denied(String),
 }
 
 impl AiError {

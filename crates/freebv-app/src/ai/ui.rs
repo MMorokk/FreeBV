@@ -5,6 +5,7 @@ use freebv_ai::anthropic::ApiKey;
 use freebv_ai::MODELS;
 
 use super::links::{self, Names};
+use super::server;
 use super::setup::{self, KeySource};
 use super::{AiHelp, Entry};
 use crate::app::Action;
@@ -24,8 +25,15 @@ impl AiHelp {
             self.intro(ui);
             return;
         }
+        if self.uses_server() {
+            let a = self.config.server.clone();
+            let idle = !self.remote.busy() && self.remote.error.is_none();
+            if self.remote.status_of(&a).is_none() && idle {
+                self.remote.load(ctx, &a, false);
+            }
+        }
         self.header(ui);
-        let has_key = self.key_state().key.is_some();
+        let has_key = self.ready();
         if self.show_settings || !has_key {
             ui.group(|ui| self.settings(ui));
         }
@@ -49,7 +57,16 @@ impl AiHelp {
             egui::ComboBox::from_id_salt("ai-model")
                 .selected_text(current.label)
                 .show_ui(ui, |ui| {
+                    let offered: Option<Vec<String>> = (self.remote)
+                        .status_of(&self.config.server)
+                        .map(|s| s.models.iter().map(|m| m.id.clone()).collect());
                     for m in &MODELS {
+                        if offered
+                            .as_ref()
+                            .is_some_and(|o| !o.iter().any(|id| id == m.id))
+                        {
+                            continue;
+                        }
                         let [i, o, ..] = m.price;
                         let text = format!("{}\n{}", m.label, m.purpose);
                         let r = ui.selectable_label(std::ptr::eq(m, current), text);
@@ -91,6 +108,20 @@ impl AiHelp {
     }
 
     fn usage_line(&self, ui: &mut egui::Ui) {
+        if self.uses_server() {
+            if let Some((allowance, bonus)) = self.remote.left() {
+                ui.label(
+                    RichText::new(format!(
+                        "Server credits: {} left this month, {} bonus",
+                        server::credits(allowance as i64),
+                        server::credits(bonus)
+                    ))
+                    .small()
+                    .weak(),
+                );
+            }
+            return;
+        }
         let u = self.conv.usage;
         if u == Default::default() {
             return;
@@ -123,13 +154,15 @@ impl AiHelp {
         ui.add_space(4.0);
         ui.label(
             "AI help uses Claude, an AI model made by Anthropic, with your own Anthropic \
-             API key. Usage is billed to your Anthropic account.",
+             API key (billed to your Anthropic account), or paid for by a FreeBV server \
+             you belong to, if it shares AI help with its members.",
         );
         ui.add_space(4.0);
         ui.label(
             "When you ask a question, it is sent to Anthropic together with the board \
              details Claude looks up: part and net names, values and connections. \
-             Nothing is sent while AI help is off. Answers can be wrong: check before \
+             With a server, it goes through that server. Nothing is sent while AI help \
+             is off. Answers can be wrong: check before \
              you act on them.",
         );
         ui.add_space(4.0);
@@ -146,7 +179,138 @@ impl AiHelp {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui) {
+        self.source_ui(ui);
+        if self.uses_server() {
+            self.server_ui(ui);
+        } else {
+            self.key_ui(ui);
+        }
+        ui.add_space(4.0);
+        if ui.button("Turn off AI help").clicked() {
+            self.new_chat();
+            self.config.enabled = false;
+            self.show_settings = false;
+            self.save_config();
+        }
+    }
+
+    /// Who pays: the user's key or one of their servers.
+    fn source_ui(&mut self, ui: &mut egui::Ui) {
+        if self.remote.servers.is_empty() && !self.uses_server() {
+            self.remote.refresh_list();
+            if self.remote.servers.is_empty() {
+                return;
+            }
+        }
+        let current = if self.uses_server() {
+            (self.remote.servers.iter())
+                .find(|s| s.address == self.config.server)
+                .map(server_label)
+                .unwrap_or_else(|| self.config.server.clone())
+        } else {
+            "My Anthropic key".to_owned()
+        };
+        let mut pick: Option<String> = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Paid by").small());
+            egui::ComboBox::from_id_salt("ai-source")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(!self.uses_server(), "My Anthropic key")
+                        .clicked()
+                    {
+                        pick = Some(String::new());
+                    }
+                    for s in &self.remote.servers {
+                        let on = s.address == self.config.server;
+                        if ui.selectable_label(on, server_label(s)).clicked() {
+                            pick = Some(s.address.clone());
+                        }
+                    }
+                });
+            if ui
+                .small_button("Refresh")
+                .on_hover_text("Look for signed-in servers and their credits again")
+                .clicked()
+            {
+                self.remote.refresh_list();
+                self.remote.error = None;
+                self.remote.status = None;
+            }
+        });
+        if let Some(p) = pick.filter(|p| *p != self.config.server) {
+            self.new_chat();
+            self.config.server = p;
+            self.remote.error = None;
+            self.save_config();
+            if self.uses_server() {
+                let a = self.config.server.clone();
+                self.remote.load(ui.ctx(), &a, false);
+            }
+        }
+    }
+
+    /// The chosen server's AI status, credits and notices.
+    fn server_ui(&mut self, ui: &mut egui::Ui) {
+        let addr = self.config.server.clone();
+        let theme = Theme::of(ui);
+        if self.remote.busy() {
+            ui.spinner();
+        }
+        if let Some(e) = &self.remote.error {
+            ui.label(RichText::new(e).small().color(theme.danger));
+        }
+        let Some(st) = self.remote.status_of(&addr).cloned() else {
+            return;
+        };
+        if !st.enabled {
+            ui.label(RichText::new("This server doesn't share AI help.").small());
+            return;
+        }
+        ui.label(
+            RichText::new(format!(
+                "Credits: {} of {} left this month, {} bonus. One credit is $0.001 of use.",
+                server::credits(st.allowance_left as i64),
+                server::credits(st.monthly_allowance as i64),
+                server::credits(st.bonus)
+            ))
+            .small(),
+        );
+        if st.reward_board + st.reward_note + st.reward_reading_set > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "Earn more when moderators approve what you send in: {} for boards, {} \
+                     per note, {} per reading set.",
+                    st.reward_board, st.reward_note, st.reward_reading_set
+                ))
+                .small()
+                .weak(),
+            );
+        }
+        if st.stores_conversations {
+            ui.label(
+                RichText::new("This server keeps the text of AI conversations.")
+                    .small()
+                    .color(theme.accent),
+            );
+        }
+        if st.needs_age_confirmation {
+            ui.label(RichText::new("AI help on this server is for people 18 or older.").small());
+            if ui
+                .add_enabled(!self.remote.busy(), egui::Button::new("I am 18 or older"))
+                .clicked()
+            {
+                self.remote.load(ui.ctx(), &addr, true);
+            }
+        } else if let Some(r) = st.reason.as_deref().filter(|_| !st.available) {
+            ui.label(RichText::new(r).small().color(theme.danger));
+        }
+    }
+
+    fn key_ui(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Anthropic API key").small());
+
         let state = self.key_state();
         let shown = state.key.as_ref().map(|(k, src)| {
             let place = match src {
@@ -184,13 +348,6 @@ impl AiHelp {
         ui.hyperlink_to(RichText::new("Get an API key").small(), KEYS_URL);
         if let Some(p) = problem {
             ui.label(RichText::new(p).small().color(Theme::of(ui).danger));
-        }
-        ui.add_space(4.0);
-        if ui.button("Turn off AI help").clicked() {
-            self.new_chat();
-            self.config.enabled = false;
-            self.show_settings = false;
-            self.save_config();
         }
     }
 
@@ -385,5 +542,13 @@ fn tool_lines(ui: &mut egui::Ui, at: usize, lines: &[&str]) {
                     }
                 });
         }
+    }
+}
+
+fn server_label(s: &crate::servers_ui::SavedServer) -> String {
+    if s.name.is_empty() {
+        s.address.clone()
+    } else {
+        s.name.clone()
     }
 }
