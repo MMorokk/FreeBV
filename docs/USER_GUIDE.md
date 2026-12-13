@@ -517,6 +517,18 @@ latest** appears when you scroll back. **Turn off AI help** (under
 Answers can be wrong. Check a suggestion before you act on it, and take
 care around mains power, charged capacitors and batteries.
 
+## Plugins
+
+Plugins add panels, commands, board marks or new file formats. They run in
+a sandbox: a plugin can only do what you tick on its install screen (read
+the board, add a panel, connect to one named website, and so on), and you
+can untick anything later in **File > Plugins…**. A plugin that misbehaves
+is stopped and, after three faults, turned off.
+
+Signed plugins from a registry are on the way. Until then plugins load
+only in **developer mode** (a red banner shows while it is on), from a
+folder on your computer. See [PLUGINS.md](PLUGINS.md) to write one.
+
 ## What is shown on the board
 
 The **Layers** menu turns each kind of detail on or off, in groups:

@@ -141,6 +141,27 @@ impl FreeBv {
                     {
                         self.actions.push(Action::ShowSettings);
                     }
+                    if ui
+                        .button("Plugins…")
+                        .on_hover_text("Add-ons that run in a sandbox, with only the permissions you give them")
+                        .clicked()
+                    {
+                        self.plugins.window = true;
+                    }
+                    let plugin_cmds: Vec<(String, String, bool)> = (self.commands.iter())
+                        .filter(|c| c.builtin.is_none())
+                        .map(|c| (c.id.to_string(), c.label.to_string(), c.without_board))
+                        .collect();
+                    if !plugin_cmds.is_empty() {
+                        ui.menu_button("Plugin commands", |ui| {
+                            for (id, label, without_board) in plugin_cmds {
+                                let enabled = without_board || self.scene.is_some();
+                                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                                    self.actions.push(Action::RunCommand(id));
+                                }
+                            }
+                        });
+                    }
                     ui.separator();
                     // On a Mac the system's app menu has Quit on Cmd+Q
                     // already (it closes the window the same way), so the

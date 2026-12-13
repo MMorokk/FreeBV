@@ -38,6 +38,13 @@ impl FreeBv {
         self.refresh_trace();
         self.poll_meter(&ctx);
         self.menu_bar(ui);
+        if self.settings.plugins.developer_mode {
+            egui::Panel::top("dev-mode")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    crate::plugins::ui::dev_banner(ui, &mut self.plugin_acts)
+                });
+        }
         self.status_bar(ui);
         if self.settings.show_info_panel && self.scene.is_some() {
             egui::Panel::right("info")
@@ -62,6 +69,7 @@ impl FreeBv {
         self.search_window(&ctx);
         self.multisearch_window(&ctx);
         self.settings_window(&ctx);
+        self.plugins_frame(&ctx);
         self.file_types_window(&ctx);
         self.about_window(&ctx);
         self.updates.show(&ctx, &mut self.settings.updates);
@@ -245,6 +253,7 @@ impl FreeBv {
         if !events.is_empty() {
             self.panels.dispatch(&events);
             self.overlays.dispatch(&events);
+            self.plugins_dispatch(&events);
         }
     }
 

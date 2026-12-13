@@ -12,6 +12,8 @@ pub struct Theme {
     pub net: Color32,
     pub pin: Color32,
     pub danger: Color32,
+    /// Text on a `danger` fill (the developer mode banner).
+    pub on_danger: Color32,
     /// `#tags` in notes and the note editor.
     pub tag: Color32,
     /// Expected values from a reference reading set.
@@ -40,6 +42,7 @@ impl Theme {
         net: Color32::from_rgb(110, 190, 255),
         pin: Color32::from_rgb(255, 120, 110),
         danger: Color32::from_rgb(255, 120, 100),
+        on_danger: Color32::from_rgb(20, 20, 20),
         tag: Color32::from_rgb(100, 170, 255),
         expected: Color32::from_rgb(120, 180, 255),
         ok: Color32::from_rgb(80, 200, 120),
@@ -58,6 +61,7 @@ impl Theme {
         net: Color32::from_rgb(20, 100, 200),
         pin: Color32::from_rgb(190, 40, 40),
         danger: Color32::from_rgb(190, 40, 30),
+        on_danger: Color32::from_rgb(255, 255, 255),
         tag: Color32::from_rgb(20, 100, 200),
         expected: Color32::from_rgb(20, 100, 200),
         ok: Color32::from_rgb(16, 122, 52),
@@ -277,6 +281,13 @@ mod tests {
                     assert!(c >= 4.5, "{name}: {fg_name} on {bg_name} is {c:.2}:1");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn banner_text_is_readable() {
+        for t in [Theme::DARK, Theme::LIGHT] {
+            assert!(contrast(t.on_danger, t.danger) >= 4.5);
         }
     }
 

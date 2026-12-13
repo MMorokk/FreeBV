@@ -744,6 +744,66 @@ fn readings_v2_shots(dir: &std::path::Path) {
     s.shoot(&mut app, "21-reading-sets");
 }
 
+/// 40-42. Plugins: the hello example's panel and overlay on a board, the
+/// Plugins window in developer mode, and the install screen. Needs
+/// `scripts/build-plugins.sh` first.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_plugins() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let folder = std::env::temp_dir().join(format!("freebv-shot-plugin-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(
+        root.join("plugins/examples/hello/plugin.toml"),
+        folder.join("plugin.toml"),
+    )
+    .unwrap();
+    std::fs::copy(
+        root.join("target/plugins/hello.wasm"),
+        folder.join("hello.wasm"),
+    )
+    .unwrap();
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    app.settings.plugins.developer_mode = true;
+    app.plugins
+        .begin_install(folder.clone(), &app.settings.plugins);
+    app.plugins.window = true;
+    s.idle(&mut app, 5);
+    s.shoot(&mut app, "42-plugin-install");
+    let c = app.plugins.consent.take().unwrap();
+    app.plugins.finish_install(c, &mut app.settings.plugins);
+    let ctx = s.ctx.clone();
+    app.start_plugins(&ctx);
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    for _ in 0..100 {
+        s.idle(&mut app, 1);
+        if app.panels.list().any(|(id, _, _)| id == "hello/parts") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.idle(&mut app, 5);
+    s.shoot(&mut app, "41-plugins-window");
+    app.plugins.window = false;
+    app.panels.set_open("hello/parts", true);
+    if let Some(net) = app.scene.as_ref().and_then(|sc| sc.board.find_net("GND")) {
+        app.actions.push(Action::SelectNet(net));
+    }
+    for _ in 0..30 {
+        s.idle(&mut app, 1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.shoot(&mut app, "40-plugin-panel");
+    std::fs::remove_dir_all(&folder).ok();
+}
+
 /// Only the AI help shots (`app::shots::shots_ai`), for quick checks.
 #[test]
 #[ignore = "writes screenshots; run by hand"]
@@ -1472,6 +1532,10 @@ fn ui_symbols_have_glyphs() {
         include_str!("../keys.rs"),
         include_str!("../library_ui.rs"),
         include_str!("../notes.rs"),
+        include_str!("../plugins/mod.rs"),
+        include_str!("../plugins/ui.rs"),
+        include_str!("../plugins/view.rs"),
+        include_str!("plugins_glue.rs"),
         include_str!("../notes_ui.rs"),
         include_str!("../readings_ui.rs"),
         include_str!("../render.rs"),

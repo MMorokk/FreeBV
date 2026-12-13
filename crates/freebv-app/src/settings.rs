@@ -445,8 +445,7 @@ pub struct Settings {
     /// Frame cap while something animates (0: no cap). FreeBV draws
     /// nothing while idle either way.
     pub max_fps: u32,
-    /// Installed plugins and what they may do. Nothing reads this until the
-    /// plugin host lands; it is here so the settings file format is set.
+    /// Installed plugins and what they may do (see `crate::plugins`).
     pub plugins: PluginSettings,
 }
 

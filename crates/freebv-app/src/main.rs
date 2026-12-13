@@ -42,6 +42,7 @@ mod notes_sync;
 mod notes_ui;
 mod paths;
 mod perf;
+mod plugins;
 mod readings_ui;
 mod render;
 mod scene;
