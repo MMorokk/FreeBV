@@ -429,6 +429,10 @@ pub struct Settings {
     pub meter: MeterSettings,
     /// Value labels appear once a pin is this many pixels in radius.
     pub reading_label_px: f32,
+    /// Readings within this many percent of the reference are good;
+    /// within `reading_off_pct` somewhat off; beyond, far off.
+    pub reading_good_pct: f64,
+    pub reading_off_pct: f64,
     /// Board colours. `Classic` follows the dark / light setting.
     pub board_theme: BoardTheme,
     /// The user's own board colours, used by [`BoardTheme::Custom`].
@@ -827,6 +831,8 @@ impl Default for Settings {
             updates: Default::default(),
             meter: MeterSettings::default(),
             reading_label_px: 15.0,
+            reading_good_pct: 10.0,
+            reading_off_pct: 30.0,
             board_theme: BoardTheme::Classic,
             custom_palette: None,
             technician: String::new(),
@@ -879,6 +885,16 @@ impl Settings {
             self.schematic.reduce_motion = self.reduce_motion;
         } else {
             self.reduce_motion = self.schematic.reduce_motion;
+        }
+    }
+
+    /// The reading tolerance as fractions, the far-off limit never below
+    /// the good one.
+    pub fn reading_tolerance(&self) -> freebv_store::Tolerance {
+        let good = self.reading_good_pct.clamp(0.0, 1000.0) / 100.0;
+        freebv_store::Tolerance {
+            good,
+            off: (self.reading_off_pct.clamp(0.0, 1000.0) / 100.0).max(good),
         }
     }
 

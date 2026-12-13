@@ -15,6 +15,14 @@ impl FreeBv {
         self.settings.schematic.reduce_motion = self.settings.reduce_motion;
         let reduce_motion = self.settings.reduce_motion;
         self.sch.gesture = self.settings.scroll_gesture;
+        // The reading tolerance changed in settings: recolour the marks.
+        let tol = self.settings.reading_tolerance();
+        if self.notes.tolerance != tol {
+            self.notes.tolerance = tol;
+            if let Some(scene) = &self.scene {
+                self.notes.rebuild_marks(scene);
+            }
+        }
         self.poll_background(&ctx);
         self.apply_theme(&ctx);
         self.handle_input(&ctx);
@@ -644,8 +652,19 @@ impl FreeBv {
         }
     }
 
-    /// After a reading on `net`: a walk standing on it moves on.
+    /// After a reading on `net`: a warning when it is far off the
+    /// reference, and a walk standing on it moves on.
     pub(super) fn walk_recorded(&mut self, ctx: &egui::Context, net: NetId) {
+        if let (Some(scene), Some(mark)) = (&self.scene, self.notes.readings.get(&net)) {
+            if mark.deviation == Some(freebv_store::Deviation::Bad) {
+                let msg = format!(
+                    "{} is far off the reference: {}",
+                    scene.board.net(net).name,
+                    mark.label
+                );
+                self.toast_warn(ctx, msg);
+            }
+        }
         let Some(w) = self.readings_ui.walk.as_mut() else {
             return;
         };

@@ -430,6 +430,23 @@ fn advanced_tab(
         ui.label("Value labels from (px radius)");
         ui.add(egui::Slider::new(&mut s.reading_label_px, 3.0..=60.0));
         ui.end_row();
+        ui.label("Near the reference within")
+            .on_hover_text("Readings this close to the reference set are good (green)");
+        ui.add(
+            egui::DragValue::new(&mut s.reading_good_pct)
+                .range(0.0..=100.0)
+                .suffix(" %"),
+        );
+        ui.end_row();
+        ui.label("Far off beyond").on_hover_text(
+            "Readings further than this from the reference are flagged far off (red)",
+        );
+        ui.add(
+            egui::DragValue::new(&mut s.reading_off_pct)
+                .range(s.reading_good_pct..=1000.0)
+                .suffix(" %"),
+        );
+        ui.end_row();
     });
     section(ui, "Files");
     files_settings(ui, assoc, running_ws);

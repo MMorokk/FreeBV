@@ -21,9 +21,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub use freebv_proto::{
-    self as proto, deviation, parse_reading, BlobId, BoardRecords, Deviation, Device, DeviceFile,
-    FileKind, Id, Lead, Licence, Meta, Note, PdfRect, Photo, PowerState, Quantity, Reading,
-    ReadingSet, Record, SetKind, Source, Target,
+    self as proto, deviation, deviation_within, parse_reading, BlobId, BoardRecords, Deviation,
+    Device, DeviceFile, FileKind, Id, Lead, Licence, Meta, Note, PdfRect, Photo, PowerState,
+    Quantity, Reading, ReadingSet, Record, SetKind, Source, Target, Tolerance,
 };
 
 pub mod devices;

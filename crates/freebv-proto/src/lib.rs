@@ -36,8 +36,8 @@ pub use id::Id;
 pub use merge::{merge, Meta, Record};
 pub use note::{ext_key, extract_tags, ExtError, Note, Photo, MAX_EXT_BYTES};
 pub use reading::{
-    deviation, parse_reading, Deviation, Lead, PowerState, Quantity, Reading, ReadingSet, SetKind,
-    Source,
+    deviation, deviation_within, parse_reading, Deviation, Lead, PowerState, Quantity, Reading,
+    ReadingSet, SetKind, Source, Tolerance,
 };
 pub use records::BoardRecords;
 pub use target::{PdfRect, Target};

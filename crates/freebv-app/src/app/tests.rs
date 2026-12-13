@@ -870,6 +870,20 @@ fn reference_sets_colour_and_walks() {
     let m = app.notes.readings.get(&net).unwrap();
     assert_eq!(m.deviation, Some(freebv_store::Deviation::Bad));
     assert!(m.label.contains("+50%"), "{}", m.label);
+    let off =
+        |app: &FreeBv| crate::readings_ui::off_reference(app.scene.as_ref().unwrap(), &app.notes);
+    assert_eq!(off(&app), vec![net]);
+    // A looser tolerance from settings recolours the marks.
+    app.settings.reading_good_pct = 60.0;
+    app.settings.reading_off_pct = 80.0;
+    frame(&mut app);
+    let m = app.notes.readings.get(&net).unwrap();
+    assert_eq!(m.deviation, Some(freebv_store::Deviation::Good));
+    assert!(off(&app).is_empty());
+    app.settings.reading_good_pct = 10.0;
+    app.settings.reading_off_pct = 30.0;
+    frame(&mut app);
+    assert_eq!(off(&app), vec![net]);
     // A different power state does not compare.
     app.actions.push(Action::EditReadings(E::State(Some(
         freebv_store::PowerState::On,
