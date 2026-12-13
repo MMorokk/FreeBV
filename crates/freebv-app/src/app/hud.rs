@@ -98,11 +98,7 @@ impl FreeBv {
         }
 
         let dark = ctx.global_style().visuals.dark_mode;
-        let theme = if dark {
-            crate::theme::Theme::DARK
-        } else {
-            crate::theme::Theme::LIGHT
-        };
+        let theme = crate::theme::Theme::of_ctx(ctx, dark);
         let visuals = ctx.global_style().visuals.clone();
         let (text_color, edge) = match t.level {
             ToastLevel::Info => (visuals.strong_text_color(), visuals.window_stroke.color),
