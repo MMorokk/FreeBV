@@ -1,0 +1,78 @@
+// Server plugins: hooks inside FreeBV_SRV. A server plugin sees only the
+// item a hook hands it and its own key-value store; never the database,
+// the blob store, other users' files or other plugins.
+
+interface server-host {
+    use types.{level};
+
+    /// Writes to the plugin's log (shown to admins). Always allowed.
+    log: func(level: level, message: string);
+
+    /// The plugin's own key-value store on this server. Needs `server.kv`.
+    kv-get: func(key: string) -> result<option<list<u8>>, string>;
+    kv-set: func(key: string, value: list<u8>) -> result<_, string>;
+    kv-delete: func(key: string) -> result<_, string>;
+    kv-keys: func() -> result<list<string>, string>;
+}
+
+interface server-plugin {
+    /// A file someone uploaded (`upload.validate`, needs `upload.read`).
+    record upload {
+        /// BLAKE3 of the file, hex.
+        hash: string,
+        size: u64,
+        /// `public`, `private` or `staged` (sent for review).
+        visibility: string,
+        /// The uploader's role id (`reader`, `uploader`, `guest`, ...).
+        role: string,
+        /// The start of the file, at most 1 MiB.
+        head: list<u8>,
+    }
+
+    variant verdict {
+        accept,
+        /// Refuses it, with a reason shown to the person.
+        reject(string),
+    }
+
+    /// A submission waiting for review (`submission.review`, needs
+    /// `submission.read`).
+    record submission {
+        id: string,
+        /// What it is about, e.g. a device name.
+        name: string,
+        submitter: string,
+        files: u32,
+        records: u32,
+        size: u64,
+    }
+
+    record review {
+        verdict: verdict,
+        /// A note moderators see beside it.
+        note: option<string>,
+    }
+
+    /// A file's extracted text being indexed (`search.index`, needs
+    /// `search.read`).
+    record index-item {
+        hash: string,
+        /// Format name, e.g. `GenCAD`.
+        format: string,
+        /// Part, net and pin names, space separated.
+        text: string,
+    }
+
+    /// Which hooks it implements: any of `upload.validate`,
+    /// `submission.review`, `search.index`.
+    hooks: func() -> list<string>;
+    validate-upload: func(upload: upload) -> verdict;
+    review-submission: func(submission: submission) -> review;
+    /// Extra search words for a file.
+    index-terms: func(item: index-item) -> list<string>;
+}
+
+world server {
+    import server-host;
+    export server-plugin;
+}

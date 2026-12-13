@@ -19,6 +19,7 @@ mod manifest;
 pub mod package;
 mod permission;
 pub mod registry;
+pub mod server;
 mod storage;
 mod viewer;
 
@@ -48,6 +49,17 @@ pub(crate) mod bindings {
     wasmtime::component::bindgen!({
         path: "../../wit",
         world: "viewer",
+        additional_derives: [PartialEq],
+    });
+}
+
+pub(crate) mod server_bindings {
+    wasmtime::component::bindgen!({
+        path: "../../wit",
+        world: "server",
+        with: {
+            "freebv:plugin/types": crate::bindings::freebv::plugin::types,
+        },
         additional_derives: [PartialEq],
     });
 }

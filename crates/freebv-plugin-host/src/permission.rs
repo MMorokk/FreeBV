@@ -32,6 +32,14 @@ pub enum Permission {
     ClipboardWrite,
     FormatParse,
     FormatExport,
+    /// Server plugins: their own key-value store on the server.
+    ServerKv,
+    /// Server plugins: the start of uploaded files.
+    UploadRead,
+    /// Server plugins: submissions waiting for review.
+    SubmissionRead,
+    /// Server plugins: the text of files being indexed.
+    SearchRead,
 }
 
 /// How much a permission could hurt if misused.
@@ -60,6 +68,10 @@ impl Permission {
             "clipboard.write" => ClipboardWrite,
             "format.parse" => FormatParse,
             "format.export" => FormatExport,
+            "server.kv" => ServerKv,
+            "upload.read" => UploadRead,
+            "submission.read" => SubmissionRead,
+            "search.read" => SearchRead,
             _ => {
                 let host = s.strip_prefix("net:")?;
                 if !valid_host(host) {
@@ -88,14 +100,25 @@ impl Permission {
             ClipboardWrite => "Copy text to the clipboard".into(),
             FormatParse => "Open a board file format".into(),
             FormatExport => "Save a board file format".into(),
+            ServerKv => "Keep its own data on the server".into(),
+            UploadRead => "Check files people upload".into(),
+            SubmissionRead => "Look at submissions waiting for review".into(),
+            SearchRead => "Read files' text while they are indexed".into(),
         }
+    }
+
+    /// Only server plugins may hold it.
+    pub fn server_only(&self) -> bool {
+        use Permission::*;
+        matches!(self, ServerKv | UploadRead | SubmissionRead | SearchRead)
     }
 
     pub fn risk(&self) -> Risk {
         use Permission::*;
         match self {
             Net(_) => Risk::High,
-            NotesRead | NotesWrite | FileOpenPicker | ServerCall => Risk::Medium,
+            NotesRead | NotesWrite | FileOpenPicker | ServerCall | UploadRead | SubmissionRead
+            | SearchRead => Risk::Medium,
             _ => Risk::Low,
         }
     }
@@ -118,6 +141,10 @@ impl fmt::Display for Permission {
             ClipboardWrite => "clipboard.write",
             FormatParse => "format.parse",
             FormatExport => "format.export",
+            ServerKv => "server.kv",
+            UploadRead => "upload.read",
+            SubmissionRead => "submission.read",
+            SearchRead => "search.read",
             Net(h) => return write!(f, "net:{h}"),
         };
         f.write_str(s)
@@ -195,6 +222,10 @@ mod tests {
             "clipboard.write",
             "format.parse",
             "format.export",
+            "server.kv",
+            "upload.read",
+            "submission.read",
+            "search.read",
             "net:api.example.com",
         ] {
             assert_eq!(Permission::parse(s).unwrap().to_string(), s);
