@@ -650,6 +650,9 @@ pub struct TraceSettings {
     /// Light up the copper tracks of the selected and traced nets, on
     /// every layer, even with the track layer off.
     pub lit_tracks: bool,
+    /// Colour net lines and lit tracks by what the net's name suggests:
+    /// power rails, clocks and resets each get their own colour.
+    pub kind_colors: bool,
 }
 
 impl Default for TraceSettings {
@@ -670,6 +673,7 @@ impl Default for TraceSettings {
             pins_match_lines: true,
             dim_others: true,
             lit_tracks: true,
+            kind_colors: true,
         }
     }
 }

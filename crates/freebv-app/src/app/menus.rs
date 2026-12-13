@@ -250,6 +250,8 @@ impl FreeBv {
                         ui.checkbox(&mut t.dashed, "Dashed");
                         ui.checkbox(&mut t.dim_others, "Fade other pads");
                         ui.checkbox(&mut t.lit_tracks, "Light up tracks");
+                        ui.checkbox(&mut t.kind_colors, "Colour by net kind")
+                            .on_hover_text("Power rails amber, clocks violet, resets peach (guessed from net names)");
                     });
                     let mut inspector = self.settings.show_info_panel;
                     if ui

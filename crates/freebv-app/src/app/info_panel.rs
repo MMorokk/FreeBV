@@ -1,6 +1,7 @@
 //! The Inspector beside the board: selection details, nets, notes.
 
 use super::*;
+use freebv_core::NetKind;
 
 impl FreeBv {
     pub(super) fn info_panel(&mut self, ui: &mut egui::Ui) {
@@ -56,6 +57,12 @@ impl FreeBv {
                     ui.label(RichText::new("Net").strong());
                     copy_label(ui, &n.name, &mut acts);
                 });
+                let kind = scene.kinds[net.index()];
+                if matches!(kind, NetKind::Power | NetKind::Clock | NetKind::Reset) {
+                    let pal = crate::render::Palette::for_settings(&self.settings);
+                    let color = crate::render::net_line_color(scene, &self.settings, &pal, net);
+                    ui.label(RichText::new(format!("{} (guessed from the name)", kind.label())).small().color(color));
+                }
                 action_row(ui, |ui| {
                     if ui.small_button("Zoom").on_hover_text("Zoom to the net's pads").clicked() {
                         acts.push(Action::ZoomNet(net));

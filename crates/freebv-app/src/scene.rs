@@ -237,6 +237,8 @@ pub struct Scene {
     pub ground: Vec<bool>,
     /// Per net: its name says "not connected" (see `Net::is_nc`).
     pub nc: Vec<bool>,
+    /// Per net: the role its name suggests (see `Net::kind`).
+    pub kinds: Vec<freebv_core::NetKind>,
     pub pins_top: usize,
     pub pins_bottom: usize,
     /// Every character board text can show (names, numbers, nets,
@@ -303,6 +305,7 @@ impl Scene {
 
         let ground: Vec<bool> = board.nets.iter().map(|n| n.is_ground()).collect();
         let nc: Vec<bool> = board.nets.iter().map(|n| n.is_nc()).collect();
+        let kinds = board.nets.iter().map(|n| n.kind()).collect();
         let parts: Vec<PartInfo> = board
             .parts
             .iter()
@@ -417,6 +420,7 @@ impl Scene {
             fill_triangles,
             ground,
             nc,
+            kinds,
             pins_top,
             pins_bottom,
             label_chars,
