@@ -6,11 +6,13 @@
 //! the view only by queueing `Action`s. The model call runs on a worker
 //! thread; tools run on the UI thread between calls.
 //!
-//! Server-shared AI (FreeBV_SRV, planned) will be another
-//! [`freebv_ai::Provider`]; this panel then only needs a way to pick it.
+//! Instead of an own key, the user can pick a FreeBV server that shares
+//! AI help with its members ([`server`]); the panel then sends turns
+//! there, and still runs every tool here.
 
 mod links;
 mod marks;
+mod server;
 mod setup;
 mod tools;
 mod ui;
@@ -23,7 +25,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use freebv_ai::anthropic::{Anthropic, ApiKey};
-use freebv_ai::{AiError, Conversation, Model, Provider, Response, Step, ToolSpec};
+use freebv_ai::{AiError, Conversation, Model, Provider, Response, Step, ToolSpec, MODELS};
 
 use crate::ext::overlay::Overlay;
 use crate::ext::panels::{Panel, PanelCtx};
@@ -31,6 +33,7 @@ use crate::ext::AppEvent;
 use marks::{Marks, SharedMarks};
 use walk::Walkthrough;
 
+pub use server::credits;
 #[cfg(test)]
 pub use setup::MemoryStore;
 pub use setup::{config_path, AiConfig, KeyStore, Keychain};
@@ -88,6 +91,8 @@ pub struct AiHelp {
     last_frame: u64,
     /// Scroll the transcript to the newest message next frame.
     jump: bool,
+    /// Server-shared AI: signed-in servers and the chosen one's status.
+    remote: server::Remote,
 }
 
 impl AiHelp {
@@ -115,6 +120,30 @@ impl AiHelp {
             input_height: 90.0,
             last_frame: 0,
             jump: false,
+            remote: Default::default(),
+        }
+    }
+
+    /// Where the Servers window keeps `servers.json`, to offer servers
+    /// that share AI help.
+    pub fn with_servers(mut self, path: Option<PathBuf>) -> AiHelp {
+        self.remote.path = path;
+        self
+    }
+
+    /// A FreeBV server pays, not the user's own key.
+    fn uses_server(&self) -> bool {
+        !self.config.server.is_empty()
+    }
+
+    /// Questions can be sent: a key is set, or the chosen server offers
+    /// AI to this user now.
+    fn ready(&mut self) -> bool {
+        if self.uses_server() {
+            let a = self.config.server.clone();
+            self.remote.status_of(&a).is_some_and(|s| s.available)
+        } else {
+            self.key_state().key.is_some()
         }
     }
 
@@ -131,6 +160,17 @@ impl AiHelp {
     }
 
     fn model(&self) -> &'static Model {
+        if let Some(st) = self.remote.status_of(&self.config.server) {
+            let offered = |id: &str| st.models.iter().any(|m| m.id == id);
+            let pick = if offered(&self.config.model) {
+                Some(self.config.model.as_str())
+            } else {
+                st.models.first().map(|m| m.id.as_str())
+            };
+            if let Some(m) = pick.and_then(|id| MODELS.iter().find(|m| m.id == id)) {
+                return m;
+            }
+        }
         Model::by_id(&self.config.model)
     }
 
@@ -154,12 +194,22 @@ impl AiHelp {
 
     /// Sends the conversation as it is now.
     fn send(&mut self, ctx: &egui::Context) {
-        let Some((key, _)) = self.key_state().key.clone() else {
-            self.transcript
-                .push(Entry::Error(AiError::NoKey.to_string()));
-            return;
+        let provider = if self.uses_server() {
+            match self.server_provider() {
+                Ok(p) => p,
+                Err(e) => {
+                    self.transcript.push(Entry::Error(e));
+                    return;
+                }
+            }
+        } else {
+            let Some((key, _)) = self.key_state().key.clone() else {
+                self.transcript
+                    .push(Entry::Error(AiError::NoKey.to_string()));
+                return;
+            };
+            (self.make_provider)(key)
         };
-        let provider = (self.make_provider)(key);
         let req = self.conv.request(self.model(), SYSTEM, &self.tools);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -168,6 +218,21 @@ impl AiHelp {
             ctx.request_repaint();
         });
         self.pending = Some(rx);
+    }
+
+    fn server_provider(&mut self) -> Result<Arc<dyn Provider>, String> {
+        let addr = self.config.server.clone();
+        let s = (self.remote.server(&addr))
+            .ok_or("Sign in to the AI server in Servers first.".to_owned())?;
+        let client = s.client().map_err(|e| crate::servers_ui::describe(&e))?;
+        let name = if s.name.is_empty() { s.address } else { s.name };
+        let tools = self.tools.iter().map(|t| t.name.clone()).collect();
+        Ok(Arc::new(server::ServerAi::new(
+            client,
+            name,
+            tools,
+            self.remote.left.clone(),
+        )))
     }
 
     /// Starts a question.
@@ -214,6 +279,11 @@ impl AiHelp {
             Ok(r) => r,
             Err(e) => {
                 self.transcript.push(Entry::Error(e.to_string()));
+                if self.uses_server() {
+                    // Credits or limits may have changed; show why.
+                    let a = self.config.server.clone();
+                    self.remote.load(ctx, &a, false);
+                }
                 return;
             }
         };
@@ -337,6 +407,7 @@ impl Panel for AiHelp {
 
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx<'_>) {
         let ctx = ui.ctx().clone();
+        self.remote.poll();
         self.poll(&ctx, cx);
         self.names.sync(cx.scene);
         self.draw(ui, &ctx, cx);
@@ -432,6 +503,22 @@ Send me the results when you are done.";
 
     pub(super) fn take_press() -> Option<(walk::Outcome, String)> {
         PRESS.lock().unwrap().take()
+    }
+
+    /// AI help paid for by the server at `address`, signed in through
+    /// `servers` (a `servers.json`), with its settings shown.
+    pub fn server_panel(address: &str, servers: PathBuf) -> AiHelp {
+        let mut p = AiHelp::new(None, Box::new(MemoryStore::default())).with_servers(Some(servers));
+        p.config.enabled = true;
+        p.remote.refresh_list();
+        // The saved address is normalised (https://host:port).
+        let host = address.trim_start_matches("https://");
+        p.config.server = (p.remote.servers.iter())
+            .find(|s| s.address.ends_with(host))
+            .map(|s| s.address.clone())
+            .unwrap_or_else(|| address.to_owned());
+        p.show_settings = true;
+        p
     }
 
     /// AI help, off or on with a test key; asks `question` when given.

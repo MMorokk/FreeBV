@@ -1320,6 +1320,9 @@ fn ui_symbols_have_glyphs() {
         include_str!("../settings.rs"),
         include_str!("../search.rs"),
         include_str!("../servers_ui.rs"),
+        include_str!("../server_ai_admin.rs"),
+        include_str!("../ai/server.rs"),
+        include_str!("../ai/ui.rs"),
         include_str!("../server_blocked.rs"),
         include_str!("../server_browser.rs"),
         include_str!("../server_submissions.rs"),
@@ -1834,6 +1837,11 @@ fn perf_budgets() {
 
 /// An authenticator code (RFC 6238, SHA-1, 30 s, 6 digits).
 fn totp(base32: &str) -> String {
+    totp_at(base32, 0)
+}
+
+/// The code `shift` 30-second steps from now.
+fn totp_at(base32: &str, shift: u64) -> String {
     use hmac::{Hmac, Mac};
     let mut bits = 0u64;
     let mut n = 0;
@@ -1853,7 +1861,8 @@ fn totp(base32: &str) -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()
-        / 30;
+        / 30
+        + shift;
     let mut mac = Hmac::<sha1::Sha1>::new_from_slice(&key).unwrap();
     mac.update(&step.to_be_bytes());
     let h = mac.finalize().into_bytes();
@@ -2038,6 +2047,60 @@ fn servers_live() {
         s.shoot(&mut app, &format!("admin-{}-{tab:?}", i + 1).to_lowercase());
     }
     app.servers.admin.close();
+
+    // Shared AI help: the admin turns it on with a (made-up) key, a
+    // moderator gives someone credits, and the AI panel offers the server.
+    let mut ai = c.ai_admin().unwrap().settings;
+    ai.enabled = true;
+    c.set_ai_settings(&ai).unwrap();
+    c.set_ai_key(
+        Some("sk-ant-api03-made-up-key-for-screenshots-7f3a"),
+        &totp_at(&secret, 1),
+    )
+    .unwrap();
+    c.ai_user(
+        "ana_tech",
+        &freebv_client::api::ai::AiUserAction::Credits {
+            amount: 500,
+            reason: "Thanks for the A2338 notes".into(),
+        },
+    )
+    .unwrap();
+    app.servers.test_open_admin(Tab::Ai);
+    s.idle(&mut app, 2);
+    wait(&mut s, &mut app);
+    for _ in 0..300 {
+        s.frame(&mut app, vec![]);
+        if !app.servers.admin.test_ai_busy() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.idle(&mut app, 3);
+    s.shoot(&mut app, "admin-8-ai");
+    app.servers.admin.close();
+    app.servers.open = false;
+    app.open(fixture("gencad/meadow-f7-micro.cad"));
+    s.wait_loaded(&mut app);
+    let p = crate::ai::demo::server_panel(&addr, data.join("servers.json"));
+    crate::ai::install(&mut app.panels, &mut app.overlays, p);
+    app.panels.set_open(crate::ai::PANEL_ID, true);
+    for _ in 0..200 {
+        s.idle(&mut app, 1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.shoot(&mut app, "ai-server-1-age");
+    c.ai_confirm_age().unwrap();
+    let p = crate::ai::demo::server_panel(&addr, data.join("servers.json"));
+    crate::ai::install(&mut app.panels, &mut app.overlays, p);
+    app.panels.set_open(crate::ai::PANEL_ID, true);
+    for _ in 0..200 {
+        s.idle(&mut app, 1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.shoot(&mut app, "ai-server-2-ready");
+    app.panels.set_open(crate::ai::PANEL_ID, false);
+    app.servers.open = true;
 
     // Devices. Computer A uploads the open board's device with its
     // schematic.

@@ -31,6 +31,7 @@ pub enum Tab {
     Joins,
     Submissions,
     Blocked,
+    Ai,
     Storage,
     Audit,
 }
@@ -45,6 +46,7 @@ impl Tab {
             Tab::Joins => "Join requests",
             Tab::Submissions => "Submissions",
             Tab::Blocked => "Blocked files",
+            Tab::Ai => "AI",
             Tab::Storage => "Storage",
             Tab::Audit => "Audit log",
         }
@@ -126,6 +128,7 @@ pub struct AdminUi {
     /// The review queue (it loads itself).
     review: crate::server_submissions::Submissions,
     blocked: crate::server_blocked::Blocked,
+    ai: crate::server_ai_admin::AiAdminTab,
 }
 
 #[derive(Default)]
@@ -226,6 +229,9 @@ impl AdminUi {
         if has(builtin::MODERATE) {
             v.push(Tab::Blocked);
         }
+        if has(builtin::AI_ADMIN) || has(builtin::AI_MODERATE) {
+            v.push(Tab::Ai);
+        }
         if has(builtin::MANAGE_STORAGE) {
             v.push(Tab::Storage);
         }
@@ -286,6 +292,7 @@ impl AdminUi {
             Tab::Storage => self.run(ctx, server, |c| Reply::Storage(c.storage())),
             Tab::Submissions => self.review.reset(),
             Tab::Blocked => self.blocked.reset(),
+            Tab::Ai => self.ai.reset(),
             Tab::Audit => self.run(ctx, server, |c| {
                 Reply::Audit(c.audit(None, AUDIT_PAGE).map(|v| (v, false)))
             }),
@@ -474,6 +481,14 @@ impl AdminUi {
                     Tab::Joins => self.joins_ui(ui, server),
                     Tab::Submissions => self.review.ui(ui, server),
                     Tab::Blocked => self.blocked.ui(ui, server),
+                    Tab::Ai => {
+                        let admin = self.can(builtin::AI_ADMIN);
+                        self.ai.ui(ui, server, admin);
+                        if self.ai.take_needs_code() {
+                            self.need_code = true;
+                            self.loaded = None;
+                        }
+                    }
                     Tab::Storage => self.storage_ui(ui, server),
                     Tab::Audit => self.audit_ui(ui, server),
                 });
@@ -1566,6 +1581,10 @@ impl AdminUi {
     pub(crate) fn test_tab(&mut self, t: Tab) {
         self.tab = t;
     }
+    pub(crate) fn test_ai_busy(&self) -> bool {
+        self.ai.test_busy()
+    }
+
     pub(crate) fn test_busy(&self) -> bool {
         self.task.is_some() || self.review.test_busy() || self.blocked.test_busy()
     }
@@ -1622,6 +1641,9 @@ fn permission_text(p: &str) -> String {
         builtin::MANAGE_SETTINGS => "Change server settings",
         builtin::MANAGE_STORAGE => "Move stored files to another place",
         builtin::AUDIT => "Read the audit log",
+        builtin::AI_USE => "Use AI help paid for by this server",
+        builtin::AI_MODERATE => "Block people from AI help and give or take their credits",
+        builtin::AI_ADMIN => "Change AI help settings and the server's API key",
         other => return other.to_owned(),
     };
     s.to_owned()
@@ -1658,6 +1680,7 @@ mod tests {
                 Tab::Joins,
                 Tab::Submissions,
                 Tab::Blocked,
+                Tab::Ai,
                 Tab::Storage,
                 Tab::Audit
             ]
@@ -1667,6 +1690,8 @@ mod tests {
             vec![Tab::People, Tab::Joins, Tab::Submissions]
         );
         assert_eq!(a.tabs_for(&me(&[builtin::INVITE])), vec![Tab::Invites]);
+        assert_eq!(a.tabs_for(&me(&[builtin::AI_MODERATE])), vec![Tab::Ai]);
+        assert!(a.tabs_for(&me(&[builtin::AI_USE])).is_empty());
     }
 
     #[test]
