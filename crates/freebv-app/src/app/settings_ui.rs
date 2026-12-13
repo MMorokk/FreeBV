@@ -126,6 +126,10 @@ fn general_tab(ui: &mut egui::Ui, s: &mut Settings) {
     );
     ui.checkbox(&mut s.hide_unconnected, "Parts with no connected pin");
     ui.checkbox(&mut s.hide_ground, "Parts where every pin is ground");
+    ui.checkbox(
+        &mut s.hide_not_fitted,
+        "Not fitted parts (DNP in the file, or a value like DNP or NC)",
+    );
     ui.horizontal(|ui| {
         ui.checkbox(&mut s.hide_large, "Parts larger than");
         ui.add(

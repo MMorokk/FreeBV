@@ -401,6 +401,8 @@ pub fn draw_board(
             continue;
         };
         let info = &scene.parts[id.index()];
+        // Not fitted (DNP): no body, a dashed outline, empty pads.
+        let dnp = info.not_fitted.is_some();
         let selected = hl.parts.contains(&id);
         let extra = hl.extra_parts.contains(&id);
         let hovered = hl.hover == Some(Item::Part(id));
@@ -425,7 +427,7 @@ pub fn draw_board(
                 let (a, b) = (xf.to_screen(info.bounds.min), xf.to_screen(info.bounds.max));
                 (a.x - b.x).abs().max((a.y - b.y).abs()) < TINY_PART_PX
             };
-        if layers.part_fill && info.hull.len() >= 3 && !tiny {
+        if layers.part_fill && info.hull.len() >= 3 && !tiny && !dnp {
             let pts = screen_path(xf, &info.hull);
             let fill = if selected {
                 fade(pal.part_selected, 0.25)
@@ -445,12 +447,13 @@ pub fn draw_board(
             };
             tiny_parts.add_colored_rect(r, fade(color, alpha));
         } else if layers.part_outline || selected || extra || hovered {
-            let pts = screen_path(xf, &info.outline);
-            if pts.len() >= 2 {
-                painter.add(Shape::closed_line(
-                    pts,
-                    Stroke::new(width, fade(outline_color, alpha)),
-                ));
+            let mut pts = screen_path(xf, &info.outline);
+            let stroke = Stroke::new(width, fade(outline_color, alpha));
+            if pts.len() >= 2 && dnp {
+                pts.push(pts[0]);
+                painter.extend(Shape::dashed_line(&pts, stroke, 5.0, 4.0));
+            } else if pts.len() >= 2 {
+                painter.add(Shape::closed_line(pts, stroke));
             }
         }
         if layers.part_hull && info.outline_from_file && info.hull.len() >= 3 {
@@ -525,7 +528,7 @@ pub fn draw_board(
             let on_hover_net = hl.hover_net.is_some() && pin.net == hl.hover_net;
             // Not connected pins are blue (the FlexBV habit).
             let nc = !on_net && settings.muted_nc && scene.is_nc(pin.net);
-            let fill = layers.pin_fill;
+            let fill = layers.pin_fill && scene.parts[pin.part.index()].not_fitted.is_none();
             let mut color = if on_net {
                 net_pin_color
             } else if nc {

@@ -121,11 +121,71 @@ pub struct Part {
     pub value: Option<String>,
     /// Package or footprint name, when the format records one.
     pub package: Option<String>,
+    /// The file marks the part do-not-populate (not fitted on this build).
+    /// See [`Part::not_fitted`] for the value-based guess too.
+    #[serde(default)]
+    pub dnp: bool,
     /// Part body outline from the file. Empty when the format has none; the
     /// viewer then draws a hull around the pins.
     pub outline: Vec<Point>,
     /// Pins of this part, in file order.
     pub pins: Vec<PinId>,
+}
+
+/// Why a part counts as not fitted. See [`Part::not_fitted`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NotFitted {
+    /// The file marks it do-not-populate.
+    File,
+    /// Its value reads like `DNP`, `NOSTUFF`, `NC`, ...
+    Value,
+}
+
+impl Part {
+    /// Whether the part is left off the board: marked so in the file, or
+    /// its value is a do-not-populate word.
+    pub fn not_fitted(&self) -> Option<NotFitted> {
+        if self.dnp {
+            Some(NotFitted::File)
+        } else if self.value.as_deref().is_some_and(is_dnp_value) {
+            Some(NotFitted::Value)
+        } else {
+            None
+        }
+    }
+}
+
+/// Values that mean "not fitted": `DNP`, `DNI`, `DNF`, `NOSTUFF`, `NO_POP`,
+/// `NC`, `NF`, `NOT FITTED`, ... Only the whole value counts, so a value
+/// such as `10k DNP?` or `NCP1117` does not.
+pub fn is_dnp_value(value: &str) -> bool {
+    let v: String = value
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '_' | '-' | '.'))
+        .collect();
+    matches!(
+        v.as_str(),
+        "DNP"
+            | "DNI"
+            | "DNF"
+            | "DNS"
+            | "NP"
+            | "NOSTUFF"
+            | "NOPOP"
+            | "NOTPOP"
+            | "NOTPOPULATED"
+            | "NC"
+            | "NF"
+            | "NOTFITTED"
+            | "NOFIT"
+            | "UNFITTED"
+            | "DONOTPOPULATE"
+            | "DONOTFIT"
+            | "DONOTPLACE"
+            | "NOLOAD"
+    )
 }
 
 /// A pad or pin of a part.
@@ -552,5 +612,25 @@ mod tests {
         assert!(Side::Top.visible_from(Side::Both));
         assert!(!Side::Bottom.visible_from(Side::Top));
         assert_eq!(Side::Top.flipped(), Side::Bottom);
+    }
+
+    #[test]
+    fn dnp_values() {
+        for v in [
+            "DNP",
+            "dnp",
+            "NO_STUFF",
+            "NoStuff",
+            "NC",
+            "N.C.",
+            "Not Fitted",
+            "DNI",
+            "NO-POP",
+        ] {
+            assert!(is_dnp_value(v), "{v}");
+        }
+        for v in ["10k", "NCP1117", "DNP 10k", "100nF", "", "N/A"] {
+            assert!(!is_dnp_value(v), "{v}");
+        }
     }
 }

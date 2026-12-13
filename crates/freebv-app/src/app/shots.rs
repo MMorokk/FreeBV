@@ -1350,6 +1350,52 @@ fn net_kind_shots() {
     }
 }
 
+/// Not fitted (DNP) parts on the whitequark KiCad board: shown with a
+/// dashed outline and empty pads, then hidden by the setting.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn dnp_shots() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = fixture("kicad/whitequark-example.kicad_pcb");
+    if !path.exists() {
+        eprintln!("skip");
+        return;
+    }
+    let mut s = Shooter::new(dir);
+    for hide in [false, true] {
+        let mut app = new_app();
+        app.settings.hide_not_fitted = hide;
+        app.settings.hidden_mode = crate::settings::HiddenMode::Hidden;
+        app.open(path.clone());
+        s.wait_loaded(&mut app);
+        let (center, side) = {
+            let sc = app.scene.as_ref().unwrap();
+            let i = sc
+                .parts
+                .iter()
+                .position(|p| p.not_fitted.is_some())
+                .unwrap();
+            let n = sc.parts.iter().filter(|p| p.not_fitted.is_some()).count();
+            eprintln!("{n} not fitted parts, first {}", sc.board.parts[i].name);
+            (sc.parts[i].bounds.center(), sc.board.parts[i].side)
+        };
+        if !side.visible_from(app.cam.side) {
+            app.cam.side = side;
+        }
+        app.cam.center = center;
+        app.cam.scale = 2.0;
+        s.idle(&mut app, 4);
+        s.shoot(
+            &mut app,
+            &format!("dnp-{}", if hide { "hidden" } else { "shown" }),
+        );
+    }
+}
+
 /// Pad shapes around one part of any board, at a few zoom levels.
 ///
 /// ```text

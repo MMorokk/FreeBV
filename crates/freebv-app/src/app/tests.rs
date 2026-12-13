@@ -2722,3 +2722,36 @@ fn flip_in_butterfly_keeps_the_view() {
     assert!(app.cam.mirror);
     assert!(app.cam.center.distance(before.center) < 1e-6);
 }
+
+#[test]
+fn not_fitted_parts_can_be_hidden() {
+    use crate::scene::HideReason;
+    use freebv_core::{BoardBuilder, NotFitted, PartSpec, PinSpec};
+    let mut b = BoardBuilder::new();
+    let r1 = b.add_part(PartSpec {
+        value: Some("DNP".into()),
+        ..PartSpec::new("R1", Side::Top)
+    });
+    b.add_pin(r1, PinSpec::at(Point::new(0.0, 0.0)).net("A"));
+    let r2 = b.add_part(PartSpec {
+        value: Some("10k".into()),
+        ..PartSpec::new("R2", Side::Top)
+    });
+    b.add_pin(r2, PinSpec::at(Point::new(50.0, 0.0)).net("A"));
+    let r3 = b.add_part(PartSpec::new("R3", Side::Top));
+    b.add_pin(r3, PinSpec::at(Point::new(90.0, 0.0)).net("B"));
+    b.part_mut(r3).dnp = true;
+    let scene = Scene::new(b.finish(), "dnp.brd".into(), "BRD");
+    assert_eq!(scene.parts[0].not_fitted, Some(NotFitted::Value));
+    assert_eq!(scene.parts[1].not_fitted, None);
+    assert_eq!(scene.parts[2].not_fitted, Some(NotFitted::File));
+    let mut s = crate::settings::Settings::default();
+    assert_eq!(scene.parts[0].hide_reason(&s.hide_rules()), None);
+    s.hide_not_fitted = true;
+    let rules = s.hide_rules();
+    assert_eq!(
+        scene.parts[0].hide_reason(&rules),
+        Some(HideReason::NotFitted)
+    );
+    assert_eq!(scene.parts[1].hide_reason(&rules), None);
+}

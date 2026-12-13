@@ -400,6 +400,8 @@ pub struct Settings {
     pub hide_mechanical: bool,
     pub hide_unconnected: bool,
     pub hide_ground: bool,
+    /// Parts the file or their value marks not fitted (DNP).
+    pub hide_not_fitted: bool,
     /// Draw ground pins gray and don't select the ground net when one is
     /// clicked on the board (it would light up half the board). Search and
     /// the schematic can still select it.
@@ -806,6 +808,7 @@ impl Default for Settings {
             hide_mechanical: true,
             hide_unconnected: false,
             hide_ground: false,
+            hide_not_fitted: false,
             muted_ground: true,
             muted_nc: true,
             hide_large: true,
@@ -884,6 +887,7 @@ impl Settings {
             mechanical: self.hide_mechanical,
             all_unconnected: self.hide_unconnected,
             all_ground: self.hide_ground,
+            not_fitted: self.hide_not_fitted,
             too_large: self.hide_large,
             max_area_fraction: self.hide_large_percent / 100.0,
         }
