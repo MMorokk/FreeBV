@@ -36,6 +36,13 @@ impl Limits {
         fuel: 10_000_000_000,
         timeout: Duration::from_secs(30),
     };
+    /// One server hook call (an upload, a submission, a file to index).
+    /// Servers run these on request paths, so they stay short.
+    pub const SERVER: Limits = Limits {
+        memory: 64 << 20,
+        fuel: 2_000_000_000,
+        timeout: Duration::from_secs(2),
+    };
     /// Parsing a whole board file.
     pub const PARSE: Limits = Limits {
         memory: 512 << 20,

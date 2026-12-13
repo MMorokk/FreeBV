@@ -24,6 +24,17 @@ pub enum Kind {
     Server,
 }
 
+impl Kind {
+    /// The name manifests use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Viewer => "viewer",
+            Kind::Format => "format",
+            Kind::Server => "server",
+        }
+    }
+}
+
 /// A board format a format plugin reads.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,6 +224,18 @@ impl Manifest {
                 }
             }
         }
+        match raw.kind {
+            Kind::Server => {
+                if let Some(p) = permissions.iter().find(|p| !p.server_only()) {
+                    return Err(invalid(format!("{p} is not a server plugin permission")));
+                }
+            }
+            _ => {
+                if let Some(p) = permissions.iter().find(|p| p.server_only()) {
+                    return Err(invalid(format!("{p} is only for server plugins")));
+                }
+            }
+        }
         let mut seen = Vec::new();
         for f in &raw.formats {
             if !valid_id(&f.id) || seen.contains(&&f.id) {
@@ -323,5 +346,20 @@ permissions = ["board.read", "ui.panel", "net:api.example.com", "board.read"]
         assert!(Manifest::parse(&greedy).is_err());
         let early = base.replace("extensions", "sniff_order = 5\nextensions");
         assert!(Manifest::parse(&early).is_err());
+    }
+
+    #[test]
+    fn server_plugins_hold_only_server_permissions() {
+        let perms =
+            r#"permissions = ["board.read", "ui.panel", "net:api.example.com", "board.read"]"#;
+        let server = GOOD.replace("kind = \"viewer\"", "kind = \"server\"");
+        let ok = server.replace(perms, r#"permissions = ["server.kv", "upload.read"]"#);
+        assert_eq!(Manifest::parse(&ok).unwrap().kind, Kind::Server);
+        // No viewer permissions (and so no network) on a server plugin.
+        let greedy = server.replace(perms, r#"permissions = ["server.kv", "net:x.com"]"#);
+        assert!(Manifest::parse(&greedy).is_err());
+        // And no server permissions in the app.
+        let viewer = GOOD.replace(perms, r#"permissions = ["upload.read"]"#);
+        assert!(Manifest::parse(&viewer).is_err());
     }
 }

@@ -35,22 +35,34 @@ MIT OR Apache-2.0, so you can copy them freely.
 |---|---|---|
 | `viewer` | `freebv:plugin/viewer` | Panels, commands, overlays and analysis in the app |
 | `format` | `freebv:plugin/format` | Reads a board file format: bytes in, board out, nothing else |
-| `server` | (planned) | Hooks inside FreeBV_SRV |
+| `server` | `freebv:plugin/server` | Hooks inside FreeBV_SRV (see [Server plugins](#server-plugins)) |
 
 ## Write one
 
 Plugins are written in Rust with [`wit-bindgen`](https://crates.io/crates/wit-bindgen)
-and built for `wasm32-unknown-unknown`. Start from
-[`plugins/examples/hello`](../plugins/examples/hello) (a viewer plugin) or
-[`plugins/examples/pinlist`](../plugins/examples/pinlist) (a format plugin):
+and built for `wasm32-unknown-unknown`. The quickest start is a new project
+from the template:
 
 ```sh
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown          # once
+freebv plugin new board-stats                     # makes ./board-stats
+cd board-stats
 cargo build --release --target wasm32-unknown-unknown
+cp target/wasm32-unknown-unknown/release/board_stats.wasm .
 ```
+
+Then in FreeBV open **File > Plugins…**, tick **Developer mode** and choose
+**Load plugin folder…** with that folder. The template
+([`plugins/template`](../plugins/template)) adds one panel that counts the
+board's parts, pins and nets; edit `src/lib.rs` and `plugin.toml` from
+there. Bigger examples: [`plugins/examples/hello`](../plugins/examples/hello)
+(panel, command, overlay, storage), [`plugins/examples/pinlist`](../plugins/examples/pinlist)
+(a format plugin) and [`plugins/examples/upload-guard`](../plugins/examples/upload-guard)
+(a server plugin).
 
 The `.wasm` that comes out is a core module carrying its interface; FreeBV
 turns it into a component when it loads it, so no other tools are needed.
+When it works, [sign and publish](#sign-and-publish) it.
 
 ## plugin.toml
 
@@ -92,6 +104,10 @@ Unknown keys and unknown permissions are errors, not warnings.
 | `clipboard.write` | Copy text to the clipboard | Low |
 | `net:<host>` | Connect to `<host>` over the internet (https only, exact host) | High |
 | `format.parse` | Open a board file format (format plugins; nothing else allowed) | Low |
+| `server.kv` | Keep its own data on the server (server plugins) | Low |
+| `upload.read` | Check uploaded files: size, visibility, the uploader's role, first 1 MiB | Medium |
+| `submission.read` | See submissions waiting for review (name, submitter, counts) | Medium |
+| `search.read` | See the text of files being indexed, add search words | Medium |
 | `file.open-picker`, `server.call`, `format.export` | Reserved for later | |
 
 A call without its permission returns an error naming the permission, for
@@ -111,12 +127,31 @@ timeout:
 | commands, panel input | 64 MiB | 30 s (network time included) |
 | format sniff | 64 MiB | 0.5 s, first 64 KiB of the file |
 | format parse | 512 MiB | 20 s |
+| server hook | 64 MiB | 2 s |
 
 A plugin that traps, panics or runs over a limit is restarted from a fresh
 instance (its in-memory state is lost); after three faults it is turned
 off until FreeBV loads it again. Plugin UI is drawn by FreeBV from
 declarative widgets inside a frame that names the plugin; a plugin cannot
 open windows or dialogs, and its overlay colours are theme roles, not RGB.
+
+## Server plugins
+
+A `server` plugin runs inside FreeBV_SRV in the same host, with no WASI
+and no network. It exports `hooks()`, naming the hooks it implements, and
+the server calls each hook with one item in a fresh instance:
+
+| Hook | Needs | Gets | Returns |
+|---|---|---|---|
+| `upload.validate` | `upload.read` | hash, size, visibility, uploader's role, first 1 MiB | accept, or reject with a reason |
+| `submission.review` | `submission.read` | id, name, submitter, file and record counts | a verdict and a note for moderators |
+| `search.index` | `search.read` | hash, format, extracted names | extra search words (up to 1000) |
+
+Anything it keeps goes in its own key-value store on that server
+(`server.kv`; keys up to 256 bytes, values up to 1 MiB). It never sees the
+database, the blob store, accounts, tokens or other plugins. Server
+plugins may only hold server permissions, and app plugins may not hold
+them. `plugins/examples/upload-guard` is a small example.
 
 ## Sign and publish
 

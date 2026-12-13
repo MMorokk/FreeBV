@@ -4,7 +4,7 @@
 # them under any licence (see LICENSE-PLUGIN-EXCEPTION).
 [workspace]
 resolver = "2"
-members = ["examples/*", "tests/*"]
+members = ["examples/*", "tests/*", "template"]
 
 [workspace.package]
 version = "0.1.0"
