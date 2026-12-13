@@ -282,6 +282,10 @@ fn navigation_tab(ui: &mut egui::Ui, s: &mut Settings) {
         &mut t.lit_tracks,
         "Light up the net's copper tracks on every layer (files with tracks)",
     );
+    ui.checkbox(
+        &mut t.kind_colors,
+        "Colour power rails, clocks and resets apart (guessed from net names)",
+    );
 }
 
 /// Settings > Appearance.
@@ -577,7 +581,7 @@ pub(super) fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
     egui::Grid::new("custom-theme")
         .num_columns(4)
         .show(ui, |ui| {
-            let rows: [(&str, &mut Color32); 21] = [
+            let rows: [(&str, &mut Color32); 24] = [
                 ("Background", &mut pal.background),
                 ("Board", &mut pal.board_fill),
                 ("Board outline", &mut pal.board_outline),
@@ -588,6 +592,9 @@ pub(super) fn custom_theme_editor(ui: &mut egui::Ui, s: &mut Settings) {
                 ("Ground pins", &mut pal.pin_ground),
                 ("Selected net", &mut pal.pin_selected),
                 ("Net lines", &mut pal.net_web),
+                ("Power rail lines", &mut pal.net_power),
+                ("Clock lines", &mut pal.net_clock),
+                ("Reset lines", &mut pal.net_reset),
                 ("Text", &mut pal.text),
                 ("Pin text", &mut pal.pin_text),
                 ("Silkscreen", &mut pal.silk),

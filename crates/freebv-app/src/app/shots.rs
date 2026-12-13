@@ -1301,6 +1301,55 @@ fn track_shots() {
     }
 }
 
+/// Net kind colours: a power rail, a clock and a reset net selected on a
+/// few boards. Prints what each board's nets were sorted into.
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn net_kind_shots() {
+    use freebv_core::NetKind;
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Shooter::new(dir);
+    for (board, tag) in [
+        ("kicad/meadow-f7-micro.kicad_pcb", "meadow"),
+        ("external/CutiePi_V2_3.brd.alg", "cutiepi"),
+    ] {
+        let path = fixture(board);
+        if !path.exists() {
+            eprintln!("skip {board}");
+            continue;
+        }
+        for kind in [NetKind::Power, NetKind::Clock, NetKind::Reset] {
+            let mut app = new_app();
+            app.open(path.clone());
+            s.wait_loaded(&mut app);
+            let net = {
+                let sc = app.scene.as_ref().unwrap();
+                let b = &sc.board;
+                let names: Vec<&str> = (0..b.nets.len())
+                    .filter(|&n| sc.kinds[n] == kind)
+                    .map(|n| b.nets[n].name.as_str())
+                    .collect();
+                eprintln!("{tag} {kind:?}: {names:?}");
+                (0..b.nets.len())
+                    .filter(|&n| sc.kinds[n] == kind)
+                    .max_by_key(|&n| b.nets[n].pins.len().min(40))
+                    .map(|n| freebv_core::NetId(n as u32))
+            };
+            let Some(net) = net else { continue };
+            app.actions.push(Action::SelectNet(net));
+            s.idle(&mut app, 4);
+            s.shoot(
+                &mut app,
+                &format!("kinds-{tag}-{}", kind.label().replace(' ', "-")),
+            );
+        }
+    }
+}
+
 /// Pad shapes around one part of any board, at a few zoom levels.
 ///
 /// ```text

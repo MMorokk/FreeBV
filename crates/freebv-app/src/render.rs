@@ -2,7 +2,7 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke, StrokeKind, TextureHandle};
-use freebv_core::{NetId, PartId, PinId, Point, Side, SilkKind};
+use freebv_core::{NetId, NetKind, PartId, PinId, Point, Side, SilkKind};
 
 use crate::camera::Xf;
 use crate::netlines::{other_side_marker, DashBatch, DashStyle};
@@ -43,6 +43,14 @@ pub struct Palette {
     pub text: Color32,
     pub pin_text: Color32,
     pub net_web: Color32,
+    /// Net lines and lit tracks of power rails, clocks and resets, when
+    /// colouring by net kind is on. Unset like the reading colours below.
+    #[serde(default = "unset_color")]
+    pub net_power: Color32,
+    #[serde(default = "unset_color")]
+    pub net_clock: Color32,
+    #[serde(default = "unset_color")]
+    pub net_reset: Color32,
     pub note: Color32,
     pub reading: Color32,
     /// Readings against a reference set: within 10%, 10 to 30% off, and
@@ -113,6 +121,9 @@ impl Palette {
             // Violet: apart from the cyan of a selected net, and a diamond.
             nail: Color32::from_rgb(186, 150, 255),
             track: Color32::from_rgb(54, 96, 70),
+            net_power: Color32::from_rgb(255, 190, 60),
+            net_clock: Color32::from_rgb(190, 140, 255),
+            net_reset: Color32::from_rgb(255, 160, 130),
             via: Color32::from_rgb(170, 140, 70),
             drill: Color32::from_rgb(10, 10, 12),
             silk: Color32::from_rgba_unmultiplied(235, 235, 225, 200),
@@ -151,6 +162,9 @@ impl Palette {
             marker: Color32::from_rgb(176, 20, 170),
             nail: Color32::from_rgb(124, 72, 200),
             track: Color32::from_rgb(150, 192, 152),
+            net_power: Color32::from_rgb(190, 110, 0),
+            net_clock: Color32::from_rgb(120, 60, 200),
+            net_reset: Color32::from_rgb(205, 85, 55),
             via: Color32::from_rgb(150, 115, 30),
             drill: Color32::from_rgb(250, 250, 250),
             silk: Color32::from_rgba_unmultiplied(30, 30, 40, 200),
@@ -483,7 +497,12 @@ pub fn draw_board(
         let mut reading_labels: Vec<(Pos2, &str, Color32)> = Vec::new();
         // With a net selected, its pads can take the line colour and the
         // other pads fade back, so the net reads as one family.
-        let net_pin_color = selected_net_color(settings, pal);
+        let net_pin_color = selected_net_color(
+            settings,
+            pal,
+            hl.net
+                .map_or(pal.net_web, |n| net_line_color(scene, settings, pal, n)),
+        );
         let dim_others = settings.trace.dim_others
             && hl
                 .net
@@ -687,7 +706,8 @@ fn lit_nets(
     if scene.board.tracks.is_empty() || scene.ground[net.index()] || scene.nc[net.index()] {
         return Vec::new();
     }
-    let mut out = vec![(net, selected_net_color(settings, pal))];
+    let line = net_line_color(scene, settings, pal, net);
+    let mut out = vec![(net, selected_net_color(settings, pal, line))];
     if let Some(t) = hl.trace {
         out.extend(t.colors.iter().map(|(&n, &c)| (n, c)));
     }
@@ -758,7 +778,7 @@ fn draw_net_lines(
     };
 
     let trace = hl.trace.filter(|t| t.start == net);
-    let mut nets: Vec<(NetId, Color32)> = vec![(net, pal.net_web)];
+    let mut nets: Vec<(NetId, Color32)> = vec![(net, net_line_color(scene, settings, pal, net))];
     if let Some(t) = trace {
         nets.extend(t.trace.nets.iter().skip(1).map(|tn| {
             (
@@ -1518,10 +1538,24 @@ pub fn zoom_ring(painter: &Painter, center: Pos2, target_radius: f32, t: f32, pa
     );
 }
 
-/// The pin colour the selected net's pads take.
-pub fn selected_net_color(settings: &Settings, pal: &Palette) -> Color32 {
+/// The colour of a net's lines and lit tracks: the net line colour, or
+/// its kind's colour (power rail, clock, reset) when that is on.
+pub fn net_line_color(scene: &Scene, settings: &Settings, pal: &Palette, net: NetId) -> Color32 {
+    if !settings.trace.kind_colors {
+        return pal.net_web;
+    }
+    match scene.kinds[net.index()] {
+        NetKind::Power => pal.net_power,
+        NetKind::Clock => pal.net_clock,
+        NetKind::Reset => pal.net_reset,
+        _ => pal.net_web,
+    }
+}
+
+/// The pin colour the selected net's pads take, given its line colour.
+pub fn selected_net_color(settings: &Settings, pal: &Palette, line: Color32) -> Color32 {
     if settings.trace.pins_match_lines && settings.layers.net_web {
-        opaque(pal.net_web)
+        opaque(line)
     } else {
         pal.pin_selected
     }
@@ -1545,7 +1579,7 @@ fn legend_rows(settings: &Settings, pal: &Palette) -> Vec<(&'static str, Color32
     }
     rows.push((
         "Selected net",
-        selected_net_color(settings, pal),
+        selected_net_color(settings, pal, pal.net_web),
         Swatch::Dot,
     ));
     if settings.layers.test_points {
@@ -1659,6 +1693,9 @@ impl Palette {
             (&mut self.reading_bad, base.reading_bad),
             (&mut self.marker, base.marker),
             (&mut self.track, base.track),
+            (&mut self.net_power, base.net_power),
+            (&mut self.net_clock, base.net_clock),
+            (&mut self.net_reset, base.net_reset),
         ] {
             if *c == unset_color() {
                 *c = b;

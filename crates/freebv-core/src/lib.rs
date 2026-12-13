@@ -19,12 +19,14 @@
 mod builder;
 mod copper;
 mod geometry;
+mod netkind;
 mod shapes;
 pub mod trace;
 
 pub use builder::{BoardBuilder, PartSpec, PinSpec, ViaSpec};
 pub use copper::{CopperLayer, Track, TrackSpec};
 pub use geometry::{Point, Rect};
+pub use netkind::{net_kind, NetKind};
 pub use shapes::{circle_points, point_in_polygon, PadShape, Silk, SilkKind, SilkText, Via};
 
 use std::fmt;
@@ -177,6 +179,12 @@ impl Net {
     /// never become nets at all; see [`builder::is_unconnected_name`].
     pub fn is_nc(&self) -> bool {
         is_nc_name(&self.name)
+    }
+
+    /// Heuristic: the role the net's name suggests (power rail, clock,
+    /// reset, ...). See [`net_kind`].
+    pub fn kind(&self) -> NetKind {
+        net_kind(&self.name)
     }
 }
 
