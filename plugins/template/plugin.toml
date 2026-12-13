@@ -1,0 +1,11 @@
+id = "my-plugin"
+name = "My plugin"
+version = "0.1.0"
+publisher = "Your name"
+licence = "MIT OR Apache-2.0"
+source = "https://github.com/you/my-plugin"
+description = "What it does, in one sentence."
+kind = "viewer"
+api = "0.1"
+wasm = "my_plugin.wasm"
+permissions = ["board.read", "ui.panel"]

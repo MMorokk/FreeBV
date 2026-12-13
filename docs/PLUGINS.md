@@ -40,17 +40,29 @@ MIT OR Apache-2.0, so you can copy them freely.
 ## Write one
 
 Plugins are written in Rust with [`wit-bindgen`](https://crates.io/crates/wit-bindgen)
-and built for `wasm32-unknown-unknown`. Start from
-[`plugins/examples/hello`](../plugins/examples/hello) (a viewer plugin) or
-[`plugins/examples/pinlist`](../plugins/examples/pinlist) (a format plugin):
+and built for `wasm32-unknown-unknown`. The quickest start is a new project
+from the template:
 
 ```sh
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown          # once
+freebv plugin new board-stats                     # makes ./board-stats
+cd board-stats
 cargo build --release --target wasm32-unknown-unknown
+cp target/wasm32-unknown-unknown/release/board_stats.wasm .
 ```
+
+Then in FreeBV open **File > Plugins…**, tick **Developer mode** and choose
+**Load plugin folder…** with that folder. The template
+([`plugins/template`](../plugins/template)) adds one panel that counts the
+board's parts, pins and nets; edit `src/lib.rs` and `plugin.toml` from
+there. Bigger examples: [`plugins/examples/hello`](../plugins/examples/hello)
+(panel, command, overlay, storage), [`plugins/examples/pinlist`](../plugins/examples/pinlist)
+(a format plugin) and [`plugins/examples/upload-guard`](../plugins/examples/upload-guard)
+(a server plugin).
 
 The `.wasm` that comes out is a core module carrying its interface; FreeBV
 turns it into a component when it loads it, so no other tools are needed.
+When it works, [sign and publish](#sign-and-publish) it.
 
 ## plugin.toml
 
