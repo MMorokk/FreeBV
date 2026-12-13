@@ -222,6 +222,98 @@ impl Palette {
         }
     }
 
+    /// Gruvbox (github.com/morhetz/gruvbox) on its hard dark background:
+    /// bright colours, ground pins in its gray, not connected in its blue.
+    pub fn gruvbox_dark() -> Palette {
+        use crate::theme::gruvbox::*;
+        let a = |c: Color32, al: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), al);
+        Palette {
+            background: BG0_H,
+            // Aqua and green mixed into the background, for the board and
+            // its copper.
+            board_fill: Color32::from_rgb(43, 55, 46),
+            board_outline: GREEN,
+            part_fill: a(BG2, 120),
+            part_outline: FG4,
+            part_selected: YELLOW,
+            part_highlight: BLUE,
+            part_hull: BG4,
+            pin: ORANGE,
+            pin_ground: GRAY,
+            pin_nc: BLUE_N,
+            pin_unconnected: BG4,
+            pin_selected: YELLOW,
+            pin_hover: FG0,
+            pin1: FG1,
+            text: FG1,
+            pin_text: BG0_H,
+            net_web: a(AQUA, 235),
+            net_power: YELLOW,
+            net_clock: PURPLE,
+            net_reset: RED,
+            note: YELLOW_N,
+            reading: BLUE,
+            reading_good: GREEN,
+            reading_off: ORANGE,
+            reading_bad: RED,
+            marker: PURPLE,
+            nail: PURPLE_N,
+            track: Color32::from_rgb(66, 68, 31),
+            via: YELLOW_F,
+            drill: BG0_H,
+            silk: a(FG2, 200),
+            grid_minor: a(FG1, 14),
+            grid_major: a(FG1, 36),
+            axis: a(BLUE, 120),
+            inactive_alpha: 0.25,
+        }
+    }
+
+    /// Gruvbox light: faded colours on its cream background.
+    pub fn gruvbox_light() -> Palette {
+        use crate::theme::gruvbox::*;
+        let a = |c: Color32, al: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), al);
+        Palette {
+            background: L_BG0,
+            board_fill: Color32::from_rgb(223, 223, 182),
+            board_outline: GREEN_F,
+            part_fill: a(L_BG0_H, 150),
+            part_outline: L_FG1,
+            part_selected: ORANGE_F,
+            part_highlight: BLUE_N,
+            part_hull: L_FG4,
+            pin: ORANGE_N,
+            pin_ground: GRAY,
+            pin_nc: BLUE_F,
+            pin_unconnected: L_BG4,
+            pin_selected: YELLOW_N,
+            pin_hover: L_FG0,
+            pin1: L_FG0,
+            text: L_FG0,
+            pin_text: L_BG0,
+            // Aqua, so a selected net stands apart from blue NC pins.
+            net_web: a(AQUA_F, 235),
+            net_power: YELLOW_F,
+            net_clock: PURPLE_F,
+            net_reset: RED_F,
+            note: YELLOW_F,
+            reading: BLUE_N,
+            reading_good: GREEN_F,
+            reading_off: ORANGE_F,
+            reading_bad: RED_F,
+            marker: PURPLE_F,
+            nail: PURPLE_N,
+            track: Color32::from_rgb(221, 214, 147),
+            via: YELLOW_N,
+            drill: L_BG0_H,
+            silk: a(L_FG1, 200),
+            grid_minor: a(L_FG1, 16),
+            grid_major: a(L_FG1, 40),
+            axis: a(BLUE_F, 120),
+            inactive_alpha: 0.3,
+        }
+    }
+
     pub fn for_settings(s: &Settings) -> Palette {
         use crate::settings::BoardTheme;
         match s.board_theme {
@@ -229,6 +321,8 @@ impl Palette {
             BoardTheme::Classic => Palette::light(),
             BoardTheme::Olive => Palette::olive(),
             BoardTheme::Retro => Palette::retro(),
+            BoardTheme::Gruvbox if s.dark => Palette::gruvbox_dark(),
+            BoardTheme::Gruvbox => Palette::gruvbox_light(),
             BoardTheme::Custom => match s.custom_palette {
                 Some(mut p) => {
                     p.fill_unset();

@@ -409,6 +409,14 @@ fn shots() {
     for (name, t) in [
         ("12-theme-olive", crate::settings::ThemeChoice::Olive),
         ("13-theme-retro", crate::settings::ThemeChoice::Retro),
+        (
+            "13-theme-gruvbox-dark",
+            crate::settings::ThemeChoice::GruvboxDark,
+        ),
+        (
+            "13-theme-gruvbox-light",
+            crate::settings::ThemeChoice::GruvboxLight,
+        ),
     ] {
         let mut s = Shooter::new(dir.clone());
         let mut app = new_app();

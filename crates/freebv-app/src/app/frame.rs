@@ -500,6 +500,7 @@ impl FreeBv {
         } else {
             egui::Theme::Light
         });
+        crate::theme::set_flavor(ctx, self.settings.board_theme.flavor());
         let delay = self.settings.tooltip_delay;
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = delay);
         // Text size scales the whole window (egui's zoom). It is applied

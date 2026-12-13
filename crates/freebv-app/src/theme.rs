@@ -1,5 +1,6 @@
 //! FreeBV's own look for the egui widgets: a neutral graphite (or paper)
-//! base with an amber accent that matches the board's selection colour.
+//! base with an amber accent that matches the board's selection colour,
+//! or the Gruvbox palette (dark and light) when that theme is chosen.
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
 
@@ -74,13 +75,162 @@ impl Theme {
         sch_error: Color32::from_rgb(200, 50, 30),
     };
 
+    /// Gruvbox (dark, bright colours). Gruvbox red is under 4.5:1 on
+    /// its own backgrounds, so errors use its orange.
+    pub const GRUVBOX_DARK: Theme = Theme {
+        accent: gruvbox::YELLOW,
+        part: gruvbox::YELLOW,
+        net: gruvbox::BLUE,
+        pin: gruvbox::PURPLE,
+        danger: gruvbox::ORANGE,
+        on_danger: gruvbox::BG0_H,
+        tag: gruvbox::BLUE,
+        expected: gruvbox::BLUE,
+        ok: gruvbox::GREEN,
+        sch_backdrop: gruvbox::BG0,
+        sch_hit: gruvbox::YELLOW,
+        sch_hit_current: gruvbox::RED,
+        sch_note: gruvbox::YELLOW_N,
+        sch_hover: gruvbox::BLUE_N,
+        sch_flash: gruvbox::AQUA,
+        sch_error: gruvbox::RED,
+    };
+
+    /// Gruvbox light (faded colours).
+    pub const GRUVBOX_LIGHT: Theme = Theme {
+        accent: gruvbox::ORANGE_F,
+        part: gruvbox::ORANGE_F,
+        net: gruvbox::BLUE_F,
+        pin: gruvbox::RED_F,
+        danger: gruvbox::RED_F,
+        on_danger: gruvbox::L_BG0,
+        tag: gruvbox::BLUE_F,
+        expected: gruvbox::BLUE_F,
+        // Faded aqua, a little darker: the palette's greens are under
+        // 4.5:1 on its light backgrounds.
+        ok: Color32::from_rgb(0x38, 0x69, 0x4b),
+        sch_backdrop: gruvbox::L_BG2,
+        sch_hit: gruvbox::YELLOW_N,
+        sch_hit_current: gruvbox::RED_N,
+        sch_note: gruvbox::YELLOW,
+        sch_hover: gruvbox::BLUE_N,
+        sch_flash: gruvbox::AQUA_N,
+        sch_error: gruvbox::RED_F,
+    };
+
     pub fn of(ui: &egui::Ui) -> Theme {
-        if ui.visuals().dark_mode {
-            Theme::DARK
-        } else {
-            Theme::LIGHT
+        Theme::of_ctx(ui.ctx(), ui.visuals().dark_mode)
+    }
+
+    /// The theme in use, given whether the window is dark.
+    pub fn of_ctx(ctx: &egui::Context, dark: bool) -> Theme {
+        let flavor = ctx.data(|d| d.get_temp::<Flavor>(flavor_id()).unwrap_or_default());
+        flavor.theme(dark)
+    }
+}
+
+/// Which family of window colours is in use. Each has a dark and a light
+/// variant; egui switches between them with the appearance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Flavor {
+    #[default]
+    Classic,
+    Gruvbox,
+}
+
+impl Flavor {
+    pub fn theme(self, dark: bool) -> Theme {
+        match (self, dark) {
+            (Flavor::Classic, true) => Theme::DARK,
+            (Flavor::Classic, false) => Theme::LIGHT,
+            (Flavor::Gruvbox, true) => Theme::GRUVBOX_DARK,
+            (Flavor::Gruvbox, false) => Theme::GRUVBOX_LIGHT,
         }
     }
+
+    fn visuals(self) -> (Visuals, Visuals) {
+        match self {
+            Flavor::Classic => (dark(), light()),
+            Flavor::Gruvbox => (gruvbox_dark(), gruvbox_light()),
+        }
+    }
+}
+
+fn flavor_id() -> egui::Id {
+    egui::Id::unique("freebv-theme-flavor")
+}
+
+/// Switches the window colours to `flavor` (cheap when it is already in
+/// use).
+pub fn set_flavor(ctx: &egui::Context, flavor: Flavor) {
+    let now = ctx.data(|d| d.get_temp::<Flavor>(flavor_id()));
+    if now == Some(flavor) {
+        return;
+    }
+    let (d, l) = flavor.visuals();
+    ctx.set_visuals_of(egui::Theme::Dark, d);
+    ctx.set_visuals_of(egui::Theme::Light, l);
+    ctx.data_mut(|data| data.insert_temp(flavor_id(), flavor));
+}
+
+/// The Gruvbox palette (github.com/morhetz/gruvbox, MIT): `_N` neutral,
+/// `_F` faded (for light backgrounds), plain names the bright colours,
+/// `L_` the light backgrounds and foregrounds.
+pub mod gruvbox {
+    use egui::Color32;
+
+    const fn c(hex: u32) -> Color32 {
+        Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+    }
+
+    pub const BG0_H: Color32 = c(0x1d2021);
+    pub const BG0: Color32 = c(0x282828);
+    pub const BG0_S: Color32 = c(0x32302f);
+    pub const BG1: Color32 = c(0x3c3836);
+    pub const BG2: Color32 = c(0x504945);
+    pub const BG3: Color32 = c(0x665c54);
+    pub const BG4: Color32 = c(0x7c6f64);
+    pub const GRAY: Color32 = c(0x928374);
+    pub const FG0: Color32 = c(0xfbf1c7);
+    pub const FG1: Color32 = c(0xebdbb2);
+    pub const FG2: Color32 = c(0xd5c4a1);
+    pub const FG3: Color32 = c(0xbdae93);
+    pub const FG4: Color32 = c(0xa89984);
+
+    pub const L_BG0_H: Color32 = c(0xf9f5d7);
+    pub const L_BG0: Color32 = c(0xfbf1c7);
+    pub const L_BG0_S: Color32 = c(0xf2e5bc);
+    pub const L_BG1: Color32 = c(0xebdbb2);
+    pub const L_BG2: Color32 = c(0xd5c4a1);
+    pub const L_BG3: Color32 = c(0xbdae93);
+    pub const L_BG4: Color32 = c(0xa89984);
+    pub const L_FG0: Color32 = c(0x282828);
+    pub const L_FG1: Color32 = c(0x3c3836);
+    pub const L_FG3: Color32 = c(0x665c54);
+    pub const L_FG4: Color32 = c(0x7c6f64);
+
+    pub const RED: Color32 = c(0xfb4934);
+    pub const GREEN: Color32 = c(0xb8bb26);
+    pub const YELLOW: Color32 = c(0xfabd2f);
+    pub const BLUE: Color32 = c(0x83a598);
+    pub const PURPLE: Color32 = c(0xd3869b);
+    pub const AQUA: Color32 = c(0x8ec07c);
+    pub const ORANGE: Color32 = c(0xfe8019);
+
+    pub const RED_N: Color32 = c(0xcc241d);
+    pub const YELLOW_N: Color32 = c(0xd79921);
+    pub const BLUE_N: Color32 = c(0x458588);
+    pub const PURPLE_N: Color32 = c(0xb16286);
+    pub const AQUA_N: Color32 = c(0x689d6a);
+    pub const ORANGE_N: Color32 = c(0xd65d0e);
+
+    pub const RED_F: Color32 = c(0x9d0006);
+    pub const GREEN_F: Color32 = c(0x79740e);
+    pub const YELLOW_F: Color32 = c(0xb57614);
+    pub const BLUE_F: Color32 = c(0x076678);
+    pub const PURPLE_F: Color32 = c(0x8f3f71);
+    pub const AQUA_F: Color32 = c(0x427b58);
+    pub const ORANGE_F: Color32 = c(0xaf3a03);
 }
 
 fn dark() -> Visuals {
@@ -111,7 +261,7 @@ fn dark() -> Visuals {
     w.active.bg_stroke = Stroke::new(1.0, t.accent);
     w.open.weak_bg_fill = Color32::from_rgb(52, 56, 65);
     v.weak_text_color = Some(DARK_WEAK_TEXT);
-    disabled_look(&mut v);
+    finish(&mut v);
     v
 }
 
@@ -125,9 +275,25 @@ const LIGHT_WEAK_TEXT: Color32 = Color32::from_rgb(96, 96, 94);
 /// an enabled button's, so "can't click this" reads at a glance.
 const DISABLED_ALPHA: f32 = 0.38;
 
-/// Disabled widgets: lower contrast text and no visible fill.
-fn disabled_look(v: &mut Visuals) {
+/// What every theme shares: disabled widgets with lower contrast text
+/// and no visible fill, and FreeBV's rounded corners.
+fn finish(v: &mut Visuals) {
     v.disabled_alpha = DISABLED_ALPHA;
+    let r = CornerRadius::same(5);
+    let w = &mut v.widgets;
+    for wv in [
+        &mut w.noninteractive,
+        &mut w.inactive,
+        &mut w.hovered,
+        &mut w.active,
+        &mut w.open,
+    ] {
+        wv.corner_radius = r;
+    }
+    v.window_corner_radius = CornerRadius::same(8);
+    v.menu_corner_radius = CornerRadius::same(6);
+    v.collapsing_header_frame = false;
+    v.indent_has_left_vline = false;
 }
 
 fn light() -> Visuals {
@@ -155,31 +321,85 @@ fn light() -> Visuals {
     w.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(52, 52, 50));
     w.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(40, 40, 38));
     v.weak_text_color = Some(LIGHT_WEAK_TEXT);
-    disabled_look(&mut v);
+    finish(&mut v);
+    v
+}
+
+fn gruvbox_dark() -> Visuals {
+    use gruvbox::*;
+    let mut v = Visuals::dark();
+    let t = Theme::GRUVBOX_DARK;
+    v.panel_fill = BG0;
+    v.window_fill = BG0_S;
+    v.faint_bg_color = BG0_S;
+    v.extreme_bg_color = BG0_H;
+    v.code_bg_color = BG1;
+    v.window_stroke = Stroke::new(1.0, BG2);
+    v.selection.bg_fill = BG3;
+    v.selection.stroke = Stroke::new(1.0, YELLOW);
+    v.hyperlink_color = t.accent;
+    v.warn_fg_color = t.accent;
+    v.error_fg_color = t.danger;
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, BG1);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, FG2);
+    w.inactive.weak_bg_fill = BG1;
+    w.inactive.bg_fill = BG1;
+    w.inactive.fg_stroke = Stroke::new(1.0, FG1);
+    w.hovered.weak_bg_fill = BG2;
+    w.hovered.bg_fill = BG2;
+    w.hovered.bg_stroke = Stroke::new(1.0, BG4);
+    w.hovered.fg_stroke = Stroke::new(1.5, FG0);
+    w.active.weak_bg_fill = BG3;
+    w.active.bg_fill = BG3;
+    w.active.bg_stroke = Stroke::new(1.0, t.accent);
+    w.active.fg_stroke = Stroke::new(2.0, FG0);
+    w.open.weak_bg_fill = BG2;
+    w.open.bg_fill = BG1;
+    v.weak_text_color = Some(FG3);
+    finish(&mut v);
+    v
+}
+
+fn gruvbox_light() -> Visuals {
+    use gruvbox::*;
+    let mut v = Visuals::light();
+    let t = Theme::GRUVBOX_LIGHT;
+    v.panel_fill = L_BG0;
+    v.window_fill = L_BG0_H;
+    v.faint_bg_color = L_BG0_S;
+    v.extreme_bg_color = L_BG0_H;
+    v.code_bg_color = L_BG1;
+    v.window_stroke = Stroke::new(1.0, L_BG2);
+    v.selection.bg_fill = L_BG2;
+    v.selection.stroke = Stroke::new(1.0, ORANGE_F);
+    v.hyperlink_color = t.accent;
+    v.warn_fg_color = t.accent;
+    v.error_fg_color = t.danger;
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, L_BG1);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, L_FG1);
+    w.inactive.weak_bg_fill = L_BG1;
+    w.inactive.bg_fill = L_BG1;
+    w.inactive.fg_stroke = Stroke::new(1.0, L_FG0);
+    w.hovered.weak_bg_fill = L_BG2;
+    w.hovered.bg_fill = L_BG2;
+    w.hovered.bg_stroke = Stroke::new(1.0, YELLOW_F);
+    w.active.weak_bg_fill = L_BG3;
+    w.active.bg_fill = L_BG3;
+    w.active.bg_stroke = Stroke::new(1.0, t.accent);
+    w.open.weak_bg_fill = L_BG1;
+    v.weak_text_color = Some(L_FG3);
+    finish(&mut v);
     v
 }
 
 /// Installs FreeBV's visuals, spacing and text sizes for both themes.
 pub fn install(ctx: &egui::Context) {
     crate::render::install_board_font(ctx);
-    ctx.set_visuals_of(egui::Theme::Dark, dark());
-    ctx.set_visuals_of(egui::Theme::Light, light());
+    ctx.data_mut(|d| d.remove::<Flavor>(flavor_id()));
+    set_flavor(ctx, Flavor::Classic);
     ctx.all_styles_mut(|s| {
-        let r = CornerRadius::same(5);
-        let w = &mut s.visuals.widgets;
-        for wv in [
-            &mut w.noninteractive,
-            &mut w.inactive,
-            &mut w.hovered,
-            &mut w.active,
-            &mut w.open,
-        ] {
-            wv.corner_radius = r;
-        }
-        s.visuals.window_corner_radius = CornerRadius::same(8);
-        s.visuals.menu_corner_radius = CornerRadius::same(6);
-        s.visuals.collapsing_header_frame = false;
-        s.visuals.indent_has_left_vline = false;
         s.spacing.item_spacing = egui::vec2(8.0, 5.0);
         s.spacing.button_padding = egui::vec2(8.0, 3.0);
         s.spacing.interact_size.y = 22.0;
@@ -256,6 +476,8 @@ mod tests {
         for (name, v, t) in [
             ("dark", dark(), Theme::DARK),
             ("light", light(), Theme::LIGHT),
+            ("gruvbox dark", gruvbox_dark(), Theme::GRUVBOX_DARK),
+            ("gruvbox light", gruvbox_light(), Theme::GRUVBOX_LIGHT),
         ] {
             let body = [
                 ("text", v.text_color()),
@@ -286,14 +508,24 @@ mod tests {
 
     #[test]
     fn banner_text_is_readable() {
-        for t in [Theme::DARK, Theme::LIGHT] {
+        for t in [
+            Theme::DARK,
+            Theme::LIGHT,
+            Theme::GRUVBOX_DARK,
+            Theme::GRUVBOX_LIGHT,
+        ] {
             assert!(contrast(t.on_danger, t.danger) >= 4.5);
         }
     }
 
     #[test]
     fn disabled_buttons_look_disabled() {
-        for (name, v) in [("dark", dark()), ("light", light())] {
+        for (name, v) in [
+            ("dark", dark()),
+            ("light", light()),
+            ("gruvbox dark", gruvbox_dark()),
+            ("gruvbox light", gruvbox_light()),
+        ] {
             let bg = v.panel_fill;
             let a = v.disabled_alpha;
             let text = v.widgets.inactive.fg_stroke.color;
@@ -310,5 +542,22 @@ mod tests {
             assert!(t_off < t_on * 0.5, "{name}: text {t_on:.2} vs {t_off:.2}");
             assert!(t_off >= 1.8, "{name}: disabled text {t_off:.2}:1");
         }
+    }
+
+    #[test]
+    fn flavor_switches_visuals_and_theme() {
+        let ctx = egui::Context::default();
+        set_flavor(&ctx, Flavor::Classic);
+        assert_eq!(Theme::of_ctx(&ctx, true).accent, Theme::DARK.accent);
+        set_flavor(&ctx, Flavor::Gruvbox);
+        assert_eq!(Theme::of_ctx(&ctx, true).accent, gruvbox::YELLOW);
+        assert_eq!(Theme::of_ctx(&ctx, false).accent, gruvbox::ORANGE_F);
+        ctx.set_theme(egui::Theme::Dark);
+        let v = ctx.global_style().visuals.clone();
+        assert_eq!(v.panel_fill, gruvbox::BG0);
+        // The shared corners survive the switch.
+        assert_eq!(v.window_corner_radius, CornerRadius::same(8));
+        set_flavor(&ctx, Flavor::Classic);
+        assert_ne!(ctx.global_style().visuals.panel_fill, gruvbox::BG0);
     }
 }

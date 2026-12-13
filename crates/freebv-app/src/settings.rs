@@ -496,7 +496,20 @@ pub enum BoardTheme {
     Classic,
     Olive,
     Retro,
+    /// Gruvbox colours for the board and the windows; follows the dark /
+    /// light setting like `Classic`.
+    Gruvbox,
     Custom,
+}
+
+impl BoardTheme {
+    /// The window colours that go with these board colours.
+    pub fn flavor(self) -> crate::theme::Flavor {
+        match self {
+            BoardTheme::Gruvbox => crate::theme::Flavor::Gruvbox,
+            _ => crate::theme::Flavor::Classic,
+        }
+    }
 }
 
 /// The themes offered in menus: each sets the board colours and whether
@@ -509,16 +522,20 @@ pub enum ThemeChoice {
     Light,
     Olive,
     Retro,
+    GruvboxDark,
+    GruvboxLight,
     Custom,
 }
 
 impl ThemeChoice {
-    pub const ALL: [ThemeChoice; 6] = [
+    pub const ALL: [ThemeChoice; 8] = [
         ThemeChoice::System,
         ThemeChoice::Dark,
         ThemeChoice::Light,
         ThemeChoice::Olive,
         ThemeChoice::Retro,
+        ThemeChoice::GruvboxDark,
+        ThemeChoice::GruvboxLight,
         ThemeChoice::Custom,
     ];
 
@@ -529,6 +546,8 @@ impl ThemeChoice {
             ThemeChoice::Light => "Light",
             ThemeChoice::Olive => "Olive",
             ThemeChoice::Retro => "Retro",
+            ThemeChoice::GruvboxDark => "Gruvbox dark",
+            ThemeChoice::GruvboxLight => "Gruvbox light",
             ThemeChoice::Custom => "Custom",
         }
     }
@@ -542,6 +561,8 @@ impl Settings {
             (BoardTheme::Classic, Appearance::Light) => ThemeChoice::Light,
             (BoardTheme::Olive, _) => ThemeChoice::Olive,
             (BoardTheme::Retro, _) => ThemeChoice::Retro,
+            (BoardTheme::Gruvbox, _) if self.dark => ThemeChoice::GruvboxDark,
+            (BoardTheme::Gruvbox, _) => ThemeChoice::GruvboxLight,
             (BoardTheme::Custom, _) => ThemeChoice::Custom,
         }
     }
@@ -575,6 +596,15 @@ impl Settings {
             ThemeChoice::Retro => {
                 self.board_theme = BoardTheme::Retro;
                 self.set_appearance(Appearance::Dark, None);
+            }
+            ThemeChoice::GruvboxDark | ThemeChoice::GruvboxLight => {
+                self.board_theme = BoardTheme::Gruvbox;
+                let a = if t == ThemeChoice::GruvboxDark {
+                    Appearance::Dark
+                } else {
+                    Appearance::Light
+                };
+                self.set_appearance(a, None);
             }
             ThemeChoice::Custom => {
                 // Start from what is on screen now.
@@ -1055,6 +1085,13 @@ mod tests {
         s.set_theme(ThemeChoice::Retro);
         assert!(s.dark);
         assert_eq!(Palette::for_settings(&s).background, egui::Color32::BLACK);
+        s.set_theme(ThemeChoice::GruvboxLight);
+        assert!(!s.dark);
+        assert_eq!(Palette::for_settings(&s), Palette::gruvbox_light());
+        s.set_theme(ThemeChoice::GruvboxDark);
+        assert!(s.dark);
+        assert_eq!(Palette::for_settings(&s), Palette::gruvbox_dark());
+        assert_eq!(s.board_theme.flavor(), crate::theme::Flavor::Gruvbox);
         // Custom keeps the colours it was first given.
         let mut pal = Palette::olive();
         pal.pin = egui::Color32::from_rgb(1, 2, 3);
