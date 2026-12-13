@@ -20,8 +20,13 @@ fn plugin_folder(dir: &str, wasm: &str) -> Option<PathBuf> {
         eprintln!("skipping: plugins not built");
         return None;
     }
-    let folder =
-        std::env::temp_dir().join(format!("freebv-app-plugin-{}-{wasm}", std::process::id()));
+    // One folder per call: tests run in parallel and remove their folders.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!(
+        "freebv-app-plugin-{}-{n}-{wasm}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::copy(
         root.join("plugins").join(dir).join("plugin.toml"),
