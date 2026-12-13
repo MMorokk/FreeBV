@@ -6,7 +6,7 @@
 use egui::{Key, RichText};
 use freebv_core::{NetId, PartId, PinId};
 use freebv_store::jobs::Jobs;
-use freebv_store::{deviation, parse_reading, Lead, PowerState, Quantity, SetKind, Target};
+use freebv_store::{deviation_within, parse_reading, Lead, PowerState, Quantity, SetKind, Target};
 
 use crate::app::Action;
 use crate::notes::{percent, Notes, ReadingsEdit};
@@ -21,6 +21,8 @@ pub enum WalkKind {
     PartPins(PartId),
     /// Nets the reference set has and the active set does not yet.
     Unmeasured,
+    /// Measured nets off the reference set, far off first.
+    OffReference,
 }
 
 impl WalkKind {
@@ -29,6 +31,7 @@ impl WalkKind {
             WalkKind::PowerRails => "power rails".into(),
             WalkKind::PartPins(p) => format!("pins of {}", scene.board.part(p).name),
             WalkKind::Unmeasured => "nets still to measure".into(),
+            WalkKind::OffReference => "readings off the reference".into(),
         }
     }
 }
@@ -117,6 +120,7 @@ pub fn walk_nets(kind: WalkKind, scene: &Scene, notes: &Notes) -> Vec<NetId> {
             }
             v
         }
+        WalkKind::OffReference => off_reference(scene, notes),
         WalkKind::Unmeasured => {
             let st = &notes.state;
             let (Some(rf), Some(act)) = (st.reference(), st.active()) else {
@@ -146,6 +150,25 @@ pub fn walk_nets(kind: WalkKind, scene: &Scene, notes: &Notes) -> Vec<NetId> {
     };
     out.truncate(2000);
     out
+}
+
+/// Measured nets whose readings are off the reference set: far off
+/// first, then somewhat off, each by name.
+pub fn off_reference(scene: &Scene, notes: &Notes) -> Vec<NetId> {
+    use freebv_store::Deviation;
+    let b = &scene.board;
+    let mut v: Vec<(std::cmp::Reverse<Deviation>, String, NetId)> = notes
+        .readings
+        .iter()
+        .filter_map(|(&n, m)| match m.deviation {
+            Some(d @ (Deviation::Off | Deviation::Bad)) => {
+                Some((std::cmp::Reverse(d), b.net(n).name.to_lowercase(), n))
+            }
+            _ => None,
+        })
+        .collect();
+    v.sort();
+    v.into_iter().map(|(_, _, n)| n).collect()
 }
 
 /// The pin to probe for a net: a pin of a two-pin part (a capacitor or
@@ -200,7 +223,7 @@ impl ReadingsUi {
                                 ));
                             match st.reference_for(r) {
                                 Some(rf) => {
-                                    let (d, rel) = deviation(r.quantity, r.value, rf.value);
+                                    let (d, rel) = deviation_within(r.quantity, r.value, rf.value, notes.tolerance);
                                     let pal = if ui.visuals().dark_mode { crate::render::Palette::dark() } else { crate::render::Palette::light() };
                                     let col = crate::render::deviation_color(Some(d), &pal);
                                     ui.label(RichText::new(format!("ref {}", r.quantity.format(rf.value))).weak());

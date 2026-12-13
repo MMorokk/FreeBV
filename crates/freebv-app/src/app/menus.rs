@@ -385,6 +385,17 @@ impl FreeBv {
                     {
                         self.actions.push(Action::WalkStart(crate::readings_ui::WalkKind::Unmeasured));
                     }
+                    let off = match &self.scene {
+                        Some(sc) => crate::readings_ui::off_reference(sc, &self.notes).len(),
+                        None => 0,
+                    };
+                    if ui
+                        .add_enabled(off > 0, egui::Button::new(format!("Walk readings off the reference ({off})")))
+                        .on_hover_text("Measured nets outside the tolerance of the reference set, far off first (Settings > Advanced sets the tolerance)")
+                        .clicked()
+                    {
+                        self.actions.push(Action::WalkStart(crate::readings_ui::WalkKind::OffReference));
+                    }
                     if ui.add_enabled(self.readings_ui.walk.is_some(), egui::Button::new("Stop walking")).clicked() {
                         self.actions.push(Action::WalkStop);
                     }

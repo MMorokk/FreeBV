@@ -410,10 +410,39 @@ pub enum Deviation {
     Bad,
 }
 
+/// How far off a reading may be: up to `good` (a fraction, 0.10 = 10%) is
+/// [`Deviation::Good`], up to `off` is [`Deviation::Off`], beyond is
+/// [`Deviation::Bad`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Tolerance {
+    pub good: f64,
+    pub off: f64,
+}
+
+impl Default for Tolerance {
+    fn default() -> Self {
+        Tolerance {
+            good: 0.10,
+            off: 0.30,
+        }
+    }
+}
+
+/// Compares `value` with `reference` with the default 10% / 30%
+/// [`Tolerance`]. See [`deviation_within`].
+pub fn deviation(quantity: Quantity, value: f64, reference: f64) -> (Deviation, Option<f64>) {
+    deviation_within(quantity, value, reference, Tolerance::default())
+}
+
 /// Compares `value` with `reference`. Both open (`OL`) is good; one open
 /// is bad. Values very near zero are compared with a small absolute
 /// tolerance, so 0.002 V against 0.000 V is not 100% off.
-pub fn deviation(quantity: Quantity, value: f64, reference: f64) -> (Deviation, Option<f64>) {
+pub fn deviation_within(
+    quantity: Quantity,
+    value: f64,
+    reference: f64,
+    tol: Tolerance,
+) -> (Deviation, Option<f64>) {
     match (value.is_infinite(), reference.is_infinite()) {
         (true, true) => return (Deviation::Good, Some(0.0)),
         (true, false) | (false, true) => return (Deviation::Bad, None),
@@ -429,9 +458,9 @@ pub fn deviation(quantity: Quantity, value: f64, reference: f64) -> (Deviation, 
     let diff = value - reference;
     let rel = diff / reference.abs().max(floor);
     let d = rel.abs();
-    let dev = if d <= 0.10 || diff.abs() <= floor {
+    let dev = if d <= tol.good || diff.abs() <= floor {
         Deviation::Good
-    } else if d <= 0.30 {
+    } else if d <= tol.off.max(tol.good) {
         Deviation::Off
     } else {
         Deviation::Bad
@@ -596,6 +625,14 @@ mod tests {
         assert_eq!(deviation(Quantity::Voltage, 0.002, 0.0).0, Good);
         let (_, rel) = deviation(q, 0.4, 0.5);
         assert!((rel.unwrap() + 0.2).abs() < 1e-9);
+        // A tighter tolerance: 5% good, 15% off.
+        let tight = Tolerance {
+            good: 0.05,
+            off: 0.15,
+        };
+        assert_eq!(deviation_within(q, 0.47, 0.45, tight).0, Good);
+        assert_eq!(deviation_within(q, 0.50, 0.45, tight).0, Off);
+        assert_eq!(deviation_within(q, 0.538, 0.45, tight).0, Bad);
     }
 
     #[test]

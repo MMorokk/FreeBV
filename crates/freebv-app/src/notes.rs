@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use freebv_core::NetId;
 use freebv_store::{
-    deviation, BoardState, Deviation, Id, Lead, PowerState, Quantity, SetKind, Source, Store,
-    Target, ViewState,
+    deviation_within, BoardState, Deviation, Id, Lead, PowerState, Quantity, SetKind, Source,
+    Store, Target, ViewState,
 };
 
 use crate::render::Item;
@@ -66,6 +66,8 @@ pub struct Notes {
     /// Latest readings per net in the active set, compared with the
     /// reference set.
     pub readings: HashMap<NetId, ReadingMark>,
+    /// How far off a reading may be from the reference (from settings).
+    pub tolerance: freebv_store::Tolerance,
     pub editor: Option<Editor>,
     /// The last save error, shown until the next successful save.
     pub error: Option<String>,
@@ -127,7 +129,8 @@ impl Notes {
                         let mut s =
                             format!("{} {}", r.quantity.letter(), r.quantity.format(r.value));
                         if let Some(rf) = self.state.reference_for(r) {
-                            let (d, rel) = deviation(r.quantity, r.value, rf.value);
+                            let (d, rel) =
+                                deviation_within(r.quantity, r.value, rf.value, self.tolerance);
                             worst = worst.max(Some(d));
                             if let Some(rel) = rel.filter(|x| x.abs() >= 0.005) {
                                 s.push_str(&format!(" ({})", percent(rel)));
