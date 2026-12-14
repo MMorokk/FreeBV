@@ -60,4 +60,9 @@
     <icon name="freebv"/>
     <glob pattern="*.epro"/>
   </mime-type>
+  <mime-type type="application/x-freebv-tvw">
+    <comment>Teboview boardview</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.tvw"/>
+  </mime-type>
 </mime-info>

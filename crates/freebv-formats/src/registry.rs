@@ -100,8 +100,9 @@ impl Registry {
     pub fn with_builtins() -> Registry {
         use crate::*;
         // Same order as the detection chain this replaced.
-        let sniff: [(Format, &str, Sniff); 15] = [
+        let sniff: [(Format, &str, Sniff); 16] = [
             (Format::Xzz, "xzz", xzz::is_xzz),
+            (Format::Tvw, "tvw", tvw::is_tvw),
             (Format::Brd, "brd", brd::is_brd),
             (Format::Brd2, "brd2", brd2::is_brd2),
             (Format::Bvr3, "bvr3", bvr::is_v3),

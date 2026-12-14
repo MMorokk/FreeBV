@@ -68,6 +68,6 @@ online are leaked vendor boardviews, which must not go in this public repo.
   KiCad 9's `kicad-cli pcb export odb` / `gencad` can generate them from the
   `kicad/` boards here. That is a good follow-up for CI.
 
-For the closed formats, parser tests should use small synthetic files written
-from the public format notes (for example OpenBoardView's loaders, MIT) once
-those parsers exist.
+For the closed formats, parser tests use small synthetic files written from
+the public format notes (for example OpenBoardView's loaders and eagleview,
+both MIT): see `xzz::synth` and `tvw::synth` in `freebv-formats`.

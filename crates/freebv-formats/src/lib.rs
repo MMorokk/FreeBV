@@ -27,6 +27,7 @@
 //! | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | [`allegro`] |
 //! | EasyEDA Pro project | `.epro` | [`easyeda`] |
 //! | XZZ PCB (key supplied by the user) | `.pcb` | [`xzz`] |
+//! | Teboview (Tebo-ICT view) | `.tvw` | [`tvw`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
@@ -50,6 +51,7 @@ pub mod pads;
 pub mod registry;
 mod sexpr;
 mod text;
+pub mod tvw;
 pub mod xzz;
 mod zip;
 
@@ -80,10 +82,11 @@ pub enum Format {
     Allegro,
     EasyEdaPro,
     Xzz,
+    Tvw,
 }
 
 impl Format {
-    pub const ALL: [Format; 15] = [
+    pub const ALL: [Format; 16] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -99,6 +102,7 @@ impl Format {
         Format::Allegro,
         Format::EasyEdaPro,
         Format::Xzz,
+        Format::Tvw,
     ];
 
     pub fn name(self) -> &'static str {
@@ -118,6 +122,7 @@ impl Format {
             Format::Allegro => "Allegro extract",
             Format::EasyEdaPro => "EasyEDA Pro",
             Format::Xzz => "XZZ PCB",
+            Format::Tvw => "Teboview TVW",
         }
     }
 
@@ -137,6 +142,7 @@ impl Format {
             Format::Allegro => &["alg", "txt"],
             Format::EasyEdaPro => &["epro"],
             Format::Xzz => &["pcb"],
+            Format::Tvw => &["tvw"],
         }
     }
 
@@ -164,6 +170,7 @@ impl Format {
             Format::Allegro => allegro::parse(bytes),
             Format::EasyEdaPro => easyeda::parse(bytes),
             Format::Xzz => xzz::parse(bytes, options.xzz_key.as_ref()),
+            Format::Tvw => tvw::parse(bytes),
         }
     }
 }
