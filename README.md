@@ -1,6 +1,11 @@
-# FreeBV
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/freebv-logo-dark-bg.svg">
+    <img src="docs/logo/freebv-logo.svg" alt="FreeBV" width="416">
+  </picture>
+</h1>
 
-**A free boardview viewer for repairing electronics.**
+<p align="center"><b>A free boardview viewer for repairing electronics.</b></p>
 
 FreeBV opens the boardview files that show where every part, pin and
 connection sits on a circuit board, so you can find the right test point in

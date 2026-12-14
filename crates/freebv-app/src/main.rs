@@ -67,6 +67,7 @@ mod theme;
 mod tracing;
 mod tracks;
 mod update;
+mod window_icon;
 mod winsys;
 
 use std::path::{Path, PathBuf};
@@ -135,14 +136,18 @@ fn usage() -> ExitCode {
 
 fn run_viewer(files: Vec<PathBuf>) -> ExitCode {
     let window_system = winsys::load();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("FreeBV")
+        .with_app_id("freebv")
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([480.0, 320.0])
+        .with_drag_and_drop(true);
+    if let Some(icon) = window_icon::icon() {
+        viewport = viewport.with_icon(icon);
+    }
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("FreeBV")
-            .with_app_id("freebv")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([480.0, 320.0])
-            .with_drag_and_drop(true),
+        viewport,
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
