@@ -498,9 +498,9 @@ fn shots() {
     std::fs::write(
         gdir.join("uno.md"),
         "# Uno: not detected on USB\nboards: arduino-uno\nFor boards that power up but do not show a serial port.\n\n\
-         ## Check 5V from USB\nMeasure +5V to ground with the board on USB. Expect 4.8 to 5.1 V.\nnet: +5V\n\n\
-         ## Check the USB chip clock\nThe 16U2 needs its 16 MHz crystal. Measure both crystal pins; about half of 5V on each means it runs.\npart: Y1\nlink: https://en.wikipedia.org/wiki/Crystal_oscillator\n\n\
-         ## Check the USB lines\nD+ and D- in diode mode, red lead on ground: about 0.5 to 0.7.\npart: U3\n",
+         ## Check 5V from USB\nMeasure +5V to ground with the board on USB. \nnet: +5V\nexpect: voltage 4.8..5.1 V\n\n\
+         ## Check the USB chip clock\nThe 16U2 needs its 16 MHz crystal. Measure both crystal pins; about half of 5V on each means it runs.\npart: Y1\nexpect: 2.5 V ±20%\nlink: https://en.wikipedia.org/wiki/Crystal_oscillator\n\n\
+         ## Check the USB lines\nD+ and D- in diode mode, red lead on ground.\npart: U3\nexpect: diode 0.5..0.7 V\n",
     )
     .unwrap();
     app.guides.dir = Some(gdir.clone());
@@ -518,6 +518,35 @@ fn shots() {
     app.actions.push(Action::GuideStep(1));
     s.idle(&mut app, 6);
     s.shoot(&mut app, "16-guides");
+    // 16b. The results of a guided run: one pass, one fail, one skip.
+    use crate::guide_run_ui::Record;
+    use freebv_store::runs::{Outcome, Reading};
+    use freebv_store::Quantity;
+    let mut acts = Vec::new();
+    app.guides.board = app.scene.as_ref().unwrap().file_name();
+    for (step, outcome, value, note) in [
+        (0, Outcome::Pass, Some(4.97), ""),
+        (1, Outcome::Skip, None, "no scope here"),
+        (2, Outcome::Fail, Some(0.12), "D- low, 16U2 suspect"),
+    ] {
+        app.guides.current = Some((gi, step));
+        let q = if step == 2 {
+            Quantity::Diode
+        } else {
+            Quantity::Voltage
+        };
+        app.guides.record(
+            Record {
+                outcome,
+                value: value.map(|v| Reading::new(q, v)),
+                note: note.into(),
+            },
+            &mut acts,
+        );
+    }
+    app.actions.extend(acts);
+    s.idle(&mut app, 6);
+    s.shoot(&mut app, "16b-guide-results");
     let _ = std::fs::remove_dir_all(&gdir);
 
     // 17. A PDF on its own, no board.
@@ -1534,6 +1563,7 @@ fn ui_symbols_have_glyphs() {
         include_str!("widgets.rs"),
         include_str!("windows.rs"),
         include_str!("../device_ui.rs"),
+        include_str!("../guide_run_ui.rs"),
         include_str!("../guides_ui.rs"),
         include_str!("../jobs_ui.rs"),
         include_str!("../key_prompt.rs"),

@@ -299,12 +299,38 @@ link: https://example.com/ppbus-explained
 ## Check the charger chip
 part: U7000
 pin: U7000.3
+expect: diode 0.3..0.6 V
 ```
 
 `#` starts the guide and each `##` starts a step. `boards:` lists words
 that appear in the board file names it is for (leave it out to match every
-board). In a step, `net:`, `part:` and `pin:` say what to show, and
-`link:` adds a web link. Every other line is the step's text.
+board). In a step, `net:`, `part:` and `pin:` say what to show, `link:`
+adds a web link and `expect:` gives what a good board reads there. Every
+other line is the step's text.
+
+**Guided repair.** Following a guide records your results. Type the reading
+under the step and press **Check** (or Enter): FreeBV passes or fails the
+step against its `expect:` value. Or press **Pass**, **Fail** or **Skipped**
+yourself, with an optional note. The next open step comes up, and when
+every step has a result FreeBV shows them all. **Results** shows them at any
+time; **Copy report** copies them as text for a repair job or a message.
+Results are kept per board, and an unfinished run is picked up where you
+left it.
+
+![The results of a guided repair](screenshots/guide-guide-results.png)
+
+`expect:` takes a quantity word (`diode`, `voltage`, `resistance`,
+`capacitance`, `current`, `frequency`, `continuity`) or a unit, and one of:
+
+| Write | Means |
+|---|---|
+| `12.5 V` | within 10 % of 12.5 V |
+| `12.5 V ±5%` or `3.3 V +- 0.1` | within that much |
+| `diode 0.3..0.6 V`, `0.3 - 0.6 V`, `300 to 600 mV` | a range |
+| `resistance > 100k`, `continuity < 2` | above or below |
+| `resistance OL` | open circuit |
+
+A line FreeBV cannot read stays in the step's text, so a typo is easy to spot.
 
 ## Servers
 

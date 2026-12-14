@@ -31,6 +31,7 @@ pub mod guides;
 pub mod jobs;
 pub mod library;
 pub mod packs;
+pub mod runs;
 pub mod sync;
 mod v1;
 
@@ -369,6 +370,11 @@ impl Store {
     /// Where the repair jobs live.
     pub fn jobs_path(&self) -> PathBuf {
         self.dir.join("jobs.json")
+    }
+
+    /// Where the guided repair runs live.
+    pub fn runs_path(&self) -> PathBuf {
+        self.dir.join("guide-runs.json")
     }
 
     /// The folder of diagnostic guides.
