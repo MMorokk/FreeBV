@@ -16,9 +16,11 @@
 //! | Testlink BRD (plain and encoded) | `.brd` | [`brd`] |
 //! | Testlink BRD2 (`BRDOUT:`) | `.brd` | [`brd2`] |
 //! | Honhan BDV | `.bdv` | [`bdv`] |
+//! | The same as loose `format.asc`, `pins.asc`, `nails.asc` files | `.asc` | [`asc_set`] |
 //! | Boardview Raw 1 and 3 | `.bvr` | [`bvr`] |
 //! | GenCAD 1.4 | `.cad` | [`gencad`] |
 //! | ASUS FZ (key supplied by the user) | `.fz` | [`fz`] |
+//! | ASUS CAE: FZ layout, its own key (supplied by the user) | `.cae` | [`fz`] |
 //! | KiCad board | `.kicad_pcb` | [`kicad`] |
 //! | Eagle board (XML, and binary from version 3) | `.brd` | [`eagle`] |
 //! | PADS PowerPCB ASCII | `.asc` | [`pads`] |
@@ -28,14 +30,17 @@
 //! | EasyEDA Pro project | `.epro` | [`easyeda`] |
 //! | XZZ PCB (key supplied by the user) | `.pcb` | [`xzz`] |
 //! | Teboview (Tebo-ICT view) | `.tvw` | [`tvw`] |
+//! | CST | `.cst` | [`cst`] |
 //!
 //! Export: [`export::bvr3`] writes BVR3.
 
 pub mod allegro;
+pub mod asc_set;
 pub mod bdv;
 pub mod brd;
 pub mod brd2;
 pub mod bvr;
+pub mod cst;
 pub mod eagle;
 mod eagle_bin;
 pub mod easyeda;
@@ -83,10 +88,12 @@ pub enum Format {
     EasyEdaPro,
     Xzz,
     Tvw,
+    Cae,
+    Cst,
 }
 
 impl Format {
-    pub const ALL: [Format; 16] = [
+    pub const ALL: [Format; 18] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -103,6 +110,8 @@ impl Format {
         Format::EasyEdaPro,
         Format::Xzz,
         Format::Tvw,
+        Format::Cae,
+        Format::Cst,
     ];
 
     pub fn name(self) -> &'static str {
@@ -123,6 +132,8 @@ impl Format {
             Format::EasyEdaPro => "EasyEDA Pro",
             Format::Xzz => "XZZ PCB",
             Format::Tvw => "Teboview TVW",
+            Format::Cae => "ASUS CAE",
+            Format::Cst => "CST",
         }
     }
 
@@ -143,6 +154,8 @@ impl Format {
             Format::EasyEdaPro => &["epro"],
             Format::Xzz => &["pcb"],
             Format::Tvw => &["tvw"],
+            Format::Cae => &["cae"],
+            Format::Cst => &["cst"],
         }
     }
 
@@ -171,6 +184,12 @@ impl Format {
             Format::EasyEdaPro => easyeda::parse(bytes),
             Format::Xzz => xzz::parse(bytes, options.xzz_key.as_ref()),
             Format::Tvw => tvw::parse(bytes),
+            Format::Cst => cst::parse(bytes),
+            Format::Cae => fz::parse(bytes, options.cae_key.as_ref()).map_err(|e| match e {
+                Error::FzKeyRequired => Error::CaeKeyRequired,
+                Error::FzKeyRejected => Error::CaeKeyRejected,
+                e => e,
+            }),
         }
     }
 }
@@ -205,6 +224,12 @@ pub enum Error {
     /// The given key does not decrypt this FZ file.
     #[error("the FZ key does not decrypt this file")]
     FzKeyRejected,
+    /// The file is an encrypted ASUS CAE file and no key was given.
+    #[error("this CAE file is encrypted and needs a decryption key")]
+    CaeKeyRequired,
+    /// The given key does not decrypt this CAE file.
+    #[error("the CAE key does not decrypt this file")]
+    CaeKeyRejected,
     /// The file is an XZZ file with encrypted parts and no key was given.
     #[error("this XZZ file is encrypted and needs a decryption key")]
     XzzKeyRequired,
@@ -244,6 +269,9 @@ pub struct Loaded {
 pub struct LoadOptions {
     /// Key for encrypted ASUS FZ files, supplied by the user.
     pub fz_key: Option<FzKey>,
+    /// Key for encrypted ASUS CAE files (same layout as FZ, another key),
+    /// supplied by the user.
+    pub cae_key: Option<FzKey>,
     /// Key for the encrypted part blocks of XZZ files, supplied by the user.
     pub xzz_key: Option<XzzKey>,
 }
@@ -272,15 +300,25 @@ pub fn load_from(
     options: &LoadOptions,
 ) -> Result<Loaded, Error> {
     let fz = || registry.for_format(Format::Fz);
+    let cae = || registry.for_format(Format::Cae);
+    let ext = extension.map(str::to_ascii_lowercase);
     let handler = registry
         .detect(bytes)
         .or_else(|| {
-            let key = options.fz_key.as_ref()?;
-            fz::key_fits(bytes, key).then(fz).flatten()
-        })
-        .or_else(|| {
-            let ext = extension?.to_ascii_lowercase();
-            (ext == "fz").then(fz).flatten()
+            // Encrypted FZ and CAE files look like noise: a key that
+            // decrypts them, or else the extension, says which they are.
+            let fits = |key: &Option<FzKey>| key.as_ref().is_some_and(|k| fz::key_fits(bytes, k));
+            if fits(&options.fz_key) {
+                fz()
+            } else if fits(&options.cae_key) {
+                cae()
+            } else {
+                match ext.as_deref() {
+                    Some("fz") => fz(),
+                    Some("cae") => cae(),
+                    _ => None,
+                }
+            }
         })
         .ok_or(Error::UnknownFormat)?;
     let board = handler.parse(bytes, options)?;
@@ -312,7 +350,14 @@ pub fn load_path(path: impl AsRef<Path>) -> Result<Loaded, Error> {
 pub fn load_path_with(path: impl AsRef<Path>, options: &LoadOptions) -> Result<Loaded, Error> {
     let path = path.as_ref();
     let ext = path.extension().and_then(|e| e.to_str());
-    load_with(&std::fs::read(path)?, ext, options)
+    load_with(&read_board_file(path)?, ext, options)
+}
+
+/// The bytes to parse for a board file: the file itself, or the joined
+/// sections when it is one of a set of loose ASUS `.asc` files (see
+/// [`asc_set`]).
+pub fn read_board_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    asc_set::bundle(path).unwrap_or_else(|| std::fs::read(path))
 }
 
 #[cfg(test)]
@@ -360,6 +405,42 @@ mod tests {
         };
         let loaded = load_with(&file, None, &opts).unwrap();
         assert_eq!(loaded.format, Some(Format::Fz));
+        assert_eq!(loaded.board.summary().parts, 3);
+    }
+
+    #[test]
+    fn encrypted_cae_by_extension_or_key() {
+        let key = fz::testutil::dummy_key();
+        let mut file = fz::testutil::container(fz::tests::CONTENT, "");
+        fz::encrypt(&mut file, &key);
+        assert!(matches!(
+            load_with(&file, Some("cae"), &LoadOptions::default()),
+            Err(Error::CaeKeyRequired)
+        ));
+        // A saved FZ key that does not fit is not offered for a CAE file.
+        let other = LoadOptions {
+            fz_key: Some(FzKey([7; fz::KEY_WORDS])),
+            ..LoadOptions::default()
+        };
+        assert!(matches!(
+            load_with(&file, Some("cae"), &other),
+            Err(Error::CaeKeyRequired)
+        ));
+        let wrong = LoadOptions {
+            cae_key: Some(FzKey([7; fz::KEY_WORDS])),
+            ..LoadOptions::default()
+        };
+        assert!(matches!(
+            load_with(&file, Some("CAE"), &wrong),
+            Err(Error::CaeKeyRejected)
+        ));
+        let opts = LoadOptions {
+            cae_key: Some(key),
+            ..LoadOptions::default()
+        };
+        let loaded = load_with(&file, None, &opts).unwrap();
+        assert_eq!(loaded.format, Some(Format::Cae));
+        assert_eq!(loaded.format_name, "ASUS CAE");
         assert_eq!(loaded.board.summary().parts, 3);
     }
 

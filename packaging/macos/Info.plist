@@ -89,6 +89,18 @@
       <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.epro</string></array>
     </dict>
     <dict>
+      <key>CFBundleTypeName</key><string>ASUS CAE boardview</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.cae</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>CST boardview</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.cst</string></array>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>Teboview boardview</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Default</string>
@@ -186,6 +198,20 @@
       <key>UTTypeConformsTo</key><array><string>public.data</string></array>
       <key>UTTypeTagSpecification</key>
       <dict><key>public.filename-extension</key><array><string>epro</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.cae</string>
+      <key>UTTypeDescription</key><string>ASUS CAE boardview</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>cae</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.cst</string>
+      <key>UTTypeDescription</key><string>CST boardview</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>cst</string></array></dict>
     </dict>
     <dict>
       <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.tvw</string>

@@ -513,7 +513,7 @@ pub fn load_scene(path: &Path, options: &freebv_formats::LoadOptions) -> LoadRes
     use freebv_formats::Error;
     let ext = path.extension().and_then(|e| e.to_str());
     let registry = crate::plugins::formats::registry();
-    let loaded = std::fs::read(path)
+    let loaded = freebv_formats::read_board_file(path)
         .map_err(Error::from)
         .and_then(|bytes| freebv_formats::load_from(&registry, &bytes, ext, options))
         .map_err(|e| match e {
@@ -523,6 +523,14 @@ pub fn load_scene(path: &Path, options: &freebv_formats::LoadOptions) -> LoadRes
             },
             Error::FzKeyRejected => LoadError::Key {
                 kind: KeyKind::Fz,
+                rejected: true,
+            },
+            Error::CaeKeyRequired => LoadError::Key {
+                kind: KeyKind::Cae,
+                rejected: false,
+            },
+            Error::CaeKeyRejected => LoadError::Key {
+                kind: KeyKind::Cae,
                 rejected: true,
             },
             Error::XzzKeyRequired => LoadError::Key {
@@ -719,6 +727,11 @@ impl FreeBv {
             fz_key: self
                 .settings
                 .fz_key
+                .as_deref()
+                .and_then(|t| freebv_formats::FzKey::parse(t).ok()),
+            cae_key: self
+                .settings
+                .cae_key
                 .as_deref()
                 .and_then(|t| freebv_formats::FzKey::parse(t).ok()),
             xzz_key: self

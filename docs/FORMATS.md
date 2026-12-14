@@ -10,9 +10,11 @@ program made it (but don't attach files you are not allowed to share).
 | Testlink BRD, plain and encoded | `.brd` | |
 | Testlink BRD2 (`BRDOUT:`) | `.brd` | |
 | Honhan BDV | `.bdv` | needs real samples to confirm |
+| The same, as loose `format.asc`, `pins.asc`, `nails.asc` files | `.asc` | open any one of them; FreeBV reads the others from the same folder |
 | Boardview Raw 1 and 3 | `.bvr` | FreeBV can also save BVR3 |
 | GenCAD 1.4 | `.cad`, `.gcd` | outline, parts, pins, nets, values |
 | ASUS FZ | `.fz` | encrypted files need a key you supply, see the [user guide](USER_GUIDE.md#opening-files) |
+| ASUS CAE | `.cae` | the FZ layout with its own key, which you supply |
 | KiCad board (KiCad 4 and later) | `.kicad_pcb` | pad shapes, vias, silkscreen, outline |
 | Eagle board, XML (Eagle 6 and later) and binary (Eagle 3 to 5) | `.brd` | pad shapes, vias, silkscreen, outline |
 | PADS PowerPCB / Layout ASCII | `.asc` | pad shapes, vias, part outlines, board outline |
@@ -22,6 +24,7 @@ program made it (but don't attach files you are not allowed to share).
 | EasyEDA Pro project | `.epro` | pad shapes, vias, silkscreen, outline; first board of the project |
 | XZZ PCB | `.pcb` | needs a key you supply, see the [user guide](USER_GUIDE.md#opening-files); pad shapes, vias, test pads, silkscreen, outline; both board sides are shown next to each other, as the file draws them |
 | Teboview (Tebo-ICT view) | `.tvw` | pad shapes, copper tracks on every layer, vias, routed outline, part values; written from public notes and tested only on made-up files so far, so please report files that do not open |
+| CST | `.cst` | parts, pins, nets and test points; no outline in the file, so one is drawn around the pins; written from OpenBoardView's reader and tested only on made-up files |
 | PDF | `.pdf` | schematics and drawings, linked to the open board |
 
 Planned: Allegro binary and more.

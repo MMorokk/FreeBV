@@ -1,4 +1,4 @@
-//! The prompt for a decryption key (ASUS FZ or XZZ PCB).
+//! The prompt for a decryption key (ASUS FZ, ASUS CAE or XZZ PCB).
 //!
 //! FreeBV ships no keys and never fetches one by itself. When an encrypted
 //! file opens without a working key, this window asks the user for one:
@@ -17,6 +17,7 @@ const MAX_KEY_TEXT: u64 = 64 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyKind {
     Fz,
+    Cae,
     Xzz,
 }
 
@@ -24,6 +25,7 @@ impl KeyKind {
     fn format(self) -> &'static str {
         match self {
             KeyKind::Fz => "ASUS FZ",
+            KeyKind::Cae => "ASUS CAE",
             KeyKind::Xzz => "XZZ PCB",
         }
     }
@@ -31,20 +33,21 @@ impl KeyKind {
     fn short(self) -> &'static str {
         match self {
             KeyKind::Fz => "FZ",
+            KeyKind::Cae => "CAE",
             KeyKind::Xzz => "XZZ",
         }
     }
 
     fn shape(self) -> &'static str {
         match self {
-            KeyKind::Fz => "44 hexadecimal words",
+            KeyKind::Fz | KeyKind::Cae => "44 hexadecimal words",
             KeyKind::Xzz => "16 hexadecimal digits",
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
-            KeyKind::Fz => "0x........ 0x........ ...",
+            KeyKind::Fz | KeyKind::Cae => "0x........ 0x........ ...",
             KeyKind::Xzz => "0x................",
         }
     }
@@ -54,13 +57,14 @@ impl KeyKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileKey {
     Fz(FzKey),
+    Cae(FzKey),
     Xzz(XzzKey),
 }
 
 impl FileKey {
     pub fn to_text(&self) -> String {
         match self {
-            FileKey::Fz(k) => k.to_text(),
+            FileKey::Fz(k) | FileKey::Cae(k) => k.to_text(),
             FileKey::Xzz(k) => k.to_text(),
         }
     }
@@ -111,6 +115,9 @@ impl KeyPrompt {
             KeyKind::Fz => FzKey::parse(&self.text)
                 .map(FileKey::Fz)
                 .map_err(|e| e.to_string()),
+            KeyKind::Cae => FzKey::parse(&self.text)
+                .map(FileKey::Cae)
+                .map_err(|e| e.to_string().replace("an FZ key", "a CAE key")),
             KeyKind::Xzz => XzzKey::parse(&self.text)
                 .map(FileKey::Xzz)
                 .map_err(|e| e.to_string()),

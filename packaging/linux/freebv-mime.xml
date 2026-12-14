@@ -65,4 +65,14 @@
     <icon name="freebv"/>
     <glob pattern="*.tvw"/>
   </mime-type>
+  <mime-type type="application/x-freebv-cae">
+    <comment>ASUS CAE boardview</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.cae"/>
+  </mime-type>
+  <mime-type type="application/x-freebv-cst">
+    <comment>CST boardview</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.cst"/>
+  </mime-type>
 </mime-info>

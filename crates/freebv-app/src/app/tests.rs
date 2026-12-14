@@ -136,6 +136,28 @@ fn encrypted_fz_asks_for_key_then_opens() {
 }
 
 #[test]
+fn encrypted_cae_asks_for_its_own_key() {
+    // A CAE file is an FZ file with another key.
+    let path = encrypted_fz("needs-key.cae");
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.open(path);
+    run_until_loaded(&mut app, &ctx);
+    let prompt = app.key_prompt.as_mut().expect("key prompt");
+    assert_eq!(prompt.kind, crate::key_prompt::KeyKind::Cae);
+    prompt.set_text(&test_key().to_text());
+    let key = prompt.parsed().unwrap();
+    app.use_key(key);
+    run_until_loaded(&mut app, &ctx);
+    let scene = app.scene.as_ref().expect("board opened");
+    assert_eq!(scene.format, "ASUS CAE");
+    assert!(app.settings.cae_key.is_some() && app.settings.fz_key.is_none());
+}
+
+#[test]
 fn wrong_saved_fz_key_is_reported() {
     let path = encrypted_fz("wrong-key.fz");
     let ctx = egui::Context::default();
