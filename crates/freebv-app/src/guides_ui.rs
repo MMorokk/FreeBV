@@ -1,13 +1,17 @@
 //! The Guides window: step-by-step diagnostic guides for the open board.
 //! Each step can show a net, part or pin on the board; [ and ] move
-//! between steps.
+//! between steps. Following a guide records a run: pass, fail or skip
+//! for every step, from a typed reading checked against the step's
+//! `expect:` value or by hand (see `guide_run_ui`).
 
 use std::path::PathBuf;
 
 use egui::RichText;
 use freebv_store::guides::{self, Guide};
+use freebv_store::runs::Runs;
 
 use crate::app::Action;
+use crate::guide_run_ui::RunState;
 
 #[derive(Default)]
 pub struct GuidesUi {
@@ -20,6 +24,13 @@ pub struct GuidesUi {
     /// The guide being followed and its step.
     pub current: Option<(usize, usize)>,
     pub error: Option<String>,
+    /// Where runs are saved; `None` when there is no data folder.
+    pub runs_path: Option<PathBuf>,
+    pub runs: Runs,
+    /// The run being recorded and the step entry boxes.
+    pub run: RunState,
+    /// The open board's file name, for runs.
+    pub board: String,
 }
 
 impl GuidesUi {
@@ -46,6 +57,9 @@ impl GuidesUi {
         }
         self.guides = guides::load_dir(dir);
         self.current = self.current.filter(|&(g, _)| g < self.guides.len());
+        if let Some(p) = &self.runs_path {
+            self.runs = Runs::load(p);
+        }
     }
 
     /// Moves `delta` steps in the current guide and shows the new step's
@@ -65,7 +79,20 @@ impl GuidesUi {
     }
 
     fn start(&mut self, g: usize, acts: &mut Vec<Action>) {
-        self.current = Some((g, 0));
+        // Pick up an unfinished run of this guide on this board.
+        let guide = &self.guides[g];
+        let open = (self.runs.of(&guide.title, &self.board).into_iter())
+            .find(|r| !r.finished)
+            .map(|r| (r.id, r.next_open(guide.steps.len()).unwrap_or(0)));
+        self.run = RunState::default();
+        let first = match open {
+            Some((id, step)) => {
+                self.run.id = Some(id);
+                step
+            }
+            None => 0,
+        };
+        self.current = Some((g, first));
         self.step(0, acts);
     }
 
@@ -79,11 +106,13 @@ impl GuidesUi {
         if !self.open {
             return;
         }
+        self.board = board.unwrap_or_default().to_string();
         let mut open = true;
         let mut start: Option<usize> = None;
         let mut delta: Option<i32> = None;
         let mut back = false;
         let mut reload = false;
+        let mut record = None;
         egui::Window::new("Guides")
             .open(&mut open)
             .default_width(420.0)
@@ -138,11 +167,23 @@ impl GuidesUi {
                             .weak(),
                         );
                     }
+                    Some((gi, _)) if self.run.results => {
+                        back = crate::guide_run_ui::results(
+                            ui,
+                            &self.guides[gi],
+                            &mut self.runs,
+                            &mut self.run,
+                            &self.board,
+                        );
+                    }
                     Some((gi, si)) => {
                         let g = &self.guides[gi];
                         ui.horizontal(|ui| {
                             back = ui.small_button("All guides").clicked();
                             ui.label(RichText::new(&g.title).strong());
+                            if ui.small_button("Results").clicked() {
+                                self.run.results = true;
+                            }
                         });
                         if si == 0 && !g.intro.is_empty() {
                             ui.label(&g.intro);
@@ -179,6 +220,17 @@ impl GuidesUi {
                                 }
                             });
                         ui.separator();
+                        let run = (self.run.id).and_then(|id| self.runs.get(id));
+                        let result = run.and_then(|r| r.result(si)).cloned();
+                        if let Some(outcome) = crate::guide_run_ui::step_controls(
+                            ui,
+                            step,
+                            result.as_ref(),
+                            &mut self.run,
+                        ) {
+                            record = Some(outcome);
+                        }
+                        ui.separator();
                         ui.horizontal(|ui| {
                             if ui
                                 .add_enabled(si > 0, egui::Button::new("Previous  ["))
@@ -201,6 +253,10 @@ impl GuidesUi {
         }
         if back {
             self.current = None;
+            self.run = RunState::default();
+        }
+        if let Some(rec) = record {
+            self.record(rec, acts);
         }
         if let Some(i) = start {
             self.start(i, acts);
@@ -209,5 +265,40 @@ impl GuidesUi {
             self.step(d, acts);
         }
         self.open = open;
+    }
+
+    /// Saves a step result in the current run (starting one if needed) and
+    /// moves to the next step without a result, or to the results when
+    /// every step has one.
+    pub fn record(&mut self, rec: crate::guide_run_ui::Record, acts: &mut Vec<Action>) {
+        let Some((gi, si)) = self.current else { return };
+        let g = &self.guides[gi];
+        let id = match self.run.id.filter(|&id| self.runs.get(id).is_some()) {
+            Some(id) => id,
+            None => self.runs.start(&g.title, &self.board, None),
+        };
+        self.run.id = Some(id);
+        let steps = g.steps.len();
+        let title = g.steps.get(si).map(|s| s.title.clone()).unwrap_or_default();
+        let run = self.runs.get_mut(id).expect("just made");
+        run.record(rec.into_result(si, title));
+        let next = run.next_open(steps);
+        run.finished = next.is_none();
+        self.run.clear_inputs();
+        if let Some(p) = &self.runs_path {
+            if let Err(e) = self.runs.save(p) {
+                self.error = Some(format!("Could not save the results: {e}"));
+            }
+        }
+        match next {
+            None => self.run.results = true,
+            Some(n) => {
+                // The next open step after this one, else the first one.
+                let after = (si + 1..steps)
+                    .find(|&s| self.runs.get(id).is_some_and(|r| r.result(s).is_none()))
+                    .unwrap_or(n);
+                self.step(after as i32 - si as i32, acts);
+            }
+        }
     }
 }

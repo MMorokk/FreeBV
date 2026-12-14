@@ -14,17 +14,148 @@
 //! ## Check the charger chip
 //! part: U7000
 //! pin: U7000.3
+//! expect: diode 0.3..0.6 V
 //! ```
 //!
 //! `# ` starts the guide, `## ` each step. `boards:` lists words that
 //! match board file names (an empty list fits every board). In a step,
 //! `net:`, `part:` and `pin:` (part, dot, pin) name what to show on the
-//! board and `link:` adds a web link. Every other line is text.
+//! board and `link:` adds a web link. `expect:` gives the value a good
+//! board reads there (see [`Expect::parse`]), so the step can be passed or
+//! failed from a reading. Every other line is text.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use freebv_proto::{parse_reading, Quantity};
+
 use crate::Target;
+
+/// Tolerance used when an expected value is a single number.
+pub const DEFAULT_TOLERANCE: f64 = 0.10;
+
+/// What a good board reads at a step: a quantity and a range of values (in
+/// SI units; infinity is open circuit, `OL`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expect {
+    pub quantity: Quantity,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Expect {
+    /// Reads an `expect:` value. The quantity comes first as a word
+    /// (`diode`, `voltage`, `resistance`, `capacitance`, `current`,
+    /// `frequency`, `continuity`) or from the unit; one of them is needed.
+    ///
+    /// - `12.5 V`: within [`DEFAULT_TOLERANCE`] of 12.5 V
+    /// - `12.5 V ±5%` (or `+-5%`): within 5 %
+    /// - `diode 0.3..0.6 V`, `0.3 - 0.6 V`, `0.3 to 0.6 V`: a range
+    /// - `resistance > 100k`, `continuity < 2`: one-sided
+    /// - `resistance OL`: open circuit
+    pub fn parse(text: &str) -> Option<Expect> {
+        let text = text.trim();
+        let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        let (named, rest) = match quantity_word(word) {
+            Some(q) => (Some(q), rest.trim()),
+            None => (None, text),
+        };
+        let mut hint = None;
+        let mut value = |s: &str| {
+            let (v, h) = parse_reading(s)?;
+            hint = hint.or(h);
+            Some(v)
+        };
+        let (min, max) = if let Some(v) = rest.strip_prefix(">=").or(rest.strip_prefix('>')) {
+            (value(v)?, f64::INFINITY)
+        } else if let Some(v) = rest.strip_prefix("<=").or(rest.strip_prefix('<')) {
+            (f64::NEG_INFINITY, value(v)?)
+        } else if let Some((a, b)) = split_range(rest) {
+            // A unit given only after the second number counts for both.
+            let a = match unit_suffix(a) {
+                "" => format!("{}{}", a.trim(), unit_suffix(b)),
+                _ => a.trim().to_string(),
+            };
+            (value(&a)?, value(b)?)
+        } else if let Some((v, tol)) = split_tolerance(rest) {
+            let v = value(v)?;
+            let t = tol.trim();
+            let d = match t.strip_suffix('%') {
+                Some(p) => v.abs() * p.trim().parse::<f64>().ok()? / 100.0,
+                None => value(t)?.abs(),
+            };
+            (v - d, v + d)
+        } else {
+            let v = value(rest)?;
+            if v.is_infinite() {
+                (v, v)
+            } else {
+                let d = v.abs() * DEFAULT_TOLERANCE;
+                (v - d, v + d)
+            }
+        };
+        let quantity = match (named, hint) {
+            (Some(q), h) if q.accepts(h) => q,
+            (Some(_), _) => return None,
+            (None, Some(h)) => h,
+            (None, None) => return None,
+        };
+        let (min, max) = if min <= max { (min, max) } else { (max, min) };
+        (!min.is_nan() && !max.is_nan()).then_some(Expect { quantity, min, max })
+    }
+
+    /// True when `value` (same quantity) is in range.
+    pub fn accepts(&self, value: f64) -> bool {
+        value >= self.min && value <= self.max
+    }
+
+    /// For people: `11.9 V to 13.1 V`, `over 100 kΩ`, `OL`.
+    pub fn describe(&self) -> String {
+        let q = self.quantity;
+        let f = |v: f64| q.format(v);
+        let range = if self.min.is_infinite() && self.max.is_infinite() && self.min > 0.0 {
+            "OL".to_string()
+        } else if self.max.is_infinite() {
+            format!("over {}", f(self.min))
+        } else if self.min.is_infinite() {
+            format!("under {}", f(self.max))
+        } else {
+            format!("{} to {}", f(self.min), f(self.max))
+        };
+        format!("{}: {range}", q.label())
+    }
+}
+
+fn quantity_word(word: &str) -> Option<Quantity> {
+    let w = word.to_ascii_lowercase();
+    let w = w.trim_end_matches(':');
+    Quantity::ALL.into_iter().find(|q| {
+        let l = q.label().to_ascii_lowercase();
+        w == l || (w.len() >= 4 && l.starts_with(w))
+    })
+}
+
+/// `a..b`, `a - b` (spaces needed so `-0.5` stays a number) or `a to b`.
+fn split_range(s: &str) -> Option<(&str, &str)> {
+    s.split_once("..")
+        .or_else(|| s.split_once(" - "))
+        .or_else(|| s.split_once(" to "))
+        .filter(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
+}
+
+/// `v ±t` or `v +-t`.
+fn split_tolerance(s: &str) -> Option<(&str, &str)> {
+    s.split_once('±').or_else(|| s.split_once("+-"))
+}
+
+/// The unit part of `12.5 mV` (`mV`), empty for a bare number.
+fn unit_suffix(s: &str) -> &str {
+    let t = s.trim();
+    let i = t
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+        .unwrap_or(t.len());
+    t[i..].trim()
+}
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Guide {
@@ -43,6 +174,8 @@ pub struct Step {
     pub text: String,
     pub targets: Vec<Target>,
     pub links: Vec<String>,
+    /// What a good board reads here.
+    pub expect: Option<Expect>,
 }
 
 fn push_line(text: &mut String, line: &str) {
@@ -102,6 +235,11 @@ impl Guide {
                 (Some(s), Some((k, v))) if k == "link" && !v.is_empty() => {
                     s.links.push(v.to_string());
                 }
+                (Some(s), Some((k, v))) if k == "expect" => match Expect::parse(v) {
+                    Some(e) => s.expect = Some(e),
+                    // Shown as text so a typo is visible, not silently lost.
+                    None => push_line(&mut s.text, line),
+                },
                 (Some(s), _) => push_line(&mut s.text, line),
                 (None, _) => push_line(&mut g.intro, line),
             }
@@ -166,7 +304,8 @@ link: https://en.wikipedia.org/wiki/Fuse_(electrical)
 
 ## Check for a short
 Measure the main rail to ground in diode mode. A reading near 0 means
-a short.
+a short. Type the reading below the step to pass or fail it.
+expect: diode > 0.1 V
 
 ## Note what you found
 Record the reading with R (when a meter is linked) or add a note.
@@ -191,6 +330,7 @@ link: https://example.com/a
 part: U7000
 pin: U7000.3
 pin: nonsense
+expect: diode 0.3..0.6 V
 ";
 
     #[test]
@@ -207,8 +347,62 @@ pin: nonsense
             g.steps[1].targets,
             [Target::part("U7000"), Target::pin("U7000", "3")]
         );
+        assert_eq!(
+            g.steps[1].expect,
+            Some(Expect {
+                quantity: Quantity::Diode,
+                min: 0.3,
+                max: 0.6
+            })
+        );
         assert!(Guide::parse("no title here").is_none());
         assert_eq!(Guide::parse(EXAMPLE).unwrap().steps.len(), 3);
+    }
+
+    fn range(text: &str) -> (Quantity, f64, f64) {
+        let e = Expect::parse(text).unwrap_or_else(|| panic!("{text}"));
+        (e.quantity, e.min, e.max)
+    }
+
+    fn close(a: (Quantity, f64, f64), b: (Quantity, f64, f64)) {
+        let eq = |x: f64, y: f64| x == y || (x - y).abs() < 1e-9;
+        assert!(a.0 == b.0 && eq(a.1, b.1) && eq(a.2, b.2), "{a:?} != {b:?}");
+    }
+
+    #[test]
+    fn parses_expected_values() {
+        use Quantity::*;
+        let inf = f64::INFINITY;
+        close(range("12.5 V"), (Voltage, 11.25, 13.75));
+        close(range("12.5 V ±5%"), (Voltage, 11.875, 13.125));
+        close(range("voltage 3.3 +- 0.1"), (Voltage, 3.2, 3.4));
+        close(range("diode 0.3..0.6 V"), (Diode, 0.3, 0.6));
+        close(range("diode 300 - 600 mV"), (Diode, 0.3, 0.6));
+        close(range("0.3 to 0.6 V"), (Voltage, 0.3, 0.6));
+        close(range("resistance > 100k"), (Resistance, 100e3, inf));
+        close(range("continuity < 2"), (Continuity, -inf, 2.0));
+        close(range("resistance OL"), (Resistance, inf, inf));
+        close(range("capacitance 10uF ±20%"), (Capacitance, 8e-6, 12e-6));
+        // A quantity is needed, and the unit must fit it.
+        assert!(Expect::parse("12.5").is_none());
+        assert!(Expect::parse("resistance 5 V").is_none());
+        assert!(Expect::parse("diode").is_none());
+        assert!(Expect::parse("").is_none());
+
+        let e = Expect::parse("diode 0.3..0.6 V").unwrap();
+        assert!(e.accepts(0.45) && !e.accepts(0.1) && !e.accepts(f64::INFINITY));
+        assert_eq!(e.describe(), "Diode: 300 mV to 600 mV");
+        let ol = Expect::parse("resistance OL").unwrap();
+        assert!(ol.accepts(f64::INFINITY) && !ol.accepts(1e6));
+        assert_eq!(ol.describe(), "Resistance: OL");
+        assert_eq!(
+            Expect::parse("resistance > 100k").unwrap().describe(),
+            "Resistance: over 100 kΩ"
+        );
+        // A bad expect line stays visible as text.
+        let g = Guide::parse("# T\n## S\nexpect: twelve volts\n").unwrap();
+        assert_eq!(g.steps[0].expect, None);
+        assert_eq!(g.steps[0].text, "expect: twelve volts");
     }
 
     #[test]

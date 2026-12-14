@@ -1150,6 +1150,64 @@ fn diagnostic_guides() {
 }
 
 #[test]
+fn guided_repair_runs() {
+    use crate::guide_run_ui::Record;
+    use freebv_store::runs::{Outcome, Reading, Runs};
+    let tmp = std::env::temp_dir().join(format!("freebv-runs-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(
+        tmp.join("g.md"),
+        "# Rails\n## A\nexpect: 5 V\n## B\n## C\nexpect: diode 0.3..0.6 V\n",
+    )
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    app.guides.dir = Some(tmp.clone());
+    app.guides.runs_path = Some(tmp.join("runs.json"));
+    app.guides.show();
+    app.guides.board = "board.brd".into();
+    let gi = app
+        .guides
+        .guides
+        .iter()
+        .position(|g| g.title == "Rails")
+        .unwrap();
+    let mut acts = Vec::new();
+    let rec = |outcome, v: Option<f64>| Record {
+        outcome,
+        value: v.map(|v| Reading::new(freebv_store::Quantity::Voltage, v)),
+        note: String::new(),
+    };
+    app.guides.current = Some((gi, 0));
+    app.guides.record(rec(Outcome::Pass, Some(5.02)), &mut acts);
+    assert_eq!(app.guides.current, Some((gi, 1)), "moves on");
+    // Skipping C first, then B: the run is finished and shows results.
+    app.guides.current = Some((gi, 2));
+    app.guides.record(rec(Outcome::Skip, None), &mut acts);
+    assert_eq!(app.guides.current, Some((gi, 1)), "back to the open step");
+    app.guides.record(rec(Outcome::Fail, None), &mut acts);
+    assert!(app.guides.run.results);
+    let saved = Runs::load(&tmp.join("runs.json"));
+    assert_eq!(saved.runs.len(), 1);
+    assert!(saved.runs[0].finished);
+    assert_eq!(saved.runs[0].counts(), (1, 1, 1));
+    // The window draws the results without panicking.
+    app.guides.open = true;
+    let mut out = ctx.run_ui(Default::default(), |ui| app.show(ui));
+    out.textures_delta.clear();
+    // Starting again begins a fresh run.
+    app.guides.run = Default::default();
+    app.guides.current = Some((gi, 0));
+    app.guides.record(rec(Outcome::Pass, None), &mut acts);
+    assert_eq!(Runs::load(&tmp.join("runs.json")).runs.len(), 2);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn repair_jobs_window() {
     let Some(path) = fixtures()
         .into_iter()

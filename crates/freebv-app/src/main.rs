@@ -28,6 +28,7 @@ mod device_ui;
 mod export;
 mod ext;
 mod glyphs;
+mod guide_run_ui;
 mod guides_ui;
 mod icons;
 mod install;

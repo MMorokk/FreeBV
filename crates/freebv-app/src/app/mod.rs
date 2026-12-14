@@ -592,6 +592,7 @@ impl FreeBv {
             )));
         app.updates.startup(&cc.egui_ctx, &app.settings.updates);
         app.guides.dir = app.notes.store.as_ref().map(|s| s.guides_dir());
+        app.guides.runs_path = app.notes.store.as_ref().map(|s| s.runs_path());
         let ai_config = (app.notes.store.as_ref()).map(|s| crate::ai::config_path(s.dir()));
         let ai = crate::ai::AiHelp::new(ai_config, Box::new(crate::ai::Keychain))
             .with_servers(app.servers.path.clone());
