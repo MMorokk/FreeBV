@@ -92,6 +92,10 @@ pub const BOARD_TYPES: &[FileType] = &[
         ext: "epro",
         description: "EasyEDA Pro project",
     },
+    FileType {
+        ext: "tvw",
+        description: "Teboview boardview",
+    },
 ];
 
 pub const PDF_TYPE: FileType = FileType {

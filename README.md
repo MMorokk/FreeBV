@@ -105,7 +105,7 @@ Scroll or pinch on a trackpad to pan and zoom; a mouse wheel zooms. Press
 ## What it can do
 
 - **Opens most boardview and CAD formats:** BRD, BRD2, BDV, BVR, FZ, XZZ,
-  GenCAD, KiCad, Eagle, PADS, HyperLynx, IPC-2581, Allegro, EasyEDA Pro and
+  TVW, GenCAD, KiCad, Eagle, PADS, HyperLynx, IPC-2581, Allegro, EasyEDA Pro and
   more.
   [Full list](docs/FORMATS.md).
 - **Linked PDF schematics:** find a part or net from the board in the PDF,

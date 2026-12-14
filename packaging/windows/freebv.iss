@@ -56,7 +56,7 @@ CloseApplications=yes
 
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: assocboards; Description: "Boardview files (.brd .bvr .bdv .fz .cad .gcd .asc .kicad_pcb .hyp .cvg .alg .epro)"; GroupDescription: "Open these files with FreeBV:"; Flags: unchecked
+Name: assocboards; Description: "Boardview files (.brd .bvr .bdv .fz .cad .gcd .asc .kicad_pcb .hyp .cvg .alg .epro .tvw)"; GroupDescription: "Open these files with FreeBV:"; Flags: unchecked
 Name: assocpdf; Description: "PDF files (adds FreeBV to ""Open with""; pick it as the default in Windows Settings)"; GroupDescription: "Open these files with FreeBV:"; Flags: unchecked
 
 [Files]
@@ -108,6 +108,7 @@ Root: HKA; Subkey: "Software\Classes\{#PdfProgId}\shell\open\command"; ValueType
 #emit Board("cvg")
 #emit Board("alg")
 #emit Board("epro")
+#emit Board("tvw")
 
 ; PDFs: never overwrite the existing default (Windows ignores it anyway
 ; once the user has picked an app). Ticking the task adds FreeBV to the

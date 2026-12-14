@@ -96,7 +96,6 @@ pub(super) fn error_hint(path: &Path, err: &str) -> String {
         "asc" => Some("PADS ASCII"),
         "hyp" => Some("HyperLynx"),
         "epro" => Some("EasyEDA Pro"),
-        "tvw" => Some("Tebo TVW"),
         "cad" | "brd" | "bvr" | "bdv" | "fz" => None,
         _ => None,
     };
