@@ -25,7 +25,9 @@
 //! A logic layer holds a D-code table of pad shapes (codes from 10), then
 //! pads, lines, arcs and copper surfaces, test points and a test sequence.
 //! A through layer holds drill tools, then holes (`0x08`), slots (`0x0A`)
-//! and arcs (`0x0B`).
+//! and arcs (`0x0B`). An unused through layer has no tool table at all
+//! (tool count 0) and nothing after it. Silkscreen layers (kinds 7 and 8)
+//! are logic layers whose lines and arcs become silkscreen.
 //!
 //! A pin points at a pad: `handle / 8` is the pad's index on its part's
 //! copper layer, and the pad carries the position, shape and net.
@@ -39,8 +41,8 @@
 use std::collections::HashSet;
 
 use freebv_core::{
-    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, TrackSpec,
-    ViaSpec,
+    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk,
+    SilkKind, TrackSpec, ViaSpec,
 };
 
 use crate::geom::arc_sweep;
@@ -57,6 +59,8 @@ const KIND_TOP: u32 = 1;
 const KIND_BOTTOM: u32 = 2;
 const KIND_SIGNAL: u32 = 3;
 const KIND_PLANE: u32 = 4;
+const KIND_SILK_TOP: u32 = 7;
+const KIND_SILK_BOTTOM: u32 = 8;
 const KIND_DRILL: u32 = 11;
 const KIND_ROUTE: u32 = 12;
 
@@ -663,8 +667,9 @@ fn read_through(r: &mut Reader) -> R<ThroughLayer> {
     r.expect_u32(0, "drill layer")?;
     let tools = r.count(29)?;
     if tools == 0 {
-        r.pos -= 4;
-        return r.err("drill layer has no tool table");
+        // An unused drill layer: no tool table and no drill list. The
+        // zero words that follow are skipped by the next layer's header.
+        return Ok(layer);
     }
     for _ in 1..tools {
         r.skip(2)?;
@@ -920,6 +925,8 @@ fn build(layers: &[Layer], nets: &[String], parts: &[RawPart]) -> Result<Board, 
                 };
                 if let Some(copper) = copper {
                     add_tracks(&mut b, l, nets, copper);
+                } else if let Some(side) = silk_side(layer.kind) {
+                    add_silk(&mut b, l, side);
                 } else if layer.kind == KIND_ROUTE {
                     outline.extend(l.lines.iter().map(|ln| (ln.a, ln.b)));
                     for a in &l.arcs {
@@ -961,6 +968,35 @@ fn build(layers: &[Layer], nets: &[String], parts: &[RawPart]) -> Result<Board, 
         b.add_outline_path(path);
     }
     Ok(b.finish())
+}
+
+fn silk_side(kind: u32) -> Option<Side> {
+    match kind {
+        KIND_SILK_TOP => Some(Side::Top),
+        KIND_SILK_BOTTOM => Some(Side::Bottom),
+        _ => None,
+    }
+}
+
+/// Silkscreen lines and arcs, stroked with their D-code's width.
+fn add_silk(b: &mut BoardBuilder, l: &LogicLayer, side: Side) {
+    let width = |dcode: u32| l.shapes[(dcode - FIRST_DCODE) as usize].w;
+    for ln in &l.lines {
+        b.add_silk(Silk {
+            side,
+            part: None,
+            width: width(ln.dcode),
+            kind: SilkKind::Path(vec![ln.a, ln.b]),
+        });
+    }
+    for a in &l.arcs {
+        b.add_silk(Silk {
+            side,
+            part: None,
+            width: width(a.dcode),
+            kind: SilkKind::Path(arc_sweep(a.center, a.radius, a.start, a.sweep)),
+        });
+    }
 }
 
 fn add_tracks(b: &mut BoardBuilder, l: &LogicLayer, nets: &[String], copper: CopperLayer) {
@@ -1133,13 +1169,6 @@ pub(crate) mod synth {
         layer_tail(w);
     }
 
-    /// A layer with no D-code table (silkscreen and the like).
-    pub fn empty(w: &mut W, name: &str, kind: u32) {
-        layer_header(w, 3, name, kind);
-        w.u32(0);
-        layer_tail(w);
-    }
-
     /// A drill layer with one tool of `size` mil and through holes.
     pub fn drill(w: &mut W, kind: u32, size: f64, holes: &[(i32, f64, f64)]) {
         layer_header(w, 1, "DRILL", kind);
@@ -1157,6 +1186,15 @@ pub(crate) mod synth {
             w.u8(0x08).i32(net).u32(1).pt(x, y);
         }
         w.u8(0x0a).i32(-1).u32(1).pt(0.0, 0.0).pt(5.0, 0.0).u32(0);
+    }
+
+    /// An unused drill layer, as some writers leave: two zero words and a
+    /// tool count of 0, with no drill list. Real files follow it with a
+    /// few more zero words before the next layer.
+    pub fn empty_drill(w: &mut W) {
+        layer_header(w, 1, "", 0);
+        w.u32(0).u32(0).u32(0);
+        w.u32(0).u32(0);
     }
 
     /// A part: (name, bbox, value, layer, pins as (handle, name)).
@@ -1188,9 +1226,17 @@ pub(crate) mod synth {
             .s(b"")
             .s(&encode_string("2020-01-02"));
         w.s(b"").s(b"").s(b"G34vS4z");
-        w.u32(1).u32(2).u32(3).u32(6);
-        // Layer indices: 0 silk, 1 top, 2 inner, 3 bottom, 4 route, 5 drill.
-        empty(&mut w, "SILKSCREEN_TOP", 7);
+        w.u32(1).u32(2).u32(3).u32(7);
+        // Layer indices: 0 silk, 1 top, 2 inner, 3 bottom, 4 route,
+        // 5 an unused drill layer, 6 drill.
+        copper(
+            &mut w,
+            "SILKSCREEN_TOP",
+            7,
+            &[],
+            &[(-1, 10, 10.0, 10.0, 90.0, 10.0)],
+            &[],
+        );
         copper(
             &mut w,
             "TOP",
@@ -1225,6 +1271,7 @@ pub(crate) mod synth {
             ],
             &[],
         );
+        empty_drill(&mut w);
         drill(&mut w, 11, 12.0, &[(2, 0.0, 500.0), (0, 250.0, 250.0)]);
         w.u32(0).u32(0).u32(0).u32(0);
         w.u32(3).u32(3).s(b"GND").s(b"+3V3").s(b"PWR_EN");
@@ -1324,6 +1371,19 @@ mod tests {
         assert_eq!(b.vias[0].position, Point::new(250.0, 250.0));
         assert_eq!(b.vias[0].drill, Some(12.0));
         assert_eq!(b.validate(), Ok(()));
+    }
+
+    #[test]
+    fn reads_silkscreen_and_skips_unused_drill_layers() {
+        let b = board();
+        assert_eq!(b.silkscreen.len(), 1);
+        let silk = &b.silkscreen[0];
+        assert_eq!(silk.side, Side::Top);
+        assert_eq!(silk.width, 20.0);
+        assert_eq!(
+            silk.kind,
+            SilkKind::Path(vec![Point::new(10.0, 10.0), Point::new(90.0, 10.0)])
+        );
     }
 
     #[test]
