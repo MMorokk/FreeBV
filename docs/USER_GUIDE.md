@@ -15,6 +15,7 @@ be changed in **Settings > Keyboard**; this guide uses the defaults.
 - [Library](#library)
 - [Repair jobs](#repair-jobs)
 - [Diagnostic guides](#diagnostic-guides)
+- [Donor boards](#donor-boards)
 - [Servers](#servers)
 - [AI help](#ai-help)
 - [What is shown on the board](#what-is-shown-on-the-board)
@@ -331,6 +332,28 @@ left it.
 | `resistance OL` | open circuit |
 
 A line FreeBV cannot read stays in the step's text, so a typo is easy to spot.
+
+## Donor boards
+
+![Searching donor boards for 10k resistors](screenshots/guide-donors.png)
+
+**View > Donor boards** keeps a list of boards you keep for parts. Open a
+donor's boardview and click **Add this board as a donor** (give it a name
+such as "A2338, liquid damage"); FreeBV keeps a copy of its parts list, so
+you can search every donor without opening them.
+
+Type a value or package (`10uF 0603`, `100n`) to find parts still on a
+donor, or select a part on the open board and click **Like selected part**
+to find ones with the same value, package and pin count. Spaces, case and
+`µ`/`u` do not matter. Click **Mark taken** when you take a part off.
+
+A safety filter holds back parts that should not be swapped from a donor
+without care: parts on RF nets (`ANT`, `RF`, `LNA`), on a regulator's
+feedback or sense nets (`FB`, `VFB`, `COMP`, `ISEN`, `CSP`, ...), and in a
+switching regulator's power stage (`LX`, `PHASE`, `UGATE`, `BOOT`, a net
+ending in `SW`, ...). They are listed apart under **Held back by the safety
+filter**, each with the net that caused it. Many boardview formats carry
+no values or packages; search by part name works for those.
 
 ## Servers
 
