@@ -196,6 +196,19 @@ shows the install screen again. Setting `revoked` to a reason turns that
 version off for everyone on their next refresh. Entries that fail a
 check are left out with a note; they never hide the rest of the index.
 
+To publish in the official list, open a pull request in
+[MMorokk/FreeBV-plugins](https://github.com/MMorokk/FreeBV-plugins) that
+adds your entry. Its CI runs `freebv-registry-check` (in this repository's
+`freebv-plugin-host`) on every listed package: the hash, the signature by
+the listed key, id, version, kind, API and permissions must match, the
+plugin must load, and the source must be public. Run it yourself first:
+
+```sh
+cargo install --locked --git https://github.com/MMorokk/FreeBV freebv-plugin-host --bin freebv-registry-check
+mkdir packages && cp hello-0.1.0.fbvp packages/<sha256>.fbvp
+freebv-registry-check index.json packages --official
+```
+
 ## Testing the host
 
 ```sh

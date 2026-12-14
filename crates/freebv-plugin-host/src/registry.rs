@@ -191,6 +191,53 @@ pub fn update_state(entry: &Entry, installed: &str, granted_or_asked: &[String])
     }
 }
 
+/// Checks a downloaded package against its registry entry, as a registry's
+/// own CI does before an entry is accepted: hash, signature by the entry's
+/// key, id, version, kind, API and permissions all match, and the plugin
+/// loads (format and server plugins are instantiated; viewer plugins
+/// compiled).
+pub fn check_package(entry: &Entry, version: &Version, bytes: &[u8]) -> Result<(), String> {
+    use crate::package::{sha256_hex, Package};
+    if sha256_hex(bytes) != version.sha256.to_ascii_lowercase() {
+        return Err("the package does not match its sha256".into());
+    }
+    let p = Package::read(bytes).map_err(|e| e.to_string())?;
+    let m = &p.manifest;
+    if m.id != entry.id || m.version != version.version {
+        return Err(format!(
+            "the package is {} {}, not {} {}",
+            m.id, m.version, entry.id, version.version
+        ));
+    }
+    if m.kind != entry.kind || m.api != version.api {
+        return Err("kind or api differs from the entry".into());
+    }
+    if p.public_key.as_deref().is_some_and(|k| k != entry.key) {
+        return Err("the package carries another key than the entry".into());
+    }
+    p.verify(&entry.key).map_err(|e| e.to_string())?;
+    let mut listed = version.permissions.clone();
+    let mut asked: Vec<String> = m.permissions.iter().map(Permission::to_string).collect();
+    listed.sort();
+    asked.sort();
+    if listed != asked {
+        return Err(format!(
+            "permissions listed ({}) differ from what the plugin asks for ({})",
+            listed.join(", "),
+            asked.join(", ")
+        ));
+    }
+    match m.kind {
+        Kind::Format => crate::FormatPlugin::load(m, &p.wasm)
+            .map(drop)
+            .map_err(|e| e.to_string()),
+        Kind::Server => crate::server::ServerPlugin::load(m, &p.wasm, Default::default(), None)
+            .map(drop)
+            .map_err(|e| e.to_string()),
+        Kind::Viewer => crate::compile(&p.wasm).map(drop).map_err(|e| e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +281,56 @@ mod tests {
             update_state(e, "0.3.0", &both),
             UpdateState::Revoked("malware".into())
         );
+    }
+
+    #[test]
+    fn packages_are_checked_against_their_entry() {
+        const MANIFEST: &str = "id = \"demo\"\nname = \"Demo\"\nversion = \"1.0.0\"\npublisher = \"T\"\nlicence = \"MIT\"\nkind = \"viewer\"\napi = \"0.1\"\nwasm = \"demo.wasm\"\npermissions = [\"board.read\"]\n";
+        // An empty component.
+        let wasm = wat::parse_str("(component)").unwrap();
+        let (sk, pk) = crate::package::generate_key().unwrap();
+        let bytes = crate::package::pack(MANIFEST, &wasm, &sk).unwrap();
+        let v = Version {
+            version: "1.0.0".into(),
+            api: "0.1".into(),
+            url: "https://x.org/demo.fbvp".into(),
+            sha256: crate::package::sha256_hex(&bytes),
+            permissions: vec!["board.read".into()],
+            revoked: None,
+        };
+        let e = Entry {
+            id: "demo".into(),
+            name: "Demo".into(),
+            publisher: "T".into(),
+            key: pk,
+            source: None,
+            description: String::new(),
+            kind: Kind::Viewer,
+            versions: vec![v.clone()],
+        };
+        check_package(&e, &v, &bytes).unwrap();
+        let fewer = Version {
+            permissions: Vec::new(),
+            ..v.clone()
+        };
+        assert!(check_package(&e, &fewer, &bytes)
+            .unwrap_err()
+            .contains("permissions"));
+        let (_, other) = crate::package::generate_key().unwrap();
+        let rekeyed = Entry {
+            key: other,
+            ..e.clone()
+        };
+        assert!(check_package(&rekeyed, &v, &bytes).is_err());
+        let older = Version {
+            version: "0.9.0".into(),
+            ..v.clone()
+        };
+        assert!(check_package(&e, &older, &bytes).is_err());
+        let mut tampered = bytes.clone();
+        let n = tampered.len() - 3;
+        tampered[n] ^= 1;
+        assert!(check_package(&e, &v, &tampered).is_err());
     }
 
     #[test]

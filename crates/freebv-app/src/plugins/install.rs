@@ -543,4 +543,14 @@ mod tests {
         };
         assert!(from_server(&bytes, "a", "Shop", &wrong_version, &s).is_err());
     }
+
+    /// Fetches the published official registry and checks every entry.
+    #[test]
+    #[ignore = "network"]
+    fn official_registry_parses() {
+        let text = get(freebv_plugin_host::registry::OFFICIAL, MAX_INDEX, false).unwrap();
+        let (idx, dropped) = Index::parse(&String::from_utf8(text).unwrap()).unwrap();
+        assert_eq!(idx.name, "FreeBV plugins");
+        assert!(dropped.is_empty(), "{dropped:?}");
+    }
 }
