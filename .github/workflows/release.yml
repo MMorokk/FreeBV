@@ -227,6 +227,7 @@ jobs:
           short="${VERSION%%-*}"
           sed -e "s/@SHORT_VERSION@/$short/" -e "s/@VERSION@/$VERSION/" \
             packaging/macos/Info.plist > "$app/Contents/Info.plist"
+          cp packaging/macos/freebv.icns "$app/Contents/Resources/"
           # Not notarized: an ad-hoc signature only, so Apple Silicon runs it.
           codesign --force --deep --sign - "$app"
           ditto -c -k --keepParent "$app" "dist/freebv-$VERSION-macos-universal.zip"

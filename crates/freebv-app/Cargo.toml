@@ -52,6 +52,10 @@ sha2 = "0.10"
 # checks also work behind proxies with their own certificate authority.
 ureq = { version = "3", features = ["platform-verifier"] }
 
+[build-dependencies]
+# Puts the icon in freebv.exe (build.rs does nothing on other targets).
+winresource = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 serde_json = "1"
 # Authenticator codes in the live server test.
