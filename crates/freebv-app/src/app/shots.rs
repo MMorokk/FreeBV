@@ -549,6 +549,39 @@ fn shots() {
     s.shoot(&mut app, "16b-guide-results");
     let _ = std::fs::remove_dir_all(&gdir);
 
+    // 16c. Donor boards: two donors searched for 10k resistors.
+    let mut s = Shooter::new(dir.clone());
+    let mut app = new_app();
+    let ddir = std::env::temp_dir().join(format!("freebv-shot-donors-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ddir);
+    app.open(fixture("kicad/whitequark-example.kicad_pcb"));
+    s.wait_loaded(&mut app);
+    {
+        let mut donors = freebv_store::donors::Donors::default();
+        for (name, file) in [
+            (
+                "Level shifter board, burnt",
+                "kicad/whitequark-example.kicad_pcb",
+            ),
+            ("Meadow F7, cracked", "kicad/meadow-f7-micro.kicad_pcb"),
+        ] {
+            let board = freebv_formats::load_path(fixture(file)).unwrap().board;
+            donors.add(name, None, crate::donors::index(&board));
+        }
+        let first = donors.donors[0].clone();
+        if let Some(p) = first.parts.iter().find(|p| p.risk.is_none()) {
+            donors.set_taken(first.id, &p.name.clone(), true);
+        }
+        donors.save(&ddir.join("donors.json")).unwrap();
+    }
+    app.panels.register(Box::new(
+        crate::donors::DonorsPanel::new(Some(ddir.join("donors.json"))).with_search("10k"),
+    ));
+    app.panels.set_open("donors", true);
+    s.idle(&mut app, 6);
+    s.shoot(&mut app, "16c-donor-boards");
+    let _ = std::fs::remove_dir_all(&ddir);
+
     // 17. A PDF on its own, no board.
     let mut s = Shooter::new(dir.clone());
     let mut app = new_app();
@@ -1563,6 +1596,7 @@ fn ui_symbols_have_glyphs() {
         include_str!("widgets.rs"),
         include_str!("windows.rs"),
         include_str!("../device_ui.rs"),
+        include_str!("../donors.rs"),
         include_str!("../guide_run_ui.rs"),
         include_str!("../guides_ui.rs"),
         include_str!("../jobs_ui.rs"),

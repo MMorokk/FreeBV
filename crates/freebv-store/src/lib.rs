@@ -27,6 +27,7 @@ pub use freebv_proto::{
 };
 
 pub mod devices;
+pub mod donors;
 pub mod guides;
 pub mod jobs;
 pub mod library;
@@ -370,6 +371,11 @@ impl Store {
     /// Where the repair jobs live.
     pub fn jobs_path(&self) -> PathBuf {
         self.dir.join("jobs.json")
+    }
+
+    /// Where the donor-board stock lives.
+    pub fn donors_path(&self) -> PathBuf {
+        self.dir.join("donors.json")
     }
 
     /// Where the guided repair runs live.

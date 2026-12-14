@@ -590,6 +590,10 @@ impl FreeBv {
                     .as_ref()
                     .map(|s| s.dir().join("server_lists.json")),
             )));
+        app.panels
+            .register(Box::new(crate::donors::DonorsPanel::new(
+                app.notes.store.as_ref().map(|s| s.donors_path()),
+            )));
         app.updates.startup(&cc.egui_ctx, &app.settings.updates);
         app.guides.dir = app.notes.store.as_ref().map(|s| s.guides_dir());
         app.guides.runs_path = app.notes.store.as_ref().map(|s| s.runs_path());
