@@ -119,7 +119,8 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                 }
             }
             Block::Pins => {
-                if t.len() >= 3 && t[0] == "Part" {
+                // `Part R1 (T)`; a title such as "Part Pins List" is not one.
+                if t.len() >= 3 && t[0] == "Part" && t[2].starts_with('(') {
                     part = Some(b.add_part(PartSpec::new(t[1], side_of(t[2]))));
                     continue;
                 }

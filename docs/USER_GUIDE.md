@@ -57,6 +57,9 @@ it asks for a key: paste it, load it from a file, or download it from an
 address you type. The key is kept in your settings (**Settings > Advanced >
 Decryption keys**). Unencrypted FZ files open without a key.
 
+**ASUS CAE files** are laid out like FZ files but use a different key.
+FreeBV asks for it the same way and keeps it apart from the FZ key.
+
 **XZZ PCB files.** The part data in XZZ `.pcb` files is encrypted too, and
 FreeBV asks for that key the same way (16 hexadecimal digits) and keeps it
 in **Settings > Advanced > Decryption keys**. FreeBV is not set as the default app for

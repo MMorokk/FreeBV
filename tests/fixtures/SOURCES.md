@@ -70,4 +70,4 @@ online are leaked vendor boardviews, which must not go in this public repo.
 
 For the closed formats, parser tests use small synthetic files written from
 the public format notes (for example OpenBoardView's loaders and eagleview,
-both MIT): see `xzz::synth` and `tvw::synth` in `freebv-formats`.
+both MIT): see `xzz::synth`, `tvw::synth` and the `cst` tests in `freebv-formats`.

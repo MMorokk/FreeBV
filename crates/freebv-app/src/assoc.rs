@@ -96,6 +96,14 @@ pub const BOARD_TYPES: &[FileType] = &[
         ext: "tvw",
         description: "Teboview boardview",
     },
+    FileType {
+        ext: "cae",
+        description: "ASUS CAE boardview",
+    },
+    FileType {
+        ext: "cst",
+        description: "CST boardview",
+    },
 ];
 
 pub const PDF_TYPE: FileType = FileType {

@@ -145,6 +145,7 @@ impl FreeBv {
     pub(super) fn use_key(&mut self, key: FileKey) {
         match &key {
             FileKey::Fz(_) => self.settings.fz_key = Some(key.to_text()),
+            FileKey::Cae(_) => self.settings.cae_key = Some(key.to_text()),
             FileKey::Xzz(_) => self.settings.xzz_key = Some(key.to_text()),
         }
         if let Some(prompt) = self.key_prompt.take() {

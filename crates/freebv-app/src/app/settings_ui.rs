@@ -461,6 +461,14 @@ fn advanced_tab(
     } else {
         ui.label("ASUS FZ: no key saved. FreeBV asks for one when you open an encrypted FZ file.");
     }
+    if s.cae_key.is_some() {
+        ui.horizontal(|ui| {
+            ui.label("ASUS CAE: a key is saved.");
+            if ui.small_button("Forget key").clicked() {
+                s.cae_key = None;
+            }
+        });
+    }
     if s.xzz_key.is_some() {
         ui.horizontal(|ui| {
             ui.label("XZZ PCB: a key is saved.");
@@ -529,11 +537,13 @@ fn restore_defaults(ui: &mut egui::Ui, s: &mut Settings, confirm: &mut bool) {
         // each board are not preferences.
         let key = s.fz_key.take();
         let xzz_key = s.xzz_key.take();
+        let cae_key = s.cae_key.take();
         let per_board = std::mem::take(&mut s.schematic.per_board);
         let custom = s.custom_palette.take();
         let keys = std::mem::take(&mut s.keys);
         *s = Settings {
             fz_key: key,
+            cae_key,
             xzz_key,
             custom_palette: custom,
             keys,

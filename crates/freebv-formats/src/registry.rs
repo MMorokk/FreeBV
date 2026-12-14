@@ -100,9 +100,10 @@ impl Registry {
     pub fn with_builtins() -> Registry {
         use crate::*;
         // Same order as the detection chain this replaced.
-        let sniff: [(Format, &str, Sniff); 16] = [
+        let sniff: [(Format, &str, Sniff); 18] = [
             (Format::Xzz, "xzz", xzz::is_xzz),
             (Format::Tvw, "tvw", tvw::is_tvw),
+            (Format::Cst, "cst", cst::is_cst),
             (Format::Brd, "brd", brd::is_brd),
             (Format::Brd2, "brd2", brd2::is_brd2),
             (Format::Bvr3, "bvr3", bvr::is_v3),
@@ -117,6 +118,8 @@ impl Registry {
             (Format::GenCad, "gencad", gencad::is_gencad),
             (Format::Fz, "fz", fz::is_plain_fz),
             (Format::Bdv, "bdv", bdv::is_bdv),
+            // Encrypted, so never sniffed: found by key or extension.
+            (Format::Cae, "cae", |_| false),
         ];
         let mut r = Registry::new();
         for format in Format::ALL {
