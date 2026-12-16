@@ -25,6 +25,7 @@ mod assoc;
 mod camera;
 mod crash;
 mod device_ui;
+mod diode;
 mod donors;
 mod export;
 mod ext;

@@ -203,6 +203,9 @@ pub(super) fn item_details(ui: &mut egui::Ui, scene: &Scene, item: Item) {
             if let Some(probe) = p.probe {
                 ui.label(format!("Probe: {probe}"));
             }
+            if let Some(d) = p.diode {
+                ui.label(format!("Diode (file): {}", crate::diode::text(d)));
+            }
             if let Some(shape) = &p.shape {
                 ui.label(format!("Pad: {}", pad_description(shape)));
             }

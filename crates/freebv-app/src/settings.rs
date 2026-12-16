@@ -274,6 +274,9 @@ pub struct Layers {
     pub photo: bool,
     /// Measured values on pins, and a ring on every pin whose net has one.
     pub readings: bool,
+    /// Diode-mode values that came in the board file (XZZ), next to
+    /// their pins. Draws nothing on boards without them.
+    pub diode_values: bool,
     /// A small key to the pin colours in a corner of the board.
     pub legend: bool,
 }
@@ -311,6 +314,7 @@ impl Layers {
             net_web: on,
             photo: on,
             readings: on,
+            diode_values: on,
             legend: on,
         }
     }
@@ -350,6 +354,7 @@ impl Default for Layers {
             net_web: true,
             photo: true,
             readings: true,
+            diode_values: true,
             legend: true,
         }
     }

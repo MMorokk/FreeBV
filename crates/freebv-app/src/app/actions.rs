@@ -351,6 +351,13 @@ impl FreeBv {
                 let label = t.lines.label();
                 self.toast(ctx, format!("Net lines: {label}"));
             }
+            Action::ToggleDiodeValues => {
+                let l = &mut self.settings.layers;
+                l.diode_values = !l.diode_values;
+                let on = l.diode_values;
+                let has = self.scene.as_ref().map_or(0, |s| s.diode_pins);
+                self.toast(ctx, crate::diode::toggle_message(on, has));
+            }
             Action::AddNote(target) => self.notes.start_new(target),
             Action::EditNote(i) => self.notes.start_edit(i),
             Action::RecordMeter => {

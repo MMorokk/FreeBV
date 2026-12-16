@@ -251,6 +251,8 @@ pub struct Scene {
     /// Every character board text can show (names, numbers, nets,
     /// silkscreen), so their glyphs can be rasterised ahead of a zoom.
     pub label_chars: String,
+    /// Pins with a diode value from the board file.
+    pub diode_pins: usize,
     pin_grid: Grid,
     part_grid: Grid,
     nail_grid: Grid,
@@ -295,6 +297,7 @@ impl Scene {
             })
             .expanded(1.0);
         let label_chars = label_chars(&board);
+        let diode_pins = crate::diode::pin_count(&board);
         let pin_radius = pin_radii(&board);
         let pads: Vec<Option<PadGeom>> = board
             .pins
@@ -432,6 +435,7 @@ impl Scene {
             pins_top,
             pins_bottom,
             label_chars,
+            diode_pins,
             pin_grid,
             part_grid,
             nail_grid,

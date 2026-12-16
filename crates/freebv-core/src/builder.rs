@@ -186,8 +186,15 @@ impl BoardBuilder {
             shape: spec.shape,
             drill: spec.drill,
             probe: spec.probe,
+            diode: None,
         });
         id
+    }
+
+    /// Mutable access to a pin already added, for formats that learn pin
+    /// details (such as diode readings) after the pin itself.
+    pub fn pin_mut(&mut self, id: PinId) -> &mut Pin {
+        &mut self.board.pins[id.index()]
     }
 
     pub fn add_via(&mut self, spec: ViaSpec) {

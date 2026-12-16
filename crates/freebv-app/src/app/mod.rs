@@ -127,6 +127,8 @@ pub enum Action {
     SetTraceDepth(u8),
     CycleTraceDepth,
     ToggleConstellation,
+    /// View > Diode values: show or hide the board file's diode values.
+    ToggleDiodeValues,
     /// Write a new note on a part, pin or net.
     AddNote(Target),
     /// Edit the note with this id.
@@ -911,6 +913,8 @@ impl eframe::App for FreeBv {
 
 mod actions;
 mod canvas;
+#[cfg(test)]
+mod diode_tests;
 mod frame;
 mod hud;
 mod info_panel;

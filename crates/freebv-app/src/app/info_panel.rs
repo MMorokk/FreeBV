@@ -45,6 +45,10 @@ impl FreeBv {
                 "{} · {} parts ({} top, {} bottom) · {} pins · {} nets",
                 scene.format, s.parts, s.parts_top, s.parts_bottom, s.pins, s.nets
             ));
+            if let Some(line) = crate::diode::board_line(scene.diode_pins) {
+                ui.label(RichText::new(line).small())
+                    .on_hover_text("Diode-mode values that came with the board file (not your own readings). View > Diode values (file) shows them by the pins.");
+            }
             if board.outline_is_generated {
                 ui.label(RichText::new("No outline in file: showing the pin bounding box.").small().italics());
             }
@@ -62,6 +66,9 @@ impl FreeBv {
                     let pal = crate::render::Palette::for_settings(&self.settings);
                     let color = crate::render::net_line_color(scene, &self.settings, &pal, net);
                     ui.label(RichText::new(format!("{} (guessed from the name)", kind.label())).small().color(color));
+                }
+                if let Some(line) = crate::diode::net_summary(board, net) {
+                    ui.label(RichText::new(line).small());
                 }
                 action_row(ui, |ui| {
                     if ui.small_button("Zoom").on_hover_text("Zoom to the net's pads").clicked() {
@@ -82,6 +89,9 @@ impl FreeBv {
                 if let Some(pin) = self.sel.pin.filter(|p| board.pin(*p).net == Some(net)) {
                     let pn = board.pin(pin);
                     let t = Target::pin(&board.part(pn.part).name, &pn.number);
+                    if let Some(d) = pn.diode {
+                        ui.label(format!("Pin {} diode (file): {}", t.label(), crate::diode::text(d)));
+                    }
                     if !self.notes.on(&t).is_empty() {
                         ui.label(RichText::new(format!("Pin {}", t.label())).strong());
                         action_row(ui, |ui| {
@@ -231,6 +241,9 @@ impl FreeBv {
                             if p.side == Side::Bottom {
                                 txt.push_str("  [B]");
                             }
+                            if let Some(d) = p.diode {
+                                txt.push_str(&format!("  diode {}", crate::diode::text(d)));
+                            }
                             let r = ui.selectable_label(board_hover == Some(Item::Pin(pin)) || self.sel.pin == Some(pin), txt);
                             if r.hovered() {
                                 hover_item = Some(Item::Pin(pin));
@@ -315,7 +328,10 @@ impl FreeBv {
                             let pin = p.pins[i];
                             let pn = board.pin(pin);
                             let net = board.pin_net_name(pin).unwrap_or("—");
-                            let txt = format!("{}  {}", pn.number, net);
+                            let mut txt = format!("{}  {}", pn.number, net);
+                            if let Some(d) = pn.diode {
+                                txt.push_str(&format!("  diode {}", crate::diode::text(d)));
+                            }
                             let r = ui.selectable_label(board_hover == Some(Item::Pin(pin)) || self.sel.pin == Some(pin), txt);
                             if r.hovered() {
                                 hover_item = Some(Item::Pin(pin));
