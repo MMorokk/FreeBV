@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "freebv-ai"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "serde",
  "serde_json",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "freebv-app"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "eframe",
  "egui",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "freebv-core"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "serde",
  "serde_json",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "freebv-formats"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "des",
  "encoding_rs",
@@ -1806,11 +1806,11 @@ dependencies = [
 
 [[package]]
 name = "freebv-obd"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 
 [[package]]
 name = "freebv-os"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "freebv-pdf"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "freebv-formats",
  "pdfium-render",
@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "freebv-plugin-host"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "freebv-core",
  "minisign",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "freebv-proto"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "blake3",
  "getrandom 0.2.17",
@@ -1859,7 +1859,7 @@ dependencies = [
 
 [[package]]
 name = "freebv-store"
-version = "0.1.0-alpha.11"
+version = "0.1.0-alpha.12"
 dependencies = [
  "freebv-proto",
  "serde",
