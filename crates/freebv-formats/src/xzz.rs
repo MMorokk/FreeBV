@@ -48,8 +48,11 @@
 //! [`Error::XzzKeyRequired`]; a key that does not decrypt it fails with
 //! [`Error::XzzKeyRejected`].
 //!
-//! Not read yet: copper traces, the image list and the diode readings in the
-//! plain text after `v6v6555v6v6`. No code was copied from either source.
+//! After the net block, a `v6v6555v6v6` marker may start a plain-text tail
+//! with diode readings and part values (read in `xzz_tail.rs`).
+//!
+//! Not read yet: copper traces and the image list. No code was copied from
+//! either source.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -62,7 +65,7 @@ use freebv_core::{
     ViaSpec,
 };
 
-use crate::{Error, Format};
+use crate::{xzz_tail, Error, Format};
 
 const F: Format = Format::Xzz;
 const MAGIC: &[u8] = b"XZZPCB";
@@ -461,7 +464,7 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
     hr.u32().ok_or_else(bad_header)?;
     let net_at = (hr.u32().ok_or_else(bad_header)? as usize).saturating_add(0x20);
 
-    let nets = read_nets(&data, net_at)?;
+    let (nets, nets_end) = read_nets(&data, net_at)?;
     let net_name = |i: u32| (i != 0).then(|| nets.get(&i).cloned()).flatten();
 
     let mut r = Reader::new(&data, main);
@@ -562,11 +565,21 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
         }
     }
     let keep_pads = !pads_are_placeholders(&parts);
+    // The tail is plain text after the net block. The part index for it is
+    // built only when there is something to match.
+    let tail = data[nets_end..]
+        .windows(TAIL_MARKER.len())
+        .position(|w| w == TAIL_MARKER)
+        .map(|at| xzz_tail::parse(&data[nets_end + at + TAIL_MARKER.len()..]))
+        .filter(|t| !t.is_empty());
+    let mut index = tail.as_ref().map(|_| xzz_tail::Index::default());
     for mut part in parts {
         if part.pins.iter().any(|p| p.drill > 0.0) {
             part.spec.mount = Mount::ThroughHole;
         }
+        let name = index.is_some().then(|| part.spec.name.clone());
         let id = b.add_part(part.spec);
+        let mut pins = Vec::new();
         for pin in part.pins {
             let shape = if keep_pads {
                 pad_shape(pin.pad, pin.pad_angle)
@@ -574,7 +587,8 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
                 None
             };
             let radius = if shape.is_none() { Some(8.0) } else { None };
-            b.add_pin(
+            let number = index.is_some().then(|| pin.name.clone());
+            let pin_id = b.add_pin(
                 id,
                 PinSpec {
                     number: pin.name,
@@ -586,6 +600,10 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
                     ..PinSpec::default()
                 },
             );
+            pins.extend(number.map(|n| (n, pin_id)));
+        }
+        if let (Some(index), Some(name)) = (&mut index, name) {
+            index.add(name, id, pins);
         }
         for path in part.silk {
             b.add_silk(Silk {
@@ -596,6 +614,11 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
     }
     for path in crate::bvr::chain_segments(outline) {
         b.add_outline_path(path);
+    }
+    if let (Some(tail), Some(index)) = (&tail, &index) {
+        // The counts are for tests and debugging; a reading that matches
+        // nothing is skipped, not an error.
+        let _ = xzz_tail::apply(tail, &mut b, index);
     }
     Ok(b.finish())
 }
@@ -626,7 +649,8 @@ fn read_text(s: &mut Reader) -> Option<SilkText> {
     })
 }
 
-fn read_nets(data: &[u8], at: usize) -> Result<HashMap<u32, String>, Error> {
+/// Reads the net block at `at`; also returns where the block ends.
+fn read_nets(data: &[u8], at: usize) -> Result<(HashMap<u32, String>, usize), Error> {
     let mut r = Reader::new(data, at);
     let size = r
         .u32()
@@ -645,7 +669,7 @@ fn read_nets(data: &[u8], at: usize) -> Result<HashMap<u32, String>, Error> {
             .ok_or_else(|| Error::invalid(F, "damaged net entry"))?;
         nets.insert(index, decode(name));
     }
-    Ok(nets)
+    Ok((nets, end))
 }
 
 /// Builds synthetic XZZ files for tests. Not a general writer.
@@ -858,7 +882,12 @@ pub mod synth {
             &parts,
             key,
             xor,
-            b"v6v6555v6v6\n===x\n=359=U1(1)\n",
+            concat!(
+                "v6v6555v6v6===x\r\n=359=U1(1)\r\n=OL=U1(2)\r\n=1=X9(1)\r\n\n===y\n",
+                r#"{"part":[{"reference":"J1","pad":[{"name":"A1","diode":"420"}]},"#,
+                r#"{"reference":"C1","value":"100nF"}]}"#,
+            )
+            .as_bytes(),
         )
     }
 }
@@ -867,6 +896,7 @@ pub mod synth {
 mod tests {
     use super::synth::{dummy_key, sample};
     use super::*;
+    use freebv_core::DiodeValue;
 
     fn check(board: &Board) {
         assert_eq!(board.parts.len(), 3);
@@ -880,11 +910,21 @@ mod tests {
         // "NC" is no connection.
         let p3 = board.find_pin(u1, "3").unwrap();
         assert_eq!(board.pin(p3).net, None);
+        // Diode readings and values from the plain-text tail.
+        let p1 = board.find_pin(u1, "1").unwrap();
+        assert_eq!(board.pin(p1).diode, Some(DiodeValue::Millivolts(359)));
+        assert_eq!(board.pin(p2).diode, Some(DiodeValue::Open));
+        assert_eq!(board.pin(p3).diode, None);
+        let c1 = board.find_part("C1").unwrap();
+        assert_eq!(board.part(c1).value.as_deref(), Some("100nF"));
         let j1 = board.find_part("J1").unwrap();
         assert_eq!(board.part(j1).mount, Mount::ThroughHole);
         let a2 = board.find_pin(j1, "A2").unwrap();
         assert_eq!(board.pin_net_name(a2), Some("电源"));
         assert_eq!(board.pin(a2).drill, Some(12.0));
+        let a1 = board.find_pin(j1, "A1").unwrap();
+        assert_eq!(board.pin(a1).diode, Some(DiodeValue::Millivolts(420)));
+        assert_eq!(board.pin(a2).diode, None);
         assert!(matches!(
             board.pin(a2).shape,
             Some(PadShape::Rect { width, height, .. }) if width == 20.0 && height == 10.0

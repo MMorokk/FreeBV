@@ -36,6 +36,7 @@ pub enum Command {
     Hidden,
     TraceDepth,
     Constellation,
+    DiodeValues,
     RecordMeter,
     WalkNext,
     WalkPrevious,
@@ -53,7 +54,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 35] = [
+    pub const ALL: [Command; 36] = [
         Command::Open,
         Command::Search,
         Command::Multisearch,
@@ -75,6 +76,7 @@ impl Command {
         Command::Hidden,
         Command::TraceDepth,
         Command::Constellation,
+        Command::DiodeValues,
         Command::RecordMeter,
         Command::WalkNext,
         Command::WalkPrevious,
@@ -114,6 +116,7 @@ impl Command {
             Command::Hidden => "Hidden parts: hide / dim / show",
             Command::TraceDepth => "Net tracing: 0 to 3 links deep",
             Command::Constellation => "Net lines: spider web / constellation / star",
+            Command::DiodeValues => "Diode values from the board file: show / hide",
             Command::RecordMeter => "Record the meter reading on the net",
             Command::WalkNext => "Walk: next net",
             Command::WalkPrevious => "Walk: previous net",
@@ -211,6 +214,7 @@ impl Command {
             Command::Hidden => vec![plain(Key::H)],
             Command::TraceDepth => vec![plain(Key::T)],
             Command::Constellation => vec![plain(Key::C)],
+            Command::DiodeValues => vec![plain(Key::D)],
             Command::RecordMeter => vec![plain(Key::R)],
             Command::WalkNext => vec![plain(Key::N)],
             Command::WalkPrevious => vec![Binding::new(Modifiers::SHIFT, Key::N)],

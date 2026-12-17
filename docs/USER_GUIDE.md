@@ -254,6 +254,17 @@ each reading to a text file (often called `mmdata.txt`). In
 file. FreeBV shows the live value, says when it is stable, and **R**
 records it on the selected net.
 
+**Diode values from the board file.** Some XZZ `.pcb` boards come with
+diode-mode readings for thousands of pins, taken by whoever made the file.
+FreeBV keeps these apart from your own readings and always marks them
+"file": the Inspector's board line says how many pins have one
+(`Diode values in the file: 3712 pins`), a selected net shows
+`Diode (file): 342 mV on 3 of 5 pins`, and the pin lists and pin tooltips
+give each pin's value (`diode 342 mV`, `OL` for an open line). Zoomed in,
+the value is drawn above each pin (`342`, `OL`), once pins are as big as
+for measured values (**Value labels from** in **Settings**). **View > Diode values
+(file)** or `D` shows or hides them; boards without values show nothing.
+
 ## Library
 
 ![The library finds boards and schematics by any word in their name](screenshots/guide-library.png)
@@ -596,7 +607,7 @@ remove that server. Server admins manage plugins in **Admin > Plugins**.
 The **Layers** menu turns each kind of detail on or off, in groups:
 **Copper and pads** (pins, pad shapes, drill holes, vias, test points…),
 **Parts**, **Board** (outline, fill, photo, silkscreen), **Labels** (part
-names and values, pin names and numbers, net names, measured values) and
+names and values, pin names and numbers, net names, measured values, diode values from the file) and
 **Guides and overlays** (net lines, the pin colour legend, grid, side
 label…). Presets at the top set them all at once: **Repair** (the
 default), **Everything** and **Minimal**. When your choice matches none of

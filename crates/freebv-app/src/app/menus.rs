@@ -285,6 +285,20 @@ impl FreeBv {
                         self.actions.push(Action::ToggleInspector);
                     }
                     ui.checkbox(&mut self.settings.show_minimap, "Minimap");
+                    let mut diode = self.settings.layers.diode_values;
+                    let diode_pins = self.scene.as_ref().map_or(0, |s| s.diode_pins);
+                    let diode_tip = format!(
+                        "{}\n{}",
+                        self.settings.keys.tip(ui.ctx(), "Diode values shipped in the board file, above each pin when zoomed in", Command::DiodeValues),
+                        crate::diode::board_line(diode_pins).unwrap_or_else(|| "This board has none.".into()),
+                    );
+                    if ui
+                        .checkbox(&mut diode, "Diode values (file)")
+                        .on_hover_text(diode_tip)
+                        .changed()
+                    {
+                        self.actions.push(Action::ToggleDiodeValues);
+                    }
                     ui.checkbox(&mut self.settings.layers.legend, "Pin colour legend")
                         .on_hover_text("A key to the pin colours in the board's corner");
                     ui.checkbox(&mut self.settings.toolbar_labels, "Toolbar labels")
@@ -702,6 +716,8 @@ pub(super) fn layers_menu(ui: &mut egui::Ui, l: &mut crate::settings::Layers) {
             ui.checkbox(&mut l.pin_names, "Pin names");
             ui.checkbox(&mut l.net_names, "Pin net names");
             ui.checkbox(&mut l.readings, "Measured values");
+            ui.checkbox(&mut l.diode_values, "Diode values (file)")
+                .on_hover_text("Diode values shipped in the board file, not your own readings");
         });
         ui.separator();
         ui.vertical(|ui| {

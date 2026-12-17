@@ -209,6 +209,28 @@ pub struct Pin {
     pub drill: Option<f64>,
     /// Test probe number, when the file gives one.
     pub probe: Option<i32>,
+    /// Diode-mode reading shipped in the board file, when the file has one.
+    /// Not a user measurement (those live in `freebv-store` readings).
+    #[serde(default)]
+    pub diode: Option<DiodeValue>,
+}
+
+/// A diode-mode reading recorded in a board file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DiodeValue {
+    /// Voltage drop in millivolts (a meter showing `0.342` V is `342`).
+    Millivolts(u32),
+    /// Open line: the meter showed `OL`.
+    Open,
+}
+
+impl std::fmt::Display for DiodeValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DiodeValue::Millivolts(mv) => write!(f, "{mv}"),
+            DiodeValue::Open => f.write_str("OL"),
+        }
+    }
 }
 
 /// An electrical net.

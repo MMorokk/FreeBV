@@ -1031,6 +1031,7 @@ pub(super) fn builtin_action(cmd: Command, zoom: f64, hover: Option<Pos2>) -> Ac
         Command::Hidden => Action::CycleHidden,
         Command::TraceDepth => Action::CycleTraceDepth,
         Command::Constellation => Action::ToggleConstellation,
+        Command::DiodeValues => Action::ToggleDiodeValues,
         Command::RecordMeter => Action::RecordMeter,
         Command::WalkNext => Action::WalkStep(1),
         Command::WalkPrevious => Action::WalkStep(-1),

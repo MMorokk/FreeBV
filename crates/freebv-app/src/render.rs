@@ -53,6 +53,10 @@ pub struct Palette {
     pub net_reset: Color32,
     pub note: Color32,
     pub reading: Color32,
+    /// Diode values that came in the board file, drawn by their pins.
+    /// Unset like the reading colours below.
+    #[serde(default = "unset_color")]
+    pub diode: Color32,
     /// Readings against a reference set: within 10%, 10 to 30% off, and
     /// beyond. Unset (transparent, as in custom palettes saved before
     /// these existed) means the built-in colours for a dark or light
@@ -113,6 +117,8 @@ impl Palette {
             net_web: Color32::from_rgba_unmultiplied(40, 215, 255, 235),
             note: Color32::from_rgb(255, 196, 64),
             reading: Color32::from_rgb(80, 220, 200),
+            // Light green: apart from the teal of the user's own readings.
+            diode: Color32::from_rgb(170, 230, 110),
             reading_good: Color32::from_rgb(60, 207, 127),
             reading_off: Color32::from_rgb(240, 165, 48),
             reading_bad: Color32::from_rgb(255, 92, 117),
@@ -156,6 +162,7 @@ impl Palette {
             net_web: Color32::from_rgba_unmultiplied(0, 125, 165, 235),
             note: Color32::from_rgb(230, 150, 0),
             reading: Color32::from_rgb(0, 140, 130),
+            diode: Color32::from_rgb(60, 130, 20),
             reading_good: Color32::from_rgb(10, 138, 74),
             reading_off: Color32::from_rgb(184, 110, 0),
             reading_bad: Color32::from_rgb(200, 30, 58),
@@ -253,6 +260,7 @@ impl Palette {
             net_reset: RED,
             note: YELLOW_N,
             reading: BLUE,
+            diode: GREEN,
             reading_good: GREEN,
             reading_off: ORANGE,
             reading_bad: RED,
@@ -298,6 +306,7 @@ impl Palette {
             net_reset: RED_F,
             note: YELLOW_F,
             reading: BLUE_N,
+            diode: GREEN_F,
             reading_good: GREEN_F,
             reading_off: ORANGE_F,
             reading_bad: RED_F,
@@ -592,6 +601,8 @@ pub fn draw_board(
         // board has tens of thousands of them.
         let mut dots = Mesh::default();
         let mut reading_labels: Vec<(Pos2, &str, Color32)> = Vec::new();
+        // File diode values, above their pins (readings go below).
+        let mut diode_labels: Vec<(Pos2, String, f32)> = Vec::new();
         // With a net selected, its pads can take the line colour and the
         // other pads fade back, so the net reads as one family.
         let net_pin_color = selected_net_color(
@@ -728,6 +739,13 @@ pub fn draw_board(
                     ));
                 }
             }
+            if let (true, Some(d)) = (layers.diode_values, pin.diode) {
+                let size = rp.max(xf.px(scene.pin_extent[id.index()]));
+                if size >= settings.reading_label_px {
+                    let at = c - egui::vec2(0.0, size.max(1.5) + 3.5);
+                    diode_labels.push((at, crate::diode::board_label(d), alpha));
+                }
+            }
         }
         if !dots.is_empty() {
             painter.add(Shape::mesh(dots));
@@ -738,6 +756,13 @@ pub fn draw_board(
             let (mut shape, on_screen) = text_shape(&painter, label, 11.0, col);
             let r = Align2::CENTER_TOP.anchor_size(at, on_screen);
             painter.rect_filled(r.expand(2.0), 3.0, fade(pal.background, 0.85));
+            shape.pos = r.min;
+            painter.add(shape);
+        }
+        for (at, label, alpha) in diode_labels {
+            let (mut shape, on_screen) = text_shape(&painter, &label, 11.0, fade(pal.diode, alpha));
+            let r = Align2::CENTER_BOTTOM.anchor_size(at, on_screen);
+            painter.rect_filled(r.expand(2.0), 3.0, fade(pal.background, 0.85 * alpha));
             shape.pos = r.min;
             painter.add(shape);
         }
@@ -1785,6 +1810,7 @@ impl Palette {
         };
         for (c, b) in [
             (&mut self.reading_good, base.reading_good),
+            (&mut self.diode, base.diode),
             (&mut self.reading_off, base.reading_off),
             (&mut self.reading_bad, base.reading_bad),
             (&mut self.marker, base.marker),

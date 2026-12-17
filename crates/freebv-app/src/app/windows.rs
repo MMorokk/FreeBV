@@ -326,6 +326,7 @@ impl FreeBv {
                     k(Command::Hidden),
                     k(Command::TraceDepth),
                     k(Command::Constellation),
+                    k(Command::DiodeValues),
                     k(Command::RecordMeter),
                     k(Command::GuidePrevious),
                     k(Command::GuideNext),
