@@ -186,11 +186,34 @@ impl AiHelp {
         } else {
             self.key_ui(ui);
         }
+        self.notes_ui(ui);
         ui.add_space(4.0);
         if ui.button("Turn off AI help").clicked() {
             self.new_chat();
             self.config.enabled = false;
             self.show_settings = false;
+            self.save_config();
+        }
+    }
+
+    /// Whether Claude may search the notes on the user's servers.
+    fn notes_ui(&mut self, ui: &mut egui::Ui) {
+        if self.remote.servers.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        let r = ui
+            .checkbox(
+                &mut self.config.community_notes,
+                "Let Claude search community notes",
+            )
+            .on_hover_text(
+                "Claude can look for notes that other people published on the servers you \
+                 are signed in to. Its search words and the fingerprint of the open board \
+                 file go to those servers, and the notes it finds go to Anthropic. Your own \
+                 notes are never searched or sent. Takes effect in the next chat.",
+            );
+        if r.changed() {
             self.save_config();
         }
     }
@@ -461,7 +484,9 @@ impl AiHelp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    let what = if writing {
+                    let what = if self.waiting.is_some() {
+                        "Searching community notes\u{2026}"
+                    } else if writing {
                         "Claude is writing\u{2026}"
                     } else {
                         "Claude is thinking\u{2026}"

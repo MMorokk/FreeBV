@@ -547,8 +547,8 @@ variable is used when none is saved.
 Claude looks at the board through FreeBV: it can read the board summary,
 your selection, parts and nets (names, values, packages, connections) and
 search names. What it reads is sent to Anthropic along with your question;
-nothing is sent while AI help is off. It does not see schematics, notes or
-readings yet. The panel folds the lookups it made into one line under each
+nothing is sent while AI help is off. It does not see schematics, your
+notes or your readings. The panel folds the lookups it made into one line under each
 answer; click it to see them.
 
 The answer appears while Claude writes it. **Stop** ends it early:
@@ -562,10 +562,21 @@ their metadata (place, date, camera) before they are sent, and sends them
 only when you press **Ask**. Photos make a chat cost more, because each
 later question sends them again: a large photo counts as up to about 4,800
 tokens every time. Claude can misread small or blurry markings, so check
-them yourself. Photos need your own key; they don't work yet when a server
-pays.
+them yourself. When a server pays, photos work if its admin allows them.
 
 ![A photo sent with a question, the answer still being written](screenshots/guide-ai-photo.png)
+
+**Community notes.** If you are signed in to a FreeBV server, Claude can
+search the repair notes that other people published there, for example to
+see whether a fault is a known one. It says whose note it used and for which
+device. These notes are written by strangers, so treat them as leads. Only
+notes published for everyone are searched: your own notes, and notes on
+private devices, are never searched or sent. Claude's search words and the
+fingerprint of the open board file go to your servers, and the notes it
+finds go to Anthropic. With your own key it asks every server you are signed
+in to; when a server pays, only that one. Turn it off under **Settings** in
+the panel (**Let Claude search community notes**). The server needs a
+version that has this search.
 
 **Names are links.** Every part or net name in an answer that is really on
 the board is underlined: click it to select it and zoom to it. A name Claude

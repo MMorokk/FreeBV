@@ -481,3 +481,113 @@ fn a_pasted_picture_is_attached() {
     frame(&mut p, &s, raw, &ctx);
     assert_eq!(p.photos.len(), 1);
 }
+
+/// `servers.json` with one signed-in server nobody listens on.
+fn unreachable_server(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("freebv-ai-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("servers.json");
+    let list = json!({"servers": [
+        {"address": "https://127.0.0.1:1", "name": "Shop", "token": "made-up"},
+        {"address": "https://127.0.0.1:2", "name": "Signed out"}
+    ]});
+    std::fs::write(&path, list.to_string()).unwrap();
+    path
+}
+
+fn searching_answer() -> Value {
+    json!({"stop": "tool_use", "content": [
+        {"type": "tool_use", "id": "a", "name": "search_community_notes",
+         "input": {"text": "U7100 short"}},
+        {"type": "tool_use", "id": "b", "name": "get_part", "input": {"name": "U7100"}}
+    ]})
+}
+
+#[test]
+fn community_notes_are_searched_off_the_ui_thread() {
+    let mut p = on(scripted).with_servers(Some(unreachable_server("search")));
+    let s = scene();
+    let ctx = egui::Context::default();
+    let _guard = script(vec![
+        searching_answer(),
+        json!({"stop": "end_turn", "content": [{"type": "text", "text": "Nothing found."}]}),
+    ]);
+    p.input = "Is this a known fault?".into();
+    p.ask(&ctx);
+    assert_eq!(p.sources.len(), 1, "only servers the user is signed in to");
+    settle(&mut p, &s, &mut Vec::new());
+    let seen = SEEN.lock().unwrap();
+    assert!(seen[0].tools.iter().any(|t| t.name == COMMUNITY_NOTES));
+    let r = &seen[1].messages.last().unwrap()["content"];
+    // In the order Claude asked, though the search ends last.
+    assert_eq!(
+        (&r[0]["tool_use_id"], &r[1]["tool_use_id"]),
+        (&json!("a"), &json!("b"))
+    );
+    let found: Value = serde_json::from_str(r[0]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(found["servers_not_searched"][0]["server"], "Shop");
+    assert!(p.transcript.contains(&Entry::Tool(
+        "Searched community notes for \u{201c}U7100 short\u{201d}".into()
+    )));
+    drop(seen);
+
+    // Turned off: the next chat doesn't have the tool.
+    p.new_chat();
+    p.config.community_notes = false;
+    p.input = "Again?".into();
+    p.ask(&ctx);
+    settle(&mut p, &s, &mut Vec::new());
+    let seen = SEEN.lock().unwrap();
+    assert!(!seen[2].tools.iter().any(|t| t.name == COMMUNITY_NOTES));
+}
+
+#[test]
+fn stopping_a_notes_search_leaves_a_chat_that_can_go_on() {
+    let mut p = on(scripted).with_servers(Some(unreachable_server("stop")));
+    p.pick_sources();
+    p.conv.ask("Known fault?");
+    let Step::Tools { calls, .. } = p.conv.apply(Response {
+        content: searching_answer()["content"].as_array().unwrap().clone(),
+        stop_reason: "tool_use".into(),
+        refusal_category: None,
+        model: "test".into(),
+        usage: Default::default(),
+    }) else {
+        panic!("no tools");
+    };
+    let (_tx, rx) = std::sync::mpsc::channel();
+    p.pending = Some(rx);
+    p.waiting = Some(community::Waiting {
+        outs: vec![
+            None,
+            Some(ToolOutput {
+                id: calls[1].id.clone(),
+                content: "{}".into(),
+                is_error: false,
+            }),
+        ],
+        ids: vec![calls[0].id.clone()],
+    });
+    p.stop();
+    assert!(p.waiting.is_none() && !p.busy());
+    let c = &p.conv.messages().last().unwrap()["content"];
+    assert_eq!(c[0]["tool_use_id"], "a");
+    assert_eq!(c[0]["is_error"], true);
+    assert_eq!(c[1]["tool_use_id"], "b");
+}
+
+#[test]
+fn photos_follow_the_servers_limit() {
+    let mut p = on(scripted);
+    p.config.server = "https://example.org:8443".into();
+    let st = |n| freebv_client::api::ai::AiStatus {
+        max_photos: n,
+        ..Default::default()
+    };
+    p.remote.status = Some((p.config.server.clone(), st(0)));
+    assert!(p.photo_room().1.contains("doesn't take photos"));
+    p.remote.status = Some((p.config.server.clone(), st(2)));
+    assert_eq!(p.photo_room().0, 2);
+    p.remote.status = Some((p.config.server.clone(), st(20)));
+    assert_eq!(p.photo_room().0, photos::MAX_PER_QUESTION);
+}
