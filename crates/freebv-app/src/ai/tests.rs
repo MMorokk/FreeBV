@@ -482,13 +482,18 @@ fn a_pasted_picture_is_attached() {
     assert_eq!(p.photos.len(), 1);
 }
 
-/// `servers.json` with one signed-in server nobody listens on.
+/// `servers.json` with one signed-in server that hangs up on every
+/// connection. A closed port would do on Linux, but Windows retries one for
+/// about two seconds.
 fn unreachable_server(name: &str) -> PathBuf {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("https://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || l.incoming().for_each(drop));
     let dir = std::env::temp_dir().join(format!("freebv-ai-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("servers.json");
     let list = json!({"servers": [
-        {"address": "https://127.0.0.1:1", "name": "Shop", "token": "made-up"},
+        {"address": address, "name": "Shop", "token": "made-up"},
         {"address": "https://127.0.0.1:2", "name": "Signed out"}
     ]});
     std::fs::write(&path, list.to_string()).unwrap();
