@@ -706,20 +706,26 @@ pub fn draw_board(
                     painter.circle_filled(c, dr, fade(pal.drill, alpha));
                 }
             }
+            // Labels sit on the copper, which may be beside the pin.
+            let (c_label, r_label) = geom
+                .and_then(|g| g.label)
+                .map_or((c, rp), |(p, r)| (xf.to_screen(p), xf.px(r)));
             if layers.pin1_marker
-                && rp >= 3.0
+                && r_label >= 3.0
                 && scene.parts[pin.part.index()].pin_count > 1
                 && (pin.number == "1" || pin.number.eq_ignore_ascii_case("A1"))
             {
                 // A dot on the pad's upper-left edge, clear of the label.
-                let d = rp * 0.62;
-                let dot = c + egui::vec2(-d, -d);
-                let dr = (rp * 0.28).clamp(1.5, 6.0);
+                let d = r_label * 0.62;
+                let dot = c_label + egui::vec2(-d, -d);
+                let dr = (r_label * 0.28).clamp(1.5, 6.0);
                 painter.circle_filled(dot, dr + 1.0, fade(pal.background, alpha));
                 painter.circle_filled(dot, dr, fade(pal.pin1, alpha));
             }
-            if rp >= settings.pin_label_px {
-                draw_pin_labels(&mut text, xf, scene, settings, pal, id, geom, c, rp, alpha);
+            if r_label >= settings.pin_label_px {
+                draw_pin_labels(
+                    &mut text, xf, scene, settings, pal, id, geom, c_label, r_label, alpha,
+                );
                 pending_labels.push(pad_box);
             }
             if let (true, Some(mark)) = (
