@@ -32,6 +32,11 @@
 //! A pin points at a pad: `handle / 8` is the pad's index on its part's
 //! copper layer, and the pad carries the position, shape and net.
 //!
+//! A part's box goes around its pads, but some writers place it wrongly:
+//! they measure it from pin 1 and then put it at the part's middle, so
+//! every box sits off to one side. Such files are recognised by pins that
+//! lie outside their part's box, and their boxes are centred on the pads.
+//!
 //! The probe and fixture blocks between the nets and the parts vary between
 //! writers and are not needed to show the board, so they are not parsed.
 //! The parts list is found by trying each position after the nets: a
@@ -41,7 +46,7 @@
 use std::collections::HashSet;
 
 use freebv_core::{
-    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk,
+    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartSpec, PinSpec, Point, Rect, Side, Silk,
     SilkKind, TrackSpec, ViaSpec,
 };
 
@@ -856,9 +861,69 @@ fn part_layer(layers: &[Layer], layer: u32) -> Option<&Layer> {
     })
 }
 
+/// The pads a part's pins point at. Pins with a bad handle are left out;
+/// `build` reports those.
+fn part_pads<'a>(layers: &'a [Layer], part: &RawPart) -> Vec<(&'a Pad, &'a Shape)> {
+    let Some(copper) = part_layer(layers, part.layer).and_then(Layer::logic) else {
+        return Vec::new();
+    };
+    part.pins
+        .iter()
+        .filter_map(|pin| copper.pads.get((pin.handle / 8) as usize))
+        .map(|pad| (pad, &copper.shapes[(pad.dcode - FIRST_DCODE) as usize]))
+        .collect()
+}
+
+/// True if the file's part boxes are placed beside their parts (see the
+/// module notes): most parts with two or more pins have a pin centre
+/// outside their box. Single-pin parts say nothing, as their pin 1 is also
+/// their middle.
+fn boxes_are_misplaced(layers: &[Layer], parts: &[RawPart]) -> bool {
+    /// Rounding allowance in mils.
+    const SLACK: f64 = 1.0;
+    let (mut inside, mut outside) = (0usize, 0usize);
+    for part in parts {
+        let pads = part_pads(layers, part);
+        let Some(area) = Rect::from_points([part.bbox.0, part.bbox.1]) else {
+            continue;
+        };
+        if pads.len() < 2 {
+            continue;
+        }
+        let area = area.expanded(SLACK);
+        if pads.iter().all(|(pad, _)| area.contains(pad.pos)) {
+            inside += 1;
+        } else {
+            outside += 1;
+        }
+    }
+    outside > inside
+}
+
+/// The part's box moved so that its middle is the middle of its pads.
+fn centred_box(layers: &[Layer], part: &RawPart) -> (Point, Point) {
+    let (lo, hi) = part.bbox;
+    let corners = part_pads(layers, part)
+        .into_iter()
+        .flat_map(|(pad, shape)| match shape.pad_shape() {
+            Some(s) => s.outline(pad.pos),
+            None => vec![pad.pos],
+        });
+    let Some(pads) = Rect::from_points(corners) else {
+        return part.bbox;
+    };
+    let c = pads.center();
+    let (dx, dy) = (c.x - (lo.x + hi.x) / 2.0, c.y - (lo.y + hi.y) / 2.0);
+    (
+        Point::new(lo.x + dx, lo.y + dy),
+        Point::new(hi.x + dx, hi.y + dy),
+    )
+}
+
 fn build(layers: &[Layer], nets: &[String], parts: &[RawPart]) -> Result<Board, Error> {
     let mut b = BoardBuilder::new();
     let mut pin_spots = HashSet::new();
+    let misplaced = boxes_are_misplaced(layers, parts);
     let spot = |p: Point| ((p.x * 10.0).round() as i64, (p.y * 10.0).round() as i64);
     for part in parts {
         let Some(layer) = part_layer(layers, part.layer) else {
@@ -882,7 +947,11 @@ fn build(layers: &[Layer], nets: &[String], parts: &[RawPart]) -> Result<Board, 
             };
             pins.push((pin, pad));
         }
-        let (lo, hi) = part.bbox;
+        let (lo, hi) = if misplaced {
+            centred_box(layers, part)
+        } else {
+            part.bbox
+        };
         let mut spec = PartSpec::new(part.name.clone(), side);
         if pins.iter().any(|(_, pad)| pad.hole.is_some()) {
             spec.mount = Mount::ThroughHole;
@@ -1199,10 +1268,19 @@ pub(crate) mod synth {
 
     /// A part: (name, bbox, value, layer, pins as (handle, name)).
     pub fn part(w: &mut W, name: &str, layer: u32, value: &str, pins: &[(u32, &str)]) {
-        w.s(name.as_bytes())
-            .pt(-10.0, -10.0)
-            .pt(110.0, 10.0)
-            .pt(50.0, 0.0);
+        part_in_box(w, name, layer, value, pins, [-10.0, -10.0, 110.0, 10.0]);
+    }
+
+    /// The same, with its own box (left, bottom, right, top).
+    pub fn part_in_box(
+        w: &mut W,
+        name: &str,
+        layer: u32,
+        value: &str,
+        pins: &[(u32, &str)],
+        [x1, y1, x2, y2]: [f64; 4],
+    ) {
+        w.s(name.as_bytes()).pt(x1, y1).pt(x2, y2).pt(50.0, 0.0);
         w.i32(0).u32(0).u32(3).u32(0).c(20.0);
         w.u8(1).s(value.as_bytes()).s(b"5%").s(b"5%").s(b"RES");
         w.s(b"SN1").u32(0);
@@ -1384,6 +1462,46 @@ mod tests {
             silk.kind,
             SilkKind::Path(vec![Point::new(10.0, 10.0), Point::new(90.0, 10.0)])
         );
+    }
+
+    /// Left, bottom, right and top of each part's outline.
+    fn outlines(file: &[u8]) -> Vec<[f64; 4]> {
+        let b = parse(file).unwrap();
+        b.parts
+            .iter()
+            .map(|p| [p.outline[0], p.outline[2]])
+            .map(|[lo, hi]| [lo.x, lo.y, hi.x, hi.y])
+            .collect()
+    }
+
+    /// R1 and R2 share pads at (0, 0), 20 mil round, and (100, 0),
+    /// 15 mil wide once turned: together (-10, -15) to (107.5, 15).
+    fn two_resistors(box1: [f64; 4], box2: [f64; 4]) -> Vec<u8> {
+        let mut w = prefix();
+        w.u32(2).u32(0);
+        let pins = [(0, "1"), (8, "2")];
+        part_in_box(&mut w, "R1", 1, "10K", &pins, box1);
+        part_in_box(&mut w, "R2", 1, "10K", &pins, box2);
+        decals(&mut w);
+        w.0
+    }
+
+    #[test]
+    fn part_boxes_measured_from_pin_1_are_moved_onto_the_pads() {
+        // The boxes start at pin 1 but were placed at the parts' middle.
+        let shifted = [40.0, -15.0, 157.5, 15.0];
+        let right = [-10.0, -15.0, 107.5, 15.0];
+        assert_eq!(outlines(&two_resistors(shifted, shifted)), [right, right]);
+    }
+
+    #[test]
+    fn part_boxes_that_hold_their_pins_stay_put() {
+        // Off-centre on purpose: a body may reach past its pads on one side.
+        let body = [-10.0, -15.0, 107.5, 80.0];
+        assert_eq!(outlines(&two_resistors(body, body)), [body, body]);
+        // One odd part does not condemn the file's other boxes.
+        let odd = [40.0, -15.0, 157.5, 15.0];
+        assert_eq!(outlines(&two_resistors(body, odd)), [body, odd]);
     }
 
     #[test]
