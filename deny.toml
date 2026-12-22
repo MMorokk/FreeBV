@@ -1,9 +1,16 @@
-# Dependency licence check (`cargo deny check licenses`, run in CI).
+# Dependency checks (`cargo deny check licenses advisories`, run in CI).
 # FreeBV is GPL-3.0-or-later, so every dependency must be under a licence
 # that can be combined with it. Add to this list only after checking that.
 
 [graph]
 all-features = true
+
+# Known vulnerabilities fail the check. Crates that are only no longer
+# maintained don't: most come in through the GUI libraries.
+[advisories]
+version = 2
+unmaintained = "none"
+yanked = "warn"
 
 [licenses]
 allow = [

@@ -1,0 +1,4 @@
+# Public keys that FreeBV updates may be signed with, one minisign key per
+# line. The first signed release needs one here and its secret key in the
+# RELEASE_KEY secret; see docs/RELEASING.md. With no key here, releases are
+# unsigned and updates are checked against SHA256SUMS only.

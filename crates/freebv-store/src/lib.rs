@@ -512,6 +512,27 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// [`write_atomic`] for files with secrets in them (session tokens, keys):
+/// other accounts on the computer can't read them at any moment.
+pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    use io::Write;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    // A leftover would keep its old mode.
+    let _ = fs::remove_file(&tmp);
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    // On Windows the user's own folders are private already.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(&tmp)?.write_all(data)?;
+    fs::rename(&tmp, path)
+}
+
 /// The BLAKE3 hash of a file, or `None` when it cannot be read.
 pub fn file_id(path: &Path) -> Option<BlobId> {
     let f = fs::File::open(path).ok()?;

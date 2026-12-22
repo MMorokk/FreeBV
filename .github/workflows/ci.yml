@@ -85,7 +85,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check licenses
+          command: check licenses advisories
 
   msrv:
     name: Minimum Rust version (libraries 1.80, PDF and app 1.95)

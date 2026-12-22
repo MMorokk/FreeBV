@@ -373,6 +373,16 @@ impl Downloaded {
     }
 }
 
+/// A downloaded device is merged into the one of the same id on this
+/// computer, so a server may only answer with the id that was asked for.
+fn check_id(asked: &Id, got: &Id) -> Result<(), String> {
+    if asked == got {
+        Ok(())
+    } else {
+        Err("the server sent another device than the one asked for".into())
+    }
+}
+
 /// Downloads a device's files that are not on this computer yet, then
 /// saves the device locally.
 pub fn download_job(
@@ -384,6 +394,7 @@ pub fn download_job(
         let res = (|| -> Result<Downloaded, String> {
             let c = server.client().map_err(|e| describe(&e))?;
             let info = c.device(&id).map_err(|e| describe(&e))?;
+            check_id(&id, &info.device.id)?;
             let mut files = Vec::new();
             for f in &info.device.files {
                 let path = match store.locate(f) {
@@ -553,6 +564,13 @@ pub fn upload_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_cannot_answer_with_another_device() {
+        let id = Id::new();
+        assert!(check_id(&id, &id).is_ok());
+        assert!(check_id(&id, &Id::new()).is_err());
+    }
 
     #[test]
     fn file_counts_read_well() {

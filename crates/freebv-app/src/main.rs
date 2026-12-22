@@ -47,6 +47,7 @@ mod paths;
 mod perf;
 mod plugins;
 mod readings_ui;
+mod release_sign;
 mod render;
 mod scene;
 mod schematic;

@@ -15,6 +15,7 @@ expected.
 | `freebv-<version>-macos-universal.dmg` | Mac disk image (recommended for Mac) |
 | `freebv-<version>-macos-universal.zip` | The same Mac app in a zip |
 | `SHA256SUMS` | Checksums, to confirm a download is intact |
+| `SHA256SUMS.minisig` | [minisign](https://jedisct1.github.io/minisign/) signature of the checksums, in signed releases. The key is in [`packaging/release.pub`](../packaging/release.pub) |
 
 FreeBV needs a 64-bit PC (x86_64) on Windows and Linux. The Mac version runs
 on both Apple Silicon and Intel Macs.

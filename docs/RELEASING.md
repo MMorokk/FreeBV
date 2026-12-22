@@ -9,7 +9,8 @@ pushed. Each release has:
 | Windows x86_64 | `freebv-<version>-windows-x86_64-setup.exe` (installer), `freebv-<version>-windows-x86_64.zip` |
 | macOS universal (Apple Silicon and Intel) | `freebv-<version>-macos-universal.dmg` and `.zip` |
 
-plus a `SHA256SUMS` file.
+plus a `SHA256SUMS` file and, once releases are signed, its signature
+`SHA256SUMS.minisig`.
 
 The Windows installer is built with Inno Setup from
 `packaging/windows/freebv.iss`. It installs per user by default (no admin
@@ -41,3 +42,33 @@ version with a `-` suffix is published as a GitHub pre-release.
 The workflow refuses a tag that does not match the version in `Cargo.toml`.
 To rebuild an existing tag, run the Release workflow by hand from the
 Actions tab and give it the tag; it replaces the files on that release.
+
+## Signing
+
+FreeBV only installs an update whose `SHA256SUMS` is signed with a key listed
+in `packaging/release.pub`, which is built into the app. While that file has
+no key, releases are unsigned and only the checksums are checked.
+
+Setting it up, once:
+
+1. Make a key on your own computer: `freebv plugin keygen <folder>`. Keep a
+   backup of `plugin.key` offline.
+2. In the repository settings, add an environment named `release`. Under
+   "Deployment branches and tags" allow only tags matching `v*`. Making
+   yourself a required reviewer means that nobody can sign a release without
+   your click.
+3. Add the content of `plugin.key` to that environment as the secret
+   `RELEASE_KEY`. Don't make it a repository secret: every workflow could
+   read those.
+4. Add the line in `plugin.pub` to `packaging/release.pub` and merge it.
+
+From then on the release job signs, and fails if the secret is missing or
+doesn't match. Copies of FreeBV from before the key accept both kinds.
+
+To change the key, add the new public key on a second line and publish a
+release signed with the **old** key. Swap the secret after that; copies that
+skipped that release have to be updated by hand. If the secret key is lost,
+every copy has to be updated by hand.
+
+With that tag rule, rebuilding an existing tag from the Actions tab
+has to be started with the tag itself picked under "Use workflow from".

@@ -29,7 +29,7 @@ fn keygen(dir: &Path) -> Result<(), String> {
             sk_path.display()
         ));
     }
-    std::fs::write(&sk_path, sk).map_err(|e| e.to_string())?;
+    freebv_store::write_private(&sk_path, sk.as_bytes()).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("plugin.pub"), format!("{pk}\n")).map_err(|e| e.to_string())?;
     println!(
         "secret key: {} (keep it private and out of git)",
