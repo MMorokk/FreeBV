@@ -1751,6 +1751,7 @@ dependencies = [
  "hmac 0.12.1",
  "image",
  "keyring",
+ "minisign",
  "png",
  "qrcode",
  "rfd",

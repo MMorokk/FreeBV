@@ -251,6 +251,8 @@ jobs:
     needs: [version, linux, windows, macos]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    # Holds the RELEASE_KEY secret; no other job or workflow can read it.
+    environment: release
     permissions:
       contents: write
     env:
@@ -258,12 +260,25 @@ jobs:
       PRERELEASE: ${{ needs.version.outputs.prerelease }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+          path: src
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS
+      - name: Sign the checksums
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+        run: |
+          # Tags from before signing have no script.
+          if [ -f src/scripts/sign-release.sh ]; then
+            src/scripts/sign-release.sh dist "$TAG"
+          fi
       - name: Create or update release
         run: |
           cat > notes.md <<EOF

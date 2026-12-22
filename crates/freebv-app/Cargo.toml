@@ -40,6 +40,8 @@ keyring = { version = "3", features = [
     "async-io",
     "crypto-rust",
 ] }
+# Checks release signatures (the plugin host already uses it).
+minisign = { version = "0.11", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 png = "0.18"
 qrcode = { version = "0.14", default-features = false }

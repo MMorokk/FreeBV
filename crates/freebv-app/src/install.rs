@@ -1,6 +1,6 @@
 //! Installing an update: picks the release file for this kind of install,
-//! downloads it, checks it against the release's `SHA256SUMS`, and puts it
-//! in place.
+//! downloads it, checks it against the release's `SHA256SUMS` (and that
+//! file's signature, see [`crate::release_sign`]), and puts it in place.
 //!
 //! | Install | Update |
 //! |---|---|
@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
+use crate::release_sign;
 use crate::update::{agent, token, user_agent, Asset, Release, PACKAGED};
 
 /// Largest file accepted as an update.
@@ -116,6 +117,11 @@ impl InstallKind {
 
     /// Why this install can't update itself, if it can't.
     pub fn blocker(&self, release: &Release) -> Option<String> {
+        self.blocker_with(release, !release_sign::keys().is_empty())
+    }
+
+    /// [`Self::blocker`], `signed`: releases must have a signature.
+    fn blocker_with(&self, release: &Release, signed: bool) -> Option<String> {
         match self {
             InstallKind::Packaged(p) => {
                 return Some(format!(
@@ -133,6 +139,14 @@ impl InstallKind {
         }
         if !release.assets.iter().any(|a| a.name == "SHA256SUMS") {
             return Some("This release has no checksums, so it can't be verified.".into());
+        }
+        if signed
+            && !release
+                .assets
+                .iter()
+                .any(|a| a.name == release_sign::SIG_NAME)
+        {
+            return Some("This release is not signed, so it can't be verified.".into());
         }
         if let (InstallKind::AppImage(_) | InstallKind::WindowsPortable(_), Some(dir)) =
             (self, self.target_dir())
@@ -211,6 +225,23 @@ fn get(url_public: &str, url_api: &str) -> Result<ureq::Body, String> {
         .map_err(|e| format!("download failed: {e}"))
 }
 
+/// Downloads a text file of `release`.
+fn small_file(release: &Release, name: &str, limit: u64) -> Result<String, String> {
+    let a = release
+        .assets
+        .iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| format!("the release has no {name}"))?;
+    let mut text = String::new();
+    get(&a.browser_download_url, &a.url)?
+        .with_config()
+        .limit(limit)
+        .reader()
+        .read_to_string(&mut text)
+        .map_err(|e| format!("download failed: {e}"))?;
+    Ok(text)
+}
+
 /// Finds `name` in a `sha256sum` listing.
 pub fn checksum_for(sums: &str, name: &str) -> Option<String> {
     sums.lines().find_map(|l| {
@@ -261,18 +292,12 @@ pub fn install(
         return Err(why);
     }
     let asset = kind.asset(release).ok_or("no download for this system")?;
-    let sums_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == "SHA256SUMS")
-        .ok_or("no checksums")?;
-    let mut sums = String::new();
-    get(&sums_asset.browser_download_url, &sums_asset.url)?
-        .with_config()
-        .limit(1 << 20)
-        .reader()
-        .read_to_string(&mut sums)
-        .map_err(|e| format!("download failed: {e}"))?;
+    let sums = small_file(release, "SHA256SUMS", 1 << 20)?;
+    let keys = release_sign::keys();
+    if !keys.is_empty() {
+        let sig = small_file(release, release_sign::SIG_NAME, release_sign::MAX_SIG)?;
+        release_sign::verify(&keys, sums.as_bytes(), &sig, &release.tag)?;
+    }
     let want = checksum_for(&sums, &asset.name)
         .ok_or_else(|| format!("{} is not in the release's checksums", asset.name))?;
 
@@ -574,6 +599,16 @@ mod tests {
         let mut r = release();
         r.assets.retain(|a| a.name != "SHA256SUMS");
         assert!(InstallKind::MacApp("/a".into()).blocker(&r).is_some());
+    }
+
+    #[test]
+    fn unsigned_releases_are_refused_once_there_is_a_key() {
+        let mac = InstallKind::MacApp("/a".into());
+        let mut r = release();
+        assert_eq!(mac.blocker_with(&r, false), None);
+        assert!(mac.blocker_with(&r, true).unwrap().contains("signed"));
+        r.assets.push(asset("SHA256SUMS.minisig"));
+        assert_eq!(mac.blocker_with(&r, true), None);
     }
 
     #[test]

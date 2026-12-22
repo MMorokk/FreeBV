@@ -579,7 +579,7 @@ impl UpdateUi {
                     if ui
                         .button(label)
                         .on_hover_text(format!(
-                            "Downloads {:.1} MB and checks it against the release's checksums.",
+                            "Downloads {:.1} MB and checks that it is the file FreeBV released.",
                             size as f64 / 1e6
                         ))
                         .clicked()
