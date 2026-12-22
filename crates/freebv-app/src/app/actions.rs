@@ -42,6 +42,8 @@ impl FreeBv {
                 let mut dlg = rfd::FileDialog::new().set_title("Open board or PDF");
                 let registry = crate::plugins::formats::registry();
                 let mut exts: Vec<&str> = registry.extensions();
+                // Some Linux file dialogs match case; Altium writes this one.
+                exts.push("PcbDoc");
                 exts.sort_unstable();
                 exts.dedup();
                 let mut all = exts.clone();
@@ -529,7 +531,8 @@ impl FreeBv {
                 dlg = if kind.is_pdf() {
                     dlg.add_filter("PDF documents", &["pdf"])
                 } else {
-                    let exts: Vec<&str> = freebv_formats::Registry::builtin().extensions();
+                    let mut exts = freebv_formats::Registry::builtin().extensions();
+                    exts.push("PcbDoc");
                     dlg.add_filter("Boardview files", &exts)
                 };
                 if let Some(dir) = self.scene.as_ref().and_then(|s| s.path.parent()) {
