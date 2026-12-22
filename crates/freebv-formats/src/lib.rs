@@ -27,6 +27,7 @@
 //! | HyperLynx BoardSim | `.hyp` | [`hyperlynx`] |
 //! | IPC-2581 (plain or zipped) | `.xml`, `.zip`, `.cvg` | [`ipc2581`] |
 //! | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | [`allegro`] |
+//! | Allegro binary board (16.0 and later) | `.brd` | [`allegro_brd`] |
 //! | Altium Designer board | `.PcbDoc` | [`altium`] |
 //! | EasyEDA Pro project | `.epro` | [`easyeda`] |
 //! | XZZ PCB (key supplied by the user) | `.pcb` | [`xzz`] |
@@ -36,6 +37,7 @@
 //! Export: [`export::bvr3`] writes BVR3.
 
 pub mod allegro;
+pub mod allegro_brd;
 pub mod altium;
 pub mod asc_set;
 pub mod bdv;
@@ -96,10 +98,11 @@ pub enum Format {
     Cae,
     Cst,
     Altium,
+    AllegroBrd,
 }
 
 impl Format {
-    pub const ALL: [Format; 19] = [
+    pub const ALL: [Format; 20] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -119,6 +122,7 @@ impl Format {
         Format::Cae,
         Format::Cst,
         Format::Altium,
+        Format::AllegroBrd,
     ];
 
     pub fn name(self) -> &'static str {
@@ -142,6 +146,7 @@ impl Format {
             Format::Cae => "ASUS CAE",
             Format::Cst => "CST",
             Format::Altium => "Altium Designer",
+            Format::AllegroBrd => "Allegro board",
         }
     }
 
@@ -165,6 +170,7 @@ impl Format {
             Format::Cae => &["cae"],
             Format::Cst => &["cst"],
             Format::Altium => &["pcbdoc"],
+            Format::AllegroBrd => &["brd"],
         }
     }
 
@@ -195,6 +201,7 @@ impl Format {
             Format::Tvw => tvw::parse(bytes),
             Format::Cst => cst::parse(bytes),
             Format::Altium => altium::parse(bytes),
+            Format::AllegroBrd => allegro_brd::parse(bytes),
             Format::Cae => fz::parse(bytes, options.cae_key.as_ref()).map_err(|e| match e {
                 Error::FzKeyRequired => Error::CaeKeyRequired,
                 Error::FzKeyRejected => Error::CaeKeyRejected,
