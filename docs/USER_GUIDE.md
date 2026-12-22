@@ -66,6 +66,11 @@ in **Settings > Advanced > Decryption keys**. FreeBV is not set as the default a
 `.pcb`, because other programs use that extension; open these files from
 FreeBV or drag them onto the window.
 
+XZZ files draw the top and the bottom of a board next to each other. FreeBV
+puts the bottom behind the top, so you can flip the board as usual (or press
+`B` to see both sides at once). When it cannot tell how the two halves fit
+together, it shows them side by side as the file draws them.
+
 **Default app for file types.** **File > Default app for file types** lets
 you tick which board types (and PDFs, if you like) open in FreeBV when you
 double-click them. It only changes things for your user account.

@@ -1431,6 +1431,41 @@ fn track_shots() {
     }
 }
 
+/// A made-up XZZ file with two halves: folded from the top, flipped, and in
+/// the butterfly view.
+///
+/// ```text
+/// FREEBV_SHOT_DIR=/tmp/shots cargo test -p freebv-app --release xzz_shots -- --ignored
+/// ```
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn xzz_shots() {
+    use freebv_formats::xzz::synth;
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = synth::dummy_key();
+    let path = std::env::temp_dir().join(format!("freebv-two-sided-{}.pcb", std::process::id()));
+    std::fs::write(&path, synth::two_sided(&key)).unwrap();
+    let mut s = Shooter::new(dir);
+    for look in ["top", "bottom", "butterfly"] {
+        let mut app = new_app();
+        app.settings.xzz_key = Some(key.to_text());
+        app.settings.layers.tracks = true;
+        app.butterfly = look == "butterfly";
+        app.open(path.clone());
+        s.wait_loaded(&mut app);
+        if look == "bottom" {
+            app.actions.push(Action::FlipSide(None));
+        }
+        s.idle(&mut app, 4);
+        s.shoot(&mut app, &format!("xzz-{look}"));
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 /// Net kind colours: a power rail, a clock and a reset net selected on a
 /// few boards. Prints what each board's nets were sorted into.
 #[test]
