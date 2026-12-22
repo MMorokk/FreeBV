@@ -963,9 +963,11 @@ fn readings_from_the_panel_and_the_meter() {
     std::fs::create_dir_all(&tmp).unwrap();
     let mm = tmp.join("mmdata.txt");
     let ctx = egui::Context::default();
-    let mut t = 0.0;
+    let mut t = 0.0_f64;
     let mut frame = |app: &mut FreeBv, ev: Vec<Event>| {
-        t += 0.25;
+        // Go on from the time loading took, which depends on the machine:
+        // a clock that jumps back would stop the meter from being polled.
+        t = t.max(ctx.input(|i| i.time)) + 0.25;
         let mut inp = input(ev, Modifiers::NONE);
         inp.time = Some(t);
         let mut out = ctx.run_ui(inp, |ui| app.show(ui));

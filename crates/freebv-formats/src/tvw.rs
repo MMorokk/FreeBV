@@ -287,13 +287,16 @@ enum ShapeKind {
     Poly,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Shape {
     kind: ShapeKind,
     w: f64,
     h: f64,
     /// Degrees.
     turn: f64,
+    /// Outline of a `Poly` relative to the pin, already turned with the
+    /// part. The pin need not be in its middle, or even inside it.
+    points: Vec<Point>,
 }
 
 impl Shape {
@@ -315,7 +318,8 @@ impl Shape {
                 height: self.h,
                 rotation,
             },
-            ShapeKind::Rect | ShapeKind::RoundRect | ShapeKind::Poly => PadShape::Rect {
+            ShapeKind::Poly => return PadShape::from_outline(self.points.clone()),
+            ShapeKind::Rect | ShapeKind::RoundRect => PadShape::Rect {
                 width: self.w,
                 height: self.h,
                 rotation,
@@ -426,6 +430,7 @@ fn read_shape(r: &mut Reader) -> R<Shape> {
         w,
         h,
         turn: 0.0,
+        points: Vec::new(),
     };
     match kind {
         0 => r.skip(8)?,
@@ -442,15 +447,17 @@ fn read_shape(r: &mut Reader) -> R<Shape> {
             shape.kind = ShapeKind::Poly;
             r.skip(4)?;
             r.pstr()?; // name
-            r.skip(16)?; // bounding box
+            let (lo, hi) = (r.point()?, r.point()?); // bounding box
+            let mut polygons = Vec::new();
             let parts = r.count(4)?;
             for _ in 0..parts {
                 match r.u32()? {
                     2 => {
                         r.skip(12)?;
                         let n = r.count(8)?;
-                        r.skip(n * 8)?;
+                        polygons.push((0..n).map(|_| r.point()).collect::<R<Vec<_>>>()?);
                     }
+                    // A stroke: two points and a width.
                     5 => r.skip(12 + 16 + 4)?,
                     v => {
                         r.pos -= 4;
@@ -458,6 +465,12 @@ fn read_shape(r: &mut Reader) -> R<Shape> {
                     }
                 }
             }
+            // The model holds one outline per pad. Pads made of strokes or
+            // of several polygons are shown as their bounding box.
+            shape.points = match polygons.pop() {
+                Some(p) if polygons.is_empty() && p.len() >= 3 => p,
+                _ => Rect::from_points([lo, hi]).map_or(Vec::new(), |b| b.to_path()),
+            };
         }
         v => {
             r.pos -= 4;
@@ -962,7 +975,7 @@ fn build(layers: &[Layer], nets: &[String], parts: &[RawPart]) -> Result<Board, 
         }
         let id = b.add_part(spec);
         for (pin, pad) in pins {
-            let shape = copper.shapes[(pad.dcode - FIRST_DCODE) as usize];
+            let shape = &copper.shapes[(pad.dcode - FIRST_DCODE) as usize];
             pin_spots.insert(spot(pad.pos));
             b.add_pin(
                 id,
@@ -1153,7 +1166,8 @@ pub(crate) mod synth {
 
     /// One copper layer: `pads` as (net, dcode, x, y, hole), `lines` as
     /// (net, dcode, x1, y1, x2, y2). D-codes 10 = round 20 mil,
-    /// 11 = rect 30 x 15 mil, 12 = a polygon.
+    /// 11 = rect 30 x 15 mil, 12 = a triangle off to one side of the pin,
+    /// 13 = strokes only, above the pin.
     #[allow(clippy::type_complexity)]
     pub fn copper(
         w: &mut W,
@@ -1164,7 +1178,7 @@ pub(crate) mod synth {
         arcs: &[(i32, u32, f64, f64, f64, f32, f32)],
     ) {
         layer_header(w, 3, name, kind);
-        w.u32(13);
+        w.u32(14);
         w.u32(1).pt(20.0, 20.0).u32(0).u32(0).u32(0);
         w.u32(1).pt(30.0, 15.0).u32(1).f32(90.0).u32(0);
         w.u32(1)
@@ -1172,16 +1186,32 @@ pub(crate) mod synth {
             .u32(5)
             .u32(0)
             .s(b"POLY")
-            .pt(-20.0, -20.0);
-        w.pt(20.0, 20.0).u32(2);
-        w.u32(2).u32(0).u32(0).u32(0).u32(3);
-        w.pt(-20.0, -20.0).pt(20.0, -20.0).pt(0.0, 20.0);
+            .pt(-10.0, -20.0);
+        w.pt(30.0, 20.0).u32(2);
+        w.u32(2).u32(1).u32(0).u32(0).u32(4);
+        w.pt(-10.0, -20.0).pt(30.0, -20.0).pt(10.0, 20.0);
+        w.pt(-10.0, -20.0); // closed: the first point again
         w.u32(5)
             .u32(1)
             .u32(0)
             .u32(0)
             .pt(0.0, 0.0)
             .pt(1.0, 1.0)
+            .c(1.0);
+        w.u32(1)
+            .pt(16.0, 10.0)
+            .u32(5)
+            .u32(0)
+            .s(b"STROKE")
+            .pt(-8.0, 5.0)
+            .pt(8.0, 15.0)
+            .u32(1);
+        w.u32(5)
+            .u32(1)
+            .u32(0)
+            .u32(0)
+            .pt(-7.5, 5.5)
+            .pt(7.5, 14.5)
             .c(1.0);
         w.u32(2).u32(0).u32(1); // data order
         w.u32(pads.len() as u32);
@@ -1323,6 +1353,7 @@ pub(crate) mod synth {
                 (0, 10, 0.0, 0.0, None),
                 (1, 11, 100.0, 0.0, None),
                 (-1, 12, 300.0, 300.0, None),
+                (-1, 13, 400.0, 300.0, None),
             ],
             &[(0, 10, 0.0, 0.0, 0.0, 200.0)],
             &[(1, 10, 100.0, 100.0, 50.0, 0.0, 90.0)],
@@ -1431,6 +1462,30 @@ mod tests {
         assert_eq!(p.position, Point::new(0.0, 500.0));
         assert_eq!(p.drill, Some(30.0));
         assert_eq!(net(p).as_deref(), Some("PWR_EN"));
+    }
+
+    #[test]
+    fn polygon_pads_keep_their_shape_and_place() {
+        let mut w = prefix();
+        w.u32(1).u32(0);
+        part(&mut w, "U1", 1, "", &[(16, "1"), (24, "2")]);
+        decals(&mut w);
+        let b = parse(&w.0).unwrap();
+        let polygon = |pts: &[(f64, f64)]| {
+            Some(PadShape::Polygon(
+                pts.iter().map(|&(x, y)| Point::new(x, y)).collect(),
+            ))
+        };
+        assert_eq!(b.pins[0].position, Point::new(300.0, 300.0));
+        assert_eq!(
+            b.pins[0].shape,
+            polygon(&[(-10.0, -20.0), (30.0, -20.0), (10.0, 20.0)])
+        );
+        // Strokes alone have no area: their bounding box is used.
+        assert_eq!(
+            b.pins[1].shape,
+            polygon(&[(-8.0, 5.0), (8.0, 5.0), (8.0, 15.0), (-8.0, 15.0)])
+        );
     }
 
     #[test]

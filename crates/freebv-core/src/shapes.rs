@@ -7,7 +7,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use crate::{NetId, PartId, Point, Side};
+use crate::{NetId, PartId, Point, Rect, Side};
 
 /// Copper shape of a pad, centred on the pin position.
 ///
@@ -198,15 +198,64 @@ impl PadShape {
             | PadShape::Octagon { width, height, .. } => width.min(height) / 2.0,
             PadShape::Polygon(ref pts) => {
                 // Distance from the centre to the nearest edge.
-                let n = pts.len();
-                if n < 3 {
+                if pts.len() < 3 {
                     return 0.0;
                 }
-                (0..n)
-                    .map(|i| distance_to_segment(Point::default(), pts[i], pts[(i + 1) % n]))
-                    .fold(f64::INFINITY, f64::min)
+                self.edge_distance(Point::default())
             }
         }
+    }
+
+    /// A roomy circle inside the pad, for text: its middle relative to the
+    /// pin and its radius. `None` when the pin's own position is already a
+    /// good spot. Only polygons can need one: their pin may sit at an edge
+    /// or outside the copper. The circle is found by sampling, so it is
+    /// close to the largest one, not exact.
+    pub fn label_circle(&self) -> Option<(Point, f64)> {
+        const STEPS: usize = 16;
+        /// The pin is good enough with this share of the best radius.
+        const GOOD: f64 = 0.6;
+        /// How much radius to give up to be nearer the pad's middle.
+        const PULL: f64 = 0.1;
+        let PadShape::Polygon(pts) = self else {
+            return None;
+        };
+        let bounds = Rect::from_points(pts.iter().copied())?;
+        let room = |p: Point| {
+            if point_in_polygon(pts, p) {
+                self.edge_distance(p)
+            } else {
+                0.0
+            }
+        };
+        let middle = bounds.center();
+        let mut best = (middle, room(middle));
+        let mut best_score = best.1;
+        for i in 0..STEPS * STEPS {
+            let at = |k: usize, lo: f64, size: f64| lo + size * (k as f64 + 0.5) / STEPS as f64;
+            let p = Point::new(
+                at(i % STEPS, bounds.min.x, bounds.width()),
+                at(i / STEPS, bounds.min.y, bounds.height()),
+            );
+            let r = room(p);
+            let score = r - PULL * p.distance(middle);
+            if r > 0.0 && (best.1 <= 0.0 || score > best_score) {
+                best = (p, r);
+                best_score = score;
+            }
+        }
+        (best.1 > 0.0 && room(Point::default()) < GOOD * best.1).then_some(best)
+    }
+
+    /// Distance from `p` to the nearest edge of a polygon.
+    fn edge_distance(&self, p: Point) -> f64 {
+        let PadShape::Polygon(pts) = self else {
+            return 0.0;
+        };
+        let n = pts.len();
+        (0..n)
+            .map(|i| distance_to_segment(p, pts[i], pts[(i + 1) % n]))
+            .fold(f64::INFINITY, f64::min)
     }
 
     /// True if `p` lies inside the pad placed at `center`.
@@ -398,6 +447,33 @@ pub struct SilkText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_go_inside_polygons_that_miss_their_pin() {
+        let polygon = |pts: &[(f64, f64)]| {
+            PadShape::Polygon(pts.iter().map(|&(x, y)| Point::new(x, y)).collect())
+        };
+        // A 40 x 20 pad whose pin sits on its left edge.
+        let side = polygon(&[(0.0, -10.0), (40.0, -10.0), (40.0, 10.0), (0.0, 10.0)]);
+        assert_eq!(side.label_circle(), Some((Point::new(20.0, 0.0), 10.0)));
+        // A U whose pin sits in the gap: the label goes on the copper.
+        let u = polygon(&[
+            (-20.0, -20.0),
+            (20.0, -20.0),
+            (20.0, 20.0),
+            (10.0, 20.0),
+            (10.0, -5.0),
+            (-10.0, -5.0),
+            (-10.0, 20.0),
+            (-20.0, 20.0),
+        ]);
+        let (p, r) = u.label_circle().unwrap();
+        assert!(u.contains(Point::default(), p) && r > 5.0, "{p:?} {r}");
+        // A pin well inside its pad keeps its label.
+        let good = polygon(&[(-20.0, -10.0), (25.0, -10.0), (20.0, 10.0), (-20.0, 10.0)]);
+        assert_eq!(good.label_circle(), None);
+        assert_eq!(PadShape::Circle { radius: 5.0 }.label_circle(), None);
+    }
 
     #[test]
     fn g2_rect_stays_inside_and_touches_edges() {

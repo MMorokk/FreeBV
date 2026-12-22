@@ -57,6 +57,9 @@ pub struct PadGeom {
     pub sharp: Vec<Point>,
     /// Size of the rounded corners, board units.
     pub corner: f64,
+    /// Where labels go, and the radius of the room there, when the pin's
+    /// own position is not a good place (see [`PadShape::label_circle`]).
+    pub label: Option<(Point, f64)>,
 }
 
 impl PadGeom {
@@ -90,6 +93,7 @@ impl PadGeom {
             convex,
             sharp,
             corner,
+            label: shape.label_circle().map(|(p, r)| (center + p, r)),
         })
     }
 }
