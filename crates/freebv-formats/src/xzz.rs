@@ -35,9 +35,10 @@
 //!
 //! Layers: 1 to 16 copper, 17 silkscreen, 28 board outline. Coordinates are
 //! integers in 1/10000 mil, +Y up. The file has no side field: exporters
-//! draw the top and the bottom of the board next to each other, so FreeBV
-//! (like OpenBoardView) puts every part on the top side and shows both halves
-//! side by side, as the file draws them.
+//! draw the top and the bottom of the board next to each other.
+//! `xzz_fold.rs` recognises the two halves and lays them on top of each
+//! other. Boards it is not sure about keep every part on the top side, with
+//! the halves side by side as the file draws them.
 //!
 //! Strings are GB2312 when written by Chinese tools and UTF-8 otherwise; see
 //! [`decode`].
@@ -51,7 +52,9 @@
 //! After the net block, a `v6v6555v6v6` marker may start a plain-text tail
 //! with diode readings and part values (read in `xzz_tail.rs`).
 //!
-//! Not read yet: copper traces and the image list. No code was copied from
+//! Lines and arcs on layers 1 to 16 are copper tracks. The numbers do not say
+//! which layer is outermost, so that is worked out from the pads the tracks
+//! end on (also in `xzz_fold.rs`). Not read yet: the image list. No code was copied from
 //! either source.
 
 use std::collections::HashMap;
@@ -62,9 +65,10 @@ use des::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use des::Des;
 use freebv_core::{
     Board, BoardBuilder, Mount, PadShape, PartSpec, PinSpec, Point, Side, Silk, SilkKind, SilkText,
-    ViaSpec,
+    TrackSpec, ViaSpec,
 };
 
+use crate::xzz_fold::{self, Drawing, RawNail, RawTrack, RawVia};
 use crate::{xzz_tail, Error, Format};
 
 const F: Format = Format::Xzz;
@@ -72,6 +76,7 @@ const MAGIC: &[u8] = b"XZZPCB";
 const TAIL_MARKER: &[u8] = b"v6v6555v6v6";
 /// Raw units per mil.
 const SCALE: f64 = 10_000.0;
+const LAYERS_COPPER: std::ops::RangeInclusive<u32> = 1..=16;
 const LAYER_SILK: u32 = 17;
 const LAYER_OUTLINE: u32 = 28;
 const HEADER_LEN: usize = 0x2c;
@@ -277,14 +282,15 @@ fn arc_points(center: Point, radius: f64, start: f64, end: f64) -> Vec<Point> {
 }
 
 /// One pin or test pad record, read from just after its size field.
-struct RawPin {
-    pos: Point,
-    drill: f64,
-    name: String,
+#[derive(Debug, Clone)]
+pub(crate) struct RawPin {
+    pub pos: Point,
+    pub drill: f64,
+    pub name: String,
     /// Width, height and shape byte of the first pad record.
-    pad: (u32, u32, u8),
-    pad_angle: f64,
-    net: u32,
+    pub pad: (u32, u32, u8),
+    pub pad_angle: f64,
+    pub net: u32,
 }
 
 fn read_pin(r: &mut Reader) -> Option<RawPin> {
@@ -332,10 +338,11 @@ fn pad_shape((w, h, shape): (u32, u32, u8), rotation: f64) -> Option<PadShape> {
     })
 }
 
-struct Part {
-    spec: PartSpec,
-    pins: Vec<RawPin>,
-    silk: Vec<Vec<Point>>,
+#[derive(Debug, Clone)]
+pub(crate) struct Part {
+    pub spec: PartSpec,
+    pub pins: Vec<RawPin>,
+    pub silk: Vec<Vec<Point>>,
 }
 
 /// Parses a decrypted part block. `None` means the block does not look like
@@ -477,9 +484,7 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
         return Err(Error::invalid(F, "main block stream runs past the end"));
     }
 
-    let mut b = BoardBuilder::new();
-    let mut outline: Vec<(Point, Point)> = Vec::new();
-    let mut parts: Vec<Part> = Vec::new();
+    let mut d = Drawing::default();
     let mut tested_key = false;
     while r.pos < end {
         let damaged = || Error::invalid(F, "damaged block");
@@ -501,8 +506,21 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
                     f64::from(f[5]) / SCALE,
                 );
                 match f[0] as u32 {
-                    LAYER_OUTLINE => outline.extend(pts.windows(2).map(|w| (w[0], w[1]))),
-                    LAYER_SILK => b.add_silk(silk_path(pts)),
+                    LAYER_OUTLINE => d.outline.extend(pts.windows(2).map(|w| (w[0], w[1]))),
+                    LAYER_SILK => d.silk.push(silk_path(pts)),
+                    layer if LAYERS_COPPER.contains(&layer) => {
+                        // Older files end after the angles.
+                        let width = s.u32().map_or(0.0, mils);
+                        let net = s.u32().unwrap_or(0);
+                        d.tracks.extend(pts.windows(2).map(|w| RawTrack {
+                            a: w[0],
+                            b: w[1],
+                            width,
+                            layer,
+                            net,
+                            copper: None,
+                        }));
+                    }
                     _ => {}
                 }
             }
@@ -510,27 +528,34 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
                 if let (Some(pos), Some(pad), Some(drill), Some(_), Some(_), Some(net)) =
                     (s.point(), s.u32(), s.u32(), s.u32(), s.u32(), s.u32())
                 {
-                    b.add_via(ViaSpec {
-                        net: net_name(net),
-                        radius: Some(mils(pad) / 2.0),
-                        drill: Some(mils(drill)).filter(|d| *d > 0.0),
-                        position: pos,
-                        side: None,
+                    d.vias.push(RawVia {
+                        pos,
+                        pad: mils(pad),
+                        drill: mils(drill),
+                        net,
                     });
                 }
             }
             0x05 => {
                 if let (Some(layer), Some(a), Some(c)) = (s.u32(), s.point(), s.point()) {
                     match layer {
-                        LAYER_OUTLINE => outline.push((a, c)),
-                        LAYER_SILK => b.add_silk(silk_path(vec![a, c])),
+                        LAYER_OUTLINE => d.outline.push((a, c)),
+                        LAYER_SILK => d.silk.push(silk_path(vec![a, c])),
+                        layer if LAYERS_COPPER.contains(&layer) => d.tracks.push(RawTrack {
+                            a,
+                            b: c,
+                            width: s.u32().map_or(0.0, mils),
+                            layer,
+                            net: s.u32().unwrap_or(0),
+                            copper: None,
+                        }),
                         _ => {}
                     }
                 }
             }
             0x06 => {
                 if let Some(t) = read_text(&mut s) {
-                    b.add_silk(Silk {
+                    d.silk.push(Silk {
                         side: Side::Top,
                         part: None,
                         width: 0.0,
@@ -543,7 +568,7 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
                 let mut block = body.to_vec();
                 decrypt(&mut block, key);
                 match read_part(&block) {
-                    Some(p) => parts.push(p),
+                    Some(p) => d.parts.push(p),
                     None if !tested_key => return Err(Error::XzzKeyRejected),
                     None => {}
                 }
@@ -552,13 +577,22 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
             0x09 => {
                 if let Some(p) = read_pin(&mut s) {
                     let probe = u32::from_le_bytes(body[..4].try_into().expect("read_pin read it"));
-                    b.add_nail(probe, p.pos, Side::Top, net_name(p.net).as_deref());
+                    d.nails.push(RawNail {
+                        probe,
+                        pos: p.pos,
+                        side: Side::Top,
+                        net: p.net,
+                    });
                 }
             }
             _ => {}
         }
     }
 
+    xzz_fold::fold(&mut d, &nets);
+
+    let mut b = BoardBuilder::new();
+    let mut parts = d.parts;
     if values_are_placeholders(&parts) {
         for p in &mut parts {
             p.spec.value = None;
@@ -578,6 +612,7 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
             part.spec.mount = Mount::ThroughHole;
         }
         let name = index.is_some().then(|| part.spec.name.clone());
+        let side = part.spec.side;
         let id = b.add_part(part.spec);
         let mut pins = Vec::new();
         for pin in part.pins {
@@ -608,11 +643,34 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
         for path in part.silk {
             b.add_silk(Silk {
                 part: Some(id),
+                side,
                 ..silk_path(path)
             });
         }
     }
-    for path in crate::bvr::chain_segments(outline) {
+    for v in d.vias {
+        b.add_via(ViaSpec {
+            net: net_name(v.net),
+            radius: Some(v.pad / 2.0),
+            drill: Some(v.drill).filter(|d| *d > 0.0),
+            position: v.pos,
+            side: None,
+        });
+    }
+    for n in d.nails {
+        b.add_nail(n.probe, n.pos, n.side, net_name(n.net).as_deref());
+    }
+    for t in d.tracks {
+        let Some(layer) = t.copper else { continue };
+        b.add_track(TrackSpec {
+            net: net_name(t.net),
+            ..TrackSpec::new(t.a, t.b, t.width, layer)
+        });
+    }
+    for silk in d.silk {
+        b.add_silk(silk);
+    }
+    for path in crate::bvr::chain_segments(d.outline) {
         b.add_outline_path(path);
     }
     if let (Some(tail), Some(index)) = (&tail, &index) {
@@ -814,7 +872,11 @@ pub mod synth {
         text.extend_from_slice(&[1, 0]);
         string(&mut text, "说明".as_bytes());
         block(&mut blocks, 0x06, &text);
+        wrap(nets, &blocks, xor, tail)
+    }
 
+    /// Puts the header, the net block and `tail` around the main blocks.
+    fn wrap(nets: &[&str], blocks: &[u8], xor: u8, tail: &[u8]) -> Vec<u8> {
         let mut net_block = Vec::new();
         for (i, n) in nets.iter().enumerate() {
             u32s(&mut net_block, &[n.len() as i64 + 8, i as i64 + 1]);
@@ -837,7 +899,7 @@ pub mod synth {
         out.resize(0x40, 0);
         u32s(&mut out, &[blocks.len() as i64]);
         u32s(&mut out, &[blocks.len() as i64]);
-        out.extend_from_slice(&blocks);
+        out.extend_from_slice(blocks);
         u32s(&mut out, &[0]);
         u32s(&mut out, &[net_block.len() as i64]);
         out.extend_from_slice(&net_block);
@@ -849,6 +911,92 @@ pub mod synth {
         }
         out.extend_from_slice(tail);
         out
+    }
+
+    /// A two-sided board drawn as exporters do: a 1000 x 600 mil top with a
+    /// cut corner at the origin and, 100 mil to its right, the bottom seen
+    /// from below. Top chips are `U1` to `U3`, bottom ones `U11` to `U13`,
+    /// each pin with a short track; one arc track is on layer 3.
+    pub fn two_sided(key: &XzzKey) -> Vec<u8> {
+        let from_below = |x: f64| 2100.0 - x;
+        let mut blocks = Vec::new();
+        let corners = [
+            (0.0, 0.0),
+            (1000.0, 0.0),
+            (1000.0, 400.0),
+            (800.0, 400.0),
+            (800.0, 600.0),
+            (0.0, 600.0),
+        ];
+        for bottom in [false, true] {
+            let place = |x: f64| if bottom { from_below(x) } else { x };
+            for i in 0..corners.len() {
+                let (a, c) = (corners[i], corners[(i + 1) % corners.len()]);
+                let mut l = Vec::new();
+                u32s(
+                    &mut l,
+                    &[28, u(place(a.0)), u(a.1), u(place(c.0)), u(c.1), 0, 0],
+                );
+                block(&mut blocks, 0x05, &l);
+            }
+            let chips = if bottom {
+                [
+                    ("U11", 300.0, 320.0),
+                    ("U12", 700.0, 150.0),
+                    ("U13", 500.0, 100.0),
+                ]
+            } else {
+                [
+                    ("U1", 150.0, 120.0),
+                    ("U2", 400.0, 200.0),
+                    ("U3", 600.0, 480.0),
+                ]
+            };
+            for (n, (name, cx, cy)) in chips.into_iter().enumerate() {
+                // Counter-clockwise on the sheet: both halves are drawn as
+                // seen from their own side.
+                let pins: Vec<(String, f64, f64, u32)> = (0..8)
+                    .map(|i| {
+                        let (col, y) = if i < 4 { (i, -40.0) } else { (7 - i, 40.0) };
+                        let x = place(cx) + f64::from(col) * 25.0 - 37.5;
+                        (
+                            (i + 1).to_string(),
+                            x,
+                            cy + y,
+                            (n * 8 + i as usize) as u32 + 1,
+                        )
+                    })
+                    .collect();
+                let pins: Vec<_> = pins.iter().map(|p| (&*p.0, p.1, p.2, p.3)).collect();
+                let mut body = part_plain(&PartDef {
+                    name,
+                    value: None,
+                    pins: &pins,
+                    drill: 0.0,
+                });
+                encrypt(&mut body, key);
+                block(&mut blocks, 0x07, &body);
+                for &(_, x, y, net) in &pins {
+                    let layer = if bottom { 4 } else { 1 };
+                    let y2 = if y < cy { y - 20.0 } else { y + 20.0 };
+                    let mut l = Vec::new();
+                    u32s(
+                        &mut l,
+                        &[layer, u(x), u(y), u(x), u(y2), u(5.0), i64::from(net)],
+                    );
+                    block(&mut blocks, 0x05, &l);
+                }
+            }
+        }
+        let mut arc = Vec::new();
+        u32s(
+            &mut arc,
+            &[3, u(500.0), u(300.0), u(50.0), 0, u(90.0), u(6.0), 2],
+        );
+        block(&mut blocks, 0x01, &arc);
+        let names: Vec<String> = (1..=24).map(|i| format!("SIG{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        wrap(&names, &blocks, 0, b"")
     }
 
     /// The board used by the tests.
@@ -894,9 +1042,9 @@ pub mod synth {
 
 #[cfg(test)]
 mod tests {
-    use super::synth::{dummy_key, sample};
+    use super::synth::{dummy_key, sample, two_sided};
     use super::*;
-    use freebv_core::DiodeValue;
+    use freebv_core::{CopperLayer, DiodeValue};
 
     fn check(board: &Board) {
         assert_eq!(board.parts.len(), 3);
@@ -956,6 +1104,35 @@ mod tests {
         let file = sample(&key, 0x5a);
         assert!(is_xzz(&file));
         check(&parse(&file, Some(&key)).unwrap());
+    }
+
+    #[test]
+    fn two_halves_become_two_sides() {
+        let key = dummy_key();
+        let board = parse(&two_sided(&key), Some(&key)).unwrap();
+        assert_eq!(board.validate(), Ok(()));
+        assert_eq!(board.outline.len(), 1);
+        assert_eq!(board.bounds().unwrap().max, Point::new(1000.0, 600.0));
+        let u11 = board.find_part("U11").unwrap();
+        assert_eq!(board.part(u11).side, Side::Bottom);
+        let p1 = board.pin(board.find_pin(u11, "1").unwrap());
+        assert_eq!(p1.side, Side::Bottom);
+        // Pin 1 is lower left seen from below, so lower right from the top.
+        assert!(p1.position.distance(Point::new(337.5, 280.0)) < 1e-6);
+        let u1 = board.find_part("U1").unwrap();
+        assert_eq!(board.part(u1).side, Side::Top);
+        assert!(board
+            .silkscreen
+            .iter()
+            .any(|s| s.part == Some(u11) && s.side == Side::Bottom));
+        // The net runs over both sides, its tracks on the right layers.
+        let tracks = |l| board.tracks.iter().filter(move |t| t.layer == l);
+        assert_eq!(tracks(CopperLayer::Top).count(), 24);
+        assert_eq!(tracks(CopperLayer::Bottom).count(), 24);
+        let arc: Vec<_> = tracks(CopperLayer::Inner(3)).collect();
+        assert!(arc.len() > 3 && arc.iter().all(|t| t.width == 6.0));
+        assert_eq!(arc[0].net, board.find_net("SIG2"));
+        assert_eq!(arc[0].start, Point::new(550.0, 300.0));
     }
 
     #[test]
@@ -1036,15 +1213,24 @@ mod tests {
     #[test]
     fn damaged_files_never_panic() {
         let key = dummy_key();
-        let file = sample(&key, 0);
-        for cut in 0..file.len() {
-            let _ = parse(&file[..cut], Some(&key));
-            let mut d = file.clone();
+        damage(&sample(&key, 0), &key, 1);
+    }
+
+    #[test]
+    fn damaged_two_sided_files_never_panic() {
+        let key = dummy_key();
+        damage(&two_sided(&key), &key, 7);
+    }
+
+    fn damage(file: &[u8], key: &XzzKey, step: usize) {
+        for cut in (0..file.len()).step_by(step) {
+            let _ = parse(&file[..cut], Some(key));
+            let mut d = file.to_vec();
             d[cut] ^= 0xff;
-            let _ = parse(&d, Some(&key));
-            let mut d = file.clone();
+            let _ = parse(&d, Some(key));
+            let mut d = file.to_vec();
             d[cut] = 0x7f;
-            let _ = parse(&d, Some(&key));
+            let _ = parse(&d, Some(key));
         }
     }
 }

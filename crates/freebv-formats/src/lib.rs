@@ -58,6 +58,7 @@ mod sexpr;
 mod text;
 pub mod tvw;
 pub mod xzz;
+mod xzz_fold;
 mod xzz_tail;
 mod zip;
 
