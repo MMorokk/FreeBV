@@ -982,6 +982,8 @@ fn build(layers: &[Layer], nets: &[String], parts: &[RawPart]) -> Result<Board, 
                 PinSpec {
                     number: pin.name.clone(),
                     position: pad.pos,
+                    // Connectors often mix drilled posts and surface pads.
+                    side: Some(if pad.hole.is_some() { Side::Both } else { side }),
                     net: net_name(nets, pad.net),
                     shape: shape.pad_shape(),
                     drill: pad.hole,
@@ -1462,6 +1464,9 @@ mod tests {
         assert_eq!(p.position, Point::new(0.0, 500.0));
         assert_eq!(p.drill, Some(30.0));
         assert_eq!(net(p).as_deref(), Some("PWR_EN"));
+        // Only the drilled pin reaches the other side of the board.
+        assert_eq!(p.side, Side::Both);
+        assert_eq!(b.pins[j1.pins[1].index()].side, Side::Bottom);
     }
 
     #[test]
