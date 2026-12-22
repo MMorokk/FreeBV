@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{Model, Request, Response, ToolSpec};
+use crate::{Model, Photo, Request, Response, ToolSpec};
 
 /// Token counts, summed over calls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,9 +94,39 @@ impl Conversation {
 
     /// Adds the user's question.
     pub fn ask(&mut self, text: &str) {
+        self.ask_with(text, &[]);
+    }
+
+    /// Adds the user's question about some photos (shown to the model
+    /// before the text, as Anthropic advises).
+    pub fn ask_with(&mut self, text: &str, photos: &[Photo]) {
         self.question_start = self.messages.len();
         self.rounds = 0;
-        self.push_user(vec![json!({"type": "text", "text": text})]);
+        let mut blocks: Vec<Value> = photos.iter().map(Photo::block).collect();
+        blocks.push(json!({"type": "text", "text": text}));
+        self.push_user(blocks);
+    }
+
+    /// Photos in the history; each is sent again with every question.
+    pub fn photos(&self) -> usize {
+        (self.messages.iter())
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|b| b["type"] == "image")
+            .count()
+    }
+
+    /// Keeps what was shown of an answer the user stopped, so the next
+    /// question can refer to it.
+    pub fn interrupted(&mut self, text: &str) {
+        let text = text.trim();
+        let waiting = self.messages.last().is_some_and(|m| m["role"] == "user");
+        if !text.is_empty() && waiting {
+            self.messages.push(json!({
+                "role": "assistant",
+                "content": [{"type": "text", "text": text}],
+            }));
+        }
     }
 
     /// Adds blocks to a user turn: to the last message if it is already
@@ -265,6 +295,34 @@ mod tests {
         assert_eq!(m[1]["content"][0]["signature"], "sig");
         assert_eq!(m[2]["content"][0]["tool_use_id"], "t1");
         assert_eq!(c.usage.input, 20);
+    }
+
+    #[test]
+    fn photos_come_first_and_leave_with_a_refused_question() {
+        let mut c = Conversation::new();
+        let p = Photo::jpeg("QUJD".into());
+        c.ask_with("What is burnt?", &[p.clone(), p]);
+        let b = &c.messages()[0]["content"];
+        assert_eq!(b[0]["type"], "image");
+        assert_eq!(b[1]["source"]["media_type"], "image/jpeg");
+        assert_eq!(b[2]["text"], "What is burnt?");
+        assert_eq!(c.photos(), 2);
+        c.apply(resp("refusal", json!([])));
+        assert_eq!(c.photos(), 0);
+    }
+
+    #[test]
+    fn a_stopped_answer_stays_in_the_history() {
+        let mut c = Conversation::new();
+        c.ask("q");
+        c.interrupted("  ");
+        assert_eq!(c.messages().len(), 1);
+        c.interrupted("U7 is ");
+        c.interrupted("twice");
+        assert_eq!(c.messages().len(), 2);
+        assert_eq!(c.messages()[1]["content"][0]["text"], "U7 is");
+        c.ask("go on");
+        assert_eq!(c.messages().len(), 3);
     }
 
     #[test]

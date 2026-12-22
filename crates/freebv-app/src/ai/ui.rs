@@ -160,7 +160,8 @@ impl AiHelp {
         ui.add_space(4.0);
         ui.label(
             "When you ask a question, it is sent to Anthropic together with the board \
-             details Claude looks up: part and net names, values and connections. \
+             details Claude looks up (part and net names, values and connections) and \
+             any photos you add. \
              With a server, it goes through that server. Nothing is sent while AI help \
              is off. Answers can be wrong: check before \
              you act on them.",
@@ -403,34 +404,22 @@ impl AiHelp {
                                 });
                         });
                     }
-                    Entry::Assistant(t) => {
-                        ui.add_space(2.0);
-                        egui::Frame::new()
-                            .fill(v.faint_bg_color)
-                            .corner_radius(10.0)
-                            .inner_margin(egui::Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Claude").small().strong().color(th.accent),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .small_button("Copy")
-                                                .on_hover_text("Copy this answer")
-                                                .clicked()
-                                            {
-                                                cx.actions.push(Action::Copy(t.clone()));
-                                            }
-                                        },
-                                    );
-                                });
-                                links::rich(ui, t, names, cx.actions, None);
-                            });
+                    Entry::Photo(_) => {
+                        // Photos of one question side by side.
+                        let start = i;
+                        while matches!(self.transcript.get(i + 1), Some(Entry::Photo(_))) {
+                            i += 1;
+                        }
+                        ui.add_space(6.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            for e in self.transcript[start..=i].iter().rev() {
+                                if let Entry::Photo(t) = e {
+                                    t.show(ui, 72.0);
+                                }
+                            }
+                        });
                     }
+                    Entry::Assistant(t) => answer(ui, t, names, cx, true),
                     Entry::Tool(_) => {
                         // Lookups in a row fold into one line.
                         let start = i;
@@ -464,10 +453,20 @@ impl AiHelp {
                 i += 1;
             }
             if self.busy() {
+                // The answer so far, then a sign that more is coming.
+                let writing = !self.live.trim().is_empty();
+                if writing {
+                    answer(ui, &self.live, names, cx, false);
+                }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Claude is thinking\u{2026}").weak());
+                    let what = if writing {
+                        "Claude is writing\u{2026}"
+                    } else {
+                        "Claude is thinking\u{2026}"
+                    };
+                    ui.label(RichText::new(what).weak());
                 });
             }
         });
@@ -507,21 +506,81 @@ impl AiHelp {
             r.request_focus();
         }
         self.last_frame = frame;
+        // A picture pasted into the question goes with it.
+        if focused {
+            let pasted = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::PasteImage(img) => Some(img.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(img) = pasted {
+                let (room, why) = self.photo_room();
+                self.photos.add_image(ctx, img, room, why);
+            }
+        }
+        self.photos.ui(ui);
         ui.horizontal(|ui| {
             if self.busy() {
                 if ui.button("Stop").clicked() {
                     self.stop();
                 }
             } else {
-                let can = has_key && !self.input.trim().is_empty();
+                let can = has_key && !self.input.trim().is_empty() && !self.photos.loading();
                 let b = egui::Button::new(RichText::new("Ask").strong());
                 if ui.add_enabled(can, b).clicked() || (send_key && can) {
                     self.ask(ctx);
                 }
             }
+            let (room, why) = self.photo_room();
+            let tip = "Send photos of the board with your question. You can also drop \
+                       them here or paste one. Each is resized and stripped of its \
+                       location and camera details first.";
+            if ui
+                .add_enabled(has_key && room > 0, egui::Button::new("Add photo\u{2026}"))
+                .on_hover_text(tip)
+                .on_disabled_hover_text(why)
+                .clicked()
+            {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Photos of the board")
+                    .add_filter("Photos", &super::PHOTO_TYPES)
+                    .pick_files();
+                self.photos
+                    .add_files(ctx, &picked.unwrap_or_default(), room, why);
+            }
             ui.label(RichText::new("AI answers can be wrong.").small().weak());
         });
     }
+}
+
+/// One answer in its bubble; `done` when it is complete and can be copied.
+fn answer(ui: &mut egui::Ui, t: &str, names: &Names, cx: &mut PanelCtx<'_>, done: bool) {
+    ui.add_space(2.0);
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let accent = Theme::of(ui).accent;
+                ui.label(RichText::new("Claude").small().strong().color(accent));
+                if !done {
+                    return;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Copy")
+                        .on_hover_text("Copy this answer")
+                        .clicked()
+                    {
+                        cx.actions.push(Action::Copy(t.to_owned()));
+                    }
+                });
+            });
+            links::rich(ui, t, names, cx.actions, None);
+        });
 }
 
 /// Board lookups: one line, or a folded list when there are several.

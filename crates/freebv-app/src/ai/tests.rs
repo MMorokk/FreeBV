@@ -297,3 +297,187 @@ fn marks_and_walkthroughs() {
     assert!(p.walk.is_none());
     assert!(p.marks.borrow().list.is_empty());
 }
+
+/// Writes an answer in three pieces, waiting for [`STREAM_GO`] after the
+/// first, and reports whether the reader was still there at the end.
+struct Streaming;
+
+static STREAM_GO: Mutex<Option<std::sync::mpsc::Receiver<()>>> = Mutex::new(None);
+static STREAM_END: Mutex<Option<bool>> = Mutex::new(None);
+static STREAM_LOCK: Mutex<()> = Mutex::new(());
+
+impl Provider for Streaming {
+    fn name(&self) -> &str {
+        "streaming"
+    }
+    fn send(&self, _: &Request) -> Result<Response, AiError> {
+        unreachable!("the panel streams")
+    }
+    fn stream(&self, _: &Request, on_text: freebv_ai::OnText<'_>) -> Result<Response, AiError> {
+        let go = STREAM_GO.lock().unwrap().take().unwrap();
+        on_text("U7100 is ");
+        let _ = go.recv();
+        let heard = on_text("on ") && on_text("PP3V3_S5.");
+        *STREAM_END.lock().unwrap() = Some(heard);
+        if !heard {
+            return Err(AiError::Stopped);
+        }
+        Ok(Response {
+            content: vec![json!({"type": "text", "text": "U7100 is on PP3V3_S5."})],
+            stop_reason: "end_turn".into(),
+            refusal_category: None,
+            model: "test".into(),
+            usage: Usage::default(),
+        })
+    }
+}
+
+/// Draws one frame.
+fn frame(p: &mut AiHelp, scene: &Scene, raw: egui::RawInput, ctx: &egui::Context) {
+    let sel = SelectionInfo::default();
+    let mut acts = Vec::new();
+    let mut out = ctx.run_ui(raw, |ui| {
+        let mut cx = PanelCtx {
+            scene: Some(scene),
+            selection: &sel,
+            actions: &mut acts,
+        };
+        p.ui(ui, &mut cx);
+    });
+    out.textures_delta.clear();
+}
+
+/// Asks a question and waits until the first piece of the answer shows.
+fn first_words(p: &mut AiHelp, s: &Scene, ctx: &egui::Context) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    *STREAM_GO.lock().unwrap() = Some(rx);
+    *STREAM_END.lock().unwrap() = None;
+    p.input = "What powers U7100?".into();
+    p.ask(ctx);
+    for _ in 0..500 {
+        frame(p, s, Default::default(), ctx);
+        if !p.live.is_empty() {
+            return tx;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("no text came");
+}
+
+fn on(make: MakeProvider) -> AiHelp {
+    let store = MemoryStore::default();
+    store.set("sk-test-not-real").unwrap();
+    let mut p = AiHelp::new(None, Box::new(store)).with_provider(make);
+    p.config.enabled = true;
+    p
+}
+
+#[test]
+fn answers_show_while_they_are_written() {
+    let _guard = STREAM_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut p = on(|_| Arc::new(Streaming));
+    let s = scene();
+    let ctx = egui::Context::default();
+    let go = first_words(&mut p, &s, &ctx);
+    assert_eq!(p.live, "U7100 is ");
+    assert!(p.busy());
+    go.send(()).unwrap();
+    settle(&mut p, &s, &mut Vec::new());
+    // The whole answer is there once, not twice.
+    assert!(p.live.is_empty());
+    assert_eq!(p.transcript.len(), 2);
+    assert_eq!(
+        p.transcript[1],
+        Entry::Assistant("U7100 is on PP3V3_S5.".into())
+    );
+
+    // Stop: what was shown stays, Claude is told about it next time, and
+    // the worker hangs up instead of paying for the rest.
+    let go = first_words(&mut p, &s, &ctx);
+    p.stop();
+    go.send(()).unwrap();
+    for _ in 0..500 {
+        if STREAM_END.lock().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(*STREAM_END.lock().unwrap(), Some(false));
+    assert_eq!(
+        p.transcript[3..],
+        [
+            Entry::Assistant("U7100 is".into()),
+            Entry::Notice("Stopped.".into())
+        ]
+    );
+    let last = p.conv.messages().last().unwrap();
+    assert_eq!(last["role"], "assistant");
+    assert_eq!(last["content"][0]["text"], "U7100 is");
+}
+
+#[test]
+fn photos_go_with_one_question() {
+    let mut p = on(scripted);
+    let s = scene();
+    let _guard = script(vec![
+        json!({"stop": "end_turn", "content": [{"type": "text", "text": "Burnt."}]}),
+        json!({"stop": "end_turn", "content": [{"type": "text", "text": "Yes."}]}),
+    ]);
+    let ctx = egui::Context::default();
+    let img = || image::DynamicImage::from(image::RgbImage::new(40, 30));
+    p.photos.put("a.jpg", img());
+    p.photos.put("b.jpg", img());
+    assert_eq!(p.photo_room().0, 2);
+    p.input = "What is this?".into();
+    p.ask(&ctx);
+    settle(&mut p, &s, &mut Vec::new());
+    p.input = "Sure?".into();
+    p.ask(&ctx);
+    settle(&mut p, &s, &mut Vec::new());
+    let seen = SEEN.lock().unwrap();
+    let c = &seen[1].messages;
+    assert_eq!(c[0]["content"][0]["type"], "image");
+    assert_eq!(c[0]["content"][2]["text"], "What is this?");
+    // The second question adds none of its own.
+    assert_eq!(c[2]["content"].as_array().unwrap().len(), 1);
+    assert!(matches!(
+        p.transcript[..3],
+        [Entry::Photo(_), Entry::Photo(_), Entry::User(_)]
+    ));
+    assert_eq!(p.photo_room().0, photos::MAX_PER_QUESTION);
+    p.new_chat();
+    assert_eq!(p.conv.photos(), 0);
+
+    // Dropped files are only taken while AI help is on, and a server that
+    // can't take photos is never sent one.
+    let f = [PathBuf::from("/nope/x.jpg")];
+    assert!(p.take_files(&ctx, &f));
+    p.new_chat();
+    p.config.server = "https://example.org:8443".into();
+    assert!(p.take_files(&ctx, &f));
+    assert_eq!(p.photos.len(), 0);
+    p.config.enabled = false;
+    assert!(!p.take_files(&ctx, &f));
+}
+
+#[test]
+fn a_pasted_picture_is_attached() {
+    let mut p = on(scripted);
+    let s = scene();
+    let ctx = egui::Context::default();
+    // The box takes focus when the panel opens in a running app.
+    for _ in 0..3 {
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+    }
+    frame(&mut p, &s, Default::default(), &ctx);
+    frame(&mut p, &s, Default::default(), &ctx);
+    let img = Arc::new(egui::ColorImage::filled([8, 8], egui::Color32::WHITE));
+    let raw = egui::RawInput {
+        events: vec![egui::Event::PasteImage(img)],
+        ..Default::default()
+    };
+    frame(&mut p, &s, raw, &ctx);
+    assert_eq!(p.photos.len(), 1);
+}

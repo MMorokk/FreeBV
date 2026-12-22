@@ -11,20 +11,25 @@
 //!   API with the user's own key; a FreeBV_SRV provider (server-shared AI,
 //!   planned) will implement the same trait.
 //! - [`help`]: the system prompt and tool list, shared with FreeBV_SRV.
+//! - [`stream`]: answers as they are written, for both of the above.
 //! - [`Transport`]: one HTTPS POST, supplied by the app, so this crate
 //!   needs no HTTP or TLS stack and tests can answer with canned JSON.
 //!
 //! Message content uses the Anthropic Messages API shape (content blocks as
-//! JSON). Assistant content is kept exactly as returned, thinking blocks
-//! included, and the history is only ever appended to.
+//! JSON). Assistant content is kept as returned, thinking blocks included
+//! (except what the API says to leave out after another model took over),
+//! and the history is only ever appended to.
 
 pub mod anthropic;
 mod conversation;
 pub mod help;
 mod models;
+mod photo;
+pub mod stream;
 
 pub use conversation::{Conversation, Step, ToolCall, ToolOutput, Usage};
 pub use models::{Model, MODELS};
+pub use photo::{photo_size, photo_tokens, Photo, MAX_PHOTO_SIDE, MAX_PHOTO_TOKENS};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -86,6 +91,12 @@ pub enum AiError {
     /// limit); the message says why, in words for the user.
     #[error("{0}")]
     Denied(String),
+    /// It failed after part of the answer had been shown.
+    #[error("the answer was cut off: {0}")]
+    CutOff(String),
+    /// The reader of a stream asked to stop.
+    #[error("stopped")]
+    Stopped,
 }
 
 impl AiError {
@@ -96,7 +107,23 @@ impl AiError {
             AiError::RateLimited(_) | AiError::Overloaded(_) | AiError::Server(_)
         )
     }
+
+    /// The same failure once part of the answer is on screen: not to be
+    /// tried again on its own.
+    pub(crate) fn final_(self) -> AiError {
+        if self.retryable() {
+            AiError::CutOff(self.to_string())
+        } else {
+            self
+        }
+    }
 }
+
+/// Gets new answer text; returns false to stop the answer.
+pub type OnText<'a> = &'a mut dyn FnMut(&str) -> bool;
+
+/// Gets a line of a streamed reply; returns false to hang up.
+pub type OnLine<'a> = &'a mut dyn FnMut(&str) -> bool;
 
 /// Answers model calls.
 pub trait Provider: Send + Sync {
@@ -104,6 +131,12 @@ pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
     /// One model call (blocking; run it off the UI thread).
     fn send(&self, req: &Request) -> Result<Response, AiError>;
+    /// One model call, handing over the answer's text while it is written.
+    /// The returned answer is complete; the text is only for showing.
+    /// Providers that can't stream answer in one piece.
+    fn stream(&self, req: &Request, _on_text: OnText<'_>) -> Result<Response, AiError> {
+        self.send(req)
+    }
 }
 
 /// An HTTP answer: status and body.
@@ -123,5 +156,15 @@ pub trait Transport: Send + Sync {
         url: &str,
         headers: &[(&str, &str)],
         body: &str,
+    ) -> Result<HttpReply, String>;
+
+    /// Like [`Transport::post_json`], but a 2xx body goes to `on_line` line
+    /// by line as it arrives, and the reply's body is then empty.
+    fn post_stream(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+        on_line: OnLine<'_>,
     ) -> Result<HttpReply, String>;
 }

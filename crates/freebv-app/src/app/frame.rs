@@ -565,17 +565,17 @@ impl FreeBv {
                 .collect()
         });
         paths.extend(crate::assoc::take_opened());
-        // Photos dropped while a note is open are attached to it.
-        if self.notes.editor.is_some() {
-            let (photos, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| {
-                p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    ["jpg", "jpeg", "png"].contains(&e.to_ascii_lowercase().as_str())
-                })
-            });
-            if !photos.is_empty() {
+        // Photos dropped while a note is open are attached to it; else an
+        // open panel (AI help) may want them.
+        let (photos, rest): (Vec<PathBuf>, Vec<PathBuf>) =
+            paths.into_iter().partition(|p| is_photo(p));
+        paths = rest;
+        if !photos.is_empty() {
+            if self.notes.editor.is_some() {
                 self.attach_photos(ctx, &photos);
+            } else if !self.panels.take_files(ctx, &photos) {
+                paths.extend(photos);
             }
-            paths = rest;
         }
         if !paths.is_empty() {
             let req = crate::assoc::OpenRequest::from_paths(paths);
@@ -1045,4 +1045,10 @@ pub(super) fn builtin_action(cmd: Command, zoom: f64, hover: Option<Pos2>) -> Ac
         Command::Inspector => Action::ToggleInspector,
         Command::AiHelp => Action::TogglePanel(crate::ai::PANEL_ID.into()),
     }
+}
+
+/// A picture FreeBV can attach, by its extension.
+fn is_photo(p: &std::path::Path) -> bool {
+    (p.extension().and_then(|e| e.to_str()))
+        .is_some_and(|e| crate::ai::PHOTO_TYPES.contains(&e.to_ascii_lowercase().as_str()))
 }

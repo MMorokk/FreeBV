@@ -12,6 +12,7 @@
 
 mod links;
 mod marks;
+mod photos;
 mod server;
 mod setup;
 mod tools;
@@ -33,6 +34,7 @@ use crate::ext::AppEvent;
 use marks::{Marks, SharedMarks};
 use walk::Walkthrough;
 
+pub use photos::PHOTO_TYPES;
 pub use server::credits;
 #[cfg(test)]
 pub use setup::MemoryStore;
@@ -46,13 +48,20 @@ use freebv_ai::help::SYSTEM;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
     User(String),
+    /// A photo sent with the question that follows.
+    Photo(photos::Thumb),
     Assistant(String),
     Tool(String),
     Notice(String),
     Error(String),
 }
 
-type Reply = Result<Response, AiError>;
+/// What the worker thread sends while Claude answers.
+enum Msg {
+    /// More of the answer's text.
+    Text(String),
+    Done(Result<Response, AiError>),
+}
 
 /// Makes a provider for a key (replaced in tests).
 pub type MakeProvider = fn(ApiKey) -> Arc<dyn Provider>;
@@ -77,7 +86,12 @@ pub struct AiHelp {
     input: String,
     key_input: String,
     show_settings: bool,
-    pending: Option<Receiver<Reply>>,
+    /// Dropping it makes the worker hang up at the next piece of text.
+    pending: Option<Receiver<Msg>>,
+    /// The answer being written, as far as it has come.
+    live: String,
+    /// Photos to send with the next question.
+    photos: photos::Tray,
     /// Said with the next question: the board changed mid-conversation.
     board_note: Option<String>,
     /// What Claude drew on the board, shared with [`marks::MarksOverlay`].
@@ -113,6 +127,8 @@ impl AiHelp {
             key_input: String::new(),
             show_settings: false,
             pending: None,
+            live: String::new(),
+            photos: Default::default(),
             board_note: None,
             marks: Rc::new(RefCell::new(Marks::default())),
             walk: None,
@@ -214,9 +230,15 @@ impl AiHelp {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(provider.send(&req));
+            let r = provider.stream(&req, &mut |t| {
+                let listening = tx.send(Msg::Text(t.to_owned())).is_ok();
+                ctx.request_repaint();
+                listening
+            });
+            let _ = tx.send(Msg::Done(r));
             ctx.request_repaint();
         });
+        self.live.clear();
         self.pending = Some(rx);
     }
 
@@ -238,27 +260,64 @@ impl AiHelp {
     /// Starts a question.
     fn ask(&mut self, ctx: &egui::Context) {
         let q = self.input.trim().to_owned();
-        if q.is_empty() || self.busy() {
+        if q.is_empty() || self.busy() || self.photos.loading() {
             return;
         }
         self.input.clear();
+        let photos = self.photos.take(ctx);
+        for (_, thumb) in &photos {
+            self.transcript.push(Entry::Photo(thumb.clone()));
+        }
+        let photos: Vec<_> = photos.into_iter().map(|(p, _)| p).collect();
         self.transcript.push(Entry::User(q.clone()));
         let text = match self.board_note.take() {
             Some(note) => format!("{note}\n\n{q}"),
             None => q,
         };
-        self.conv.ask(&text);
+        self.conv.ask_with(&text, &photos);
         self.send(ctx);
     }
 
     fn stop(&mut self) {
         if self.pending.take().is_some() {
+            self.keep_partial();
             self.transcript.push(Entry::Notice("Stopped.".into()));
+        }
+    }
+
+    /// An answer ended early: what was shown of it stays, for the user and
+    /// for Claude.
+    fn keep_partial(&mut self) {
+        let text = std::mem::take(&mut self.live).trim().to_owned();
+        self.conv.interrupted(&text);
+        if !text.is_empty() {
+            self.transcript.push(Entry::Assistant(text));
+        }
+    }
+
+    /// How many more photos can go with the next question, and why no
+    /// more when there is a limit to explain.
+    fn photo_room(&self) -> (usize, &'static str) {
+        if self.uses_server() {
+            return (0, "FreeBV servers don't take photos yet. Use your own key.");
+        }
+        let now = self.photos.len();
+        let chat = photos::MAX_PER_CHAT.saturating_sub(self.conv.photos() + now);
+        let question = photos::MAX_PER_QUESTION.saturating_sub(now);
+        if chat < question {
+            (
+                chat,
+                "This chat has as many photos as fit. Start a new chat.",
+            )
+        } else {
+            (question, "Up to 4 photos per question.")
         }
     }
 
     fn new_chat(&mut self) {
         self.pending = None;
+        self.live.clear();
+        self.photos = Default::default();
         self.conv = Conversation::new();
         self.transcript.clear();
         self.board_note = None;
@@ -269,15 +328,19 @@ impl AiHelp {
     /// Takes a finished call, runs tools and sends again as needed.
     fn poll(&mut self, ctx: &egui::Context, cx: &mut PanelCtx<'_>) {
         let Some(rx) = &self.pending else { return };
-        let reply = match rx.try_recv() {
-            Ok(r) => r,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(AiError::Network("stopped".into())),
+        let reply = loop {
+            match rx.try_recv() {
+                Ok(Msg::Text(t)) => self.live.push_str(&t),
+                Ok(Msg::Done(r)) => break r,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => break Err(AiError::Network("stopped".into())),
+            }
         };
         self.pending = None;
         let resp = match reply {
             Ok(r) => r,
             Err(e) => {
+                self.keep_partial();
                 self.transcript.push(Entry::Error(e.to_string()));
                 if self.uses_server() {
                     // Credits or limits may have changed; show why.
@@ -287,6 +350,9 @@ impl AiHelp {
                 return;
             }
         };
+        // The finished answer replaces what was shown while it was written;
+        // after a refusal none of it stays.
+        self.live.clear();
         let say = |t: &mut Vec<Entry>, text: String| {
             if !text.is_empty() {
                 t.push(Entry::Assistant(text));
@@ -405,9 +471,19 @@ impl Panel for AiHelp {
         Some(egui::vec2(400.0, 600.0))
     }
 
+    fn take_files(&mut self, ctx: &egui::Context, files: &[PathBuf]) -> bool {
+        if !self.config.enabled {
+            return false;
+        }
+        let (room, why) = self.photo_room();
+        self.photos.add_files(ctx, files, room, why);
+        true
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx<'_>) {
         let ctx = ui.ctx().clone();
         self.remote.poll();
+        self.photos.poll();
         self.poll(&ctx, cx);
         self.names.sync(cx.scene);
         self.draw(ui, &ctx, cx);
@@ -519,6 +595,55 @@ Send me the results when you are done.";
             .unwrap_or_else(|| address.to_owned());
         p.show_settings = true;
         p
+    }
+
+    /// Stops halfway through its answer and waits there.
+    struct Half;
+
+    impl Provider for Half {
+        fn name(&self) -> &str {
+            "demo"
+        }
+        fn send(&self, _: &freebv_ai::Request) -> Result<Response, AiError> {
+            Err(AiError::Stopped)
+        }
+        fn stream(
+            &self,
+            _: &freebv_ai::Request,
+            on_text: freebv_ai::OnText<'_>,
+        ) -> Result<Response, AiError> {
+            on_text(PHOTO_ANSWER);
+            // Longer than the screenshot takes.
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            Err(AiError::Stopped)
+        }
+    }
+
+    const PHOTO_ANSWER: &str = "\
+I can see a dark, lifted spot next to the larger chip in your photo. If the big chip is U7, \
+the small part beside it could be R22, on /EN_3V3, but I can't read its marking.
+
+Before replacing anything, check it with the power";
+
+    /// A question with a photo, its answer still being written; another
+    /// photo waits for the next one.
+    pub fn photo_panel(question: &str, photo: image::DynamicImage) -> AiHelp {
+        let store = MemoryStore::default();
+        let _ = store.set("sk-ant-api03-demo-not-a-real-key-7f3a");
+        let mut p = AiHelp::new(None, Box::new(store));
+        p.make_provider = |_| Arc::new(Half);
+        p.config.enabled = true;
+        p.photos.put("burnt.jpg", photo.clone());
+        p.input = question.into();
+        p
+    }
+
+    impl AiHelp {
+        /// Sends what is typed, then attaches `next`.
+        pub fn demo_ask(&mut self, ctx: &egui::Context, next: image::DynamicImage) {
+            self.ask(ctx);
+            self.photos.put("other-side.jpg", next);
+        }
     }
 
     /// AI help, off or on with a test key; asks `question` when given.

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use freebv_ai::anthropic::ApiKey;
-use freebv_ai::{HttpReply, Transport};
+use freebv_ai::{HttpReply, OnLine, Transport};
 use serde::{Deserialize, Serialize};
 
 /// Saved in `ai.json` next to the other FreeBV data.
@@ -172,6 +172,61 @@ impl Default for UreqTransport {
     }
 }
 
+/// Longest line taken from a stream; events are far smaller.
+const MAX_LINE: u64 = 4 << 20;
+
+impl UreqTransport {
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> Result<ureq::http::Response<ureq::Body>, String> {
+        let mut req = self.agent.post(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        req.send(body).map_err(|e| e.to_string())
+    }
+}
+
+/// The whole reply.
+fn read_reply(mut resp: ureq::http::Response<ureq::Body>) -> Result<HttpReply, String> {
+    let status = resp.status().as_u16();
+    let retry_after = (resp.headers().get("retry-after"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok());
+    let body = (resp.body_mut().read_to_string()).map_err(|e| e.to_string())?;
+    Ok(HttpReply {
+        status,
+        body,
+        retry_after,
+    })
+}
+
+/// Hands over `r` line by line, without line ends, until it ends or
+/// `on_line` returns false.
+fn read_lines(r: impl std::io::Read, on_line: OnLine<'_>) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut r = BufReader::new(r);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n =
+            (r.by_ref().take(MAX_LINE).read_until(b'\n', &mut line)).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(());
+        }
+        if n as u64 == MAX_LINE {
+            return Err("a line of the answer is too long".into());
+        }
+        let text = std::str::from_utf8(&line).map_err(|e| e.to_string())?;
+        if !on_line(text.trim_end_matches(['\r', '\n'])) {
+            return Ok(());
+        }
+    }
+}
+
 impl Transport for UreqTransport {
     fn post_json(
         &self,
@@ -179,20 +234,28 @@ impl Transport for UreqTransport {
         headers: &[(&str, &str)],
         body: &str,
     ) -> Result<HttpReply, String> {
-        let mut req = self.agent.post(url);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
+        read_reply(self.post(url, headers, body)?)
+    }
+
+    fn post_stream(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+        on_line: OnLine<'_>,
+    ) -> Result<HttpReply, String> {
+        // Uncompressed, so nothing holds text back to fill a block.
+        let mut h = headers.to_vec();
+        h.push(("accept-encoding", "identity"));
+        let mut resp = self.post(url, &h, body)?;
+        if !resp.status().is_success() {
+            return read_reply(resp);
         }
-        let mut resp = req.send(body).map_err(|e| e.to_string())?;
-        let status = resp.status().as_u16();
-        let retry_after = (resp.headers().get("retry-after"))
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse().ok());
-        let body = (resp.body_mut().read_to_string()).map_err(|e| e.to_string())?;
+        read_lines(resp.body_mut().as_reader(), on_line)?;
         Ok(HttpReply {
-            status,
-            body,
-            retry_after,
+            status: resp.status().as_u16(),
+            body: String::new(),
+            retry_after: None,
         })
     }
 }
@@ -223,6 +286,43 @@ mod tests {
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(!text.contains("key"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The real HTTP client against a local socket: lines arrive while the
+    /// other side is still writing, and hanging up is noticed.
+    #[test]
+    fn streams_lines_as_they_come() {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", l.local_addr().unwrap());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let served = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut head = String::new();
+            while r.read_line(&mut head).unwrap() > 2 {}
+            let mut w = s;
+            w.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\ndata: 1\r\n")
+                .unwrap();
+            // Only goes on once the first line was seen.
+            wait.recv().unwrap();
+            w.write_all(b"\ndata: 2\ndata: 3\n").unwrap();
+            head
+        });
+        let mut got = Vec::new();
+        let r = UreqTransport::default()
+            .post_stream(&url, &[("x-test", "1")], "{}", &mut |line| {
+                if got.is_empty() {
+                    go.send(()).unwrap();
+                }
+                got.push(line.to_owned());
+                line != "data: 2"
+            })
+            .unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(got, ["data: 1", "", "data: 2"]);
+        let head = served.join().unwrap().to_ascii_lowercase();
+        assert!(head.contains("accept-encoding: identity") && !head.contains("gzip"));
     }
 
     struct Broken;
