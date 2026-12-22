@@ -103,7 +103,35 @@ const EXPECTED: &[(&str, Format, usize, usize, usize)] = &[
         1259,
         200,
     ),
+    (
+        "allegro/OpenBreath_motor_encoder.brd",
+        Format::AllegroBrd,
+        12,
+        70,
+        23,
+    ),
+    (
+        "allegro/qwicc_fpc_interposer.brd",
+        Format::AllegroBrd,
+        2,
+        12,
+        4,
+    ),
     // Fetched by fetch-external.sh; skipped when not downloaded.
+    (
+        "external/CutiePi_V2_3.brd",
+        Format::AllegroBrd,
+        296,
+        1072,
+        241,
+    ),
+    (
+        "external/BeagleBone-AI.brd",
+        Format::AllegroBrd,
+        716,
+        3137,
+        595,
+    ),
     (
         "external/CutiePi_V2_3.brd.alg",
         Format::Allegro,
@@ -237,6 +265,20 @@ const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
     ("pads-asc/TMS1mmX19.asc", Format::Pads, 0, 1211),
     ("ipc2581/hexberry-v-20q100.zip", Format::Ipc2581, 230, 1132),
     ("altium/mini_backplane.PcbDoc", Format::Altium, 690, 1490),
+    (
+        "allegro/OpenBreath_motor_encoder.brd",
+        Format::AllegroBrd,
+        13,
+        51,
+    ),
+    (
+        "allegro/qwicc_fpc_interposer.brd",
+        Format::AllegroBrd,
+        11,
+        20,
+    ),
+    ("external/CutiePi_V2_3.brd", Format::AllegroBrd, 1146, 2425),
+    ("external/BeagleBone-AI.brd", Format::AllegroBrd, 1789, 6437),
     ("external/CutiePi_V2_3.brd.alg", Format::Allegro, 1146, 4308),
     (
         "external/BeagleBone-AI.brd.alg",
@@ -410,6 +452,50 @@ fn ipc2581_matches_gencad() {
     };
     let n = assert_same_pins(&ipc, &cad, 0.5, "hexberry");
     assert!(n >= 600, "{n}");
+}
+
+/// Allegro's own text extracts of two boards show the same parts, pins,
+/// nets and tracks as the binary boards.
+#[test]
+fn allegro_boards_match_their_extracts() {
+    for (rel, min) in [
+        ("external/CutiePi_V2_3.brd", 1060),
+        ("external/BeagleBone-AI.brd", 3130),
+    ] {
+        let (Some(alg), Some(brd)) = (
+            load(&format!("{rel}.alg"), Format::Allegro),
+            load(rel, Format::AllegroBrd),
+        ) else {
+            continue;
+        };
+        let n = assert_same_pins(&alg, &brd, 0.01, rel);
+        assert!(n >= min, "{rel}: {n}");
+        for p in &alg.parts {
+            let q = brd.part(brd.find_part(&p.name).unwrap());
+            assert_eq!((q.side, q.mount), (p.side, p.mount), "{rel}: {}", p.name);
+            assert_eq!(q.package, p.package, "{rel}: {}", p.name);
+            let turn = q.rotation.unwrap() - p.rotation.unwrap();
+            assert!(
+                (turn + 180.0).rem_euclid(360.0) - 180.0 < 0.01,
+                "{}",
+                p.name
+            );
+        }
+        // Every track piece, by its ends, layer and net.
+        let tracks = |b: &Board| {
+            let whole = |p: freebv_core::Point| (p.x.round() as i64, p.y.round() as i64);
+            (b.tracks.iter())
+                .map(|t| {
+                    let (s, e) = (whole(t.start), whole(t.end));
+                    let net = t.net.map(|n| b.net(n).name.clone());
+                    (s.min(e), s.max(e), format!("{:?}", t.layer), net)
+                })
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let (have, want) = (tracks(&brd), tracks(&alg));
+        let missing = want.difference(&have).count();
+        assert_eq!(missing, 0, "{rel}: of {} tracks", want.len());
+    }
 }
 
 /// In PADS files each routed connection names its two pins and starts and
@@ -586,6 +672,9 @@ fn tracks_reach_pins() {
         ("pads-asc/ClaySight_MK1.asc", Format::Pads),
         ("pads-asc/LCORE_2.asc", Format::Pads),
         ("altium/mini_backplane.PcbDoc", Format::Altium),
+        ("allegro/OpenBreath_motor_encoder.brd", Format::AllegroBrd),
+        ("external/CutiePi_V2_3.brd", Format::AllegroBrd),
+        ("external/BeagleBone-AI.brd", Format::AllegroBrd),
         ("external/CutiePi_V2_3.brd.alg", Format::Allegro),
         ("external/BeagleBone-AI.brd.alg", Format::Allegro),
     ];
