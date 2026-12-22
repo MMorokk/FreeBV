@@ -96,6 +96,13 @@ const EXPECTED: &[(&str, Format, usize, usize, usize)] = &[
         620,
         114,
     ),
+    (
+        "altium/mini_backplane.PcbDoc",
+        Format::Altium,
+        241,
+        1259,
+        200,
+    ),
     // Fetched by fetch-external.sh; skipped when not downloaded.
     (
         "external/CutiePi_V2_3.brd.alg",
@@ -229,6 +236,7 @@ const CAD_EXTRAS: &[(&str, Format, usize, usize)] = &[
     ("pads-asc/LCORE_2.asc", Format::Pads, 16, 50),
     ("pads-asc/TMS1mmX19.asc", Format::Pads, 0, 1211),
     ("ipc2581/hexberry-v-20q100.zip", Format::Ipc2581, 230, 1132),
+    ("altium/mini_backplane.PcbDoc", Format::Altium, 690, 1490),
     ("external/CutiePi_V2_3.brd.alg", Format::Allegro, 1146, 4308),
     (
         "external/BeagleBone-AI.brd.alg",
@@ -254,7 +262,10 @@ fn cad_pads_vias_silkscreen() {
             continue;
         };
         assert_eq!((b.vias.len(), b.silkscreen.len()), (vias, silk), "{rel}");
-        assert!(b.vias.iter().all(|v| v.net.is_some()), "{rel}: via net");
+        // The Altium board's mounting holes are plated, without a net.
+        let bare = if format == Format::Altium { 14 } else { 0 };
+        let no_net = b.vias.iter().filter(|v| v.net.is_none()).count();
+        assert_eq!(no_net, bare, "{rel}: vias without a net");
         let shaped = b.pins.iter().filter(|p| p.shape.is_some()).count();
         assert!(
             shaped * 10 >= b.pins.len() * 9,
@@ -574,6 +585,7 @@ fn tracks_reach_pins() {
         ("gencad/flypi.cad", Format::GenCad),
         ("pads-asc/ClaySight_MK1.asc", Format::Pads),
         ("pads-asc/LCORE_2.asc", Format::Pads),
+        ("altium/mini_backplane.PcbDoc", Format::Altium),
         ("external/CutiePi_V2_3.brd.alg", Format::Allegro),
         ("external/BeagleBone-AI.brd.alg", Format::Allegro),
     ];

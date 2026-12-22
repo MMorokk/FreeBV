@@ -7,5 +7,5 @@ Exec=freebv %F
 Icon=freebv
 Terminal=false
 Categories=Development;Electronics;
-MimeType=application/x-freebv-brd;application/x-freebv-bdv;application/x-freebv-bvr;application/x-freebv-fz;application/x-freebv-cad;application/x-freebv-gcd;application/x-freebv-kicad-pcb;application/x-freebv-asc;application/x-freebv-hyp;application/x-freebv-cvg;application/x-freebv-alg;application/x-freebv-epro;application/x-freebv-tvw;application/x-freebv-cae;application/x-freebv-cst;application/pdf;
+MimeType=application/x-freebv-brd;application/x-freebv-bdv;application/x-freebv-bvr;application/x-freebv-fz;application/x-freebv-cad;application/x-freebv-gcd;application/x-freebv-kicad-pcb;application/x-freebv-asc;application/x-freebv-hyp;application/x-freebv-cvg;application/x-freebv-alg;application/x-freebv-epro;application/x-freebv-tvw;application/x-freebv-cae;application/x-freebv-cst;application/x-freebv-pcbdoc;application/pdf;
 StartupWMClass=freebv

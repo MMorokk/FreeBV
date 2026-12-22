@@ -104,6 +104,10 @@ pub const BOARD_TYPES: &[FileType] = &[
         ext: "cst",
         description: "CST boardview",
     },
+    FileType {
+        ext: "pcbdoc",
+        description: "Altium board",
+    },
 ];
 
 pub const PDF_TYPE: FileType = FileType {

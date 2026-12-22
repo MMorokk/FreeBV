@@ -36,6 +36,7 @@ downloads them into `external/` (git-ignored) for local testing.
 | `pads-asc/LCORE_2.asc` | PADS PowerPCB ASCII v2005.0 | LCORE_2, via KiCad QA data (`qa/data/pcbnew/plugins/pads/LCORE_2/`) | CERN-OHL-W-2.0 |
 | `pads-asc/TMS1mmX19.asc` | PADS PowerPCB ASCII v9.5 | TMS1mmX19 by Yuan Mei, via KiCad QA data (`qa/data/pcbnew/plugins/pads/TMS1mmX19/`) | BSD-3-Clause |
 | `allegro/OpenBreath_motor_encoder.brd` | Cadence Allegro binary .brd (v17.4) | Open Breath motor encoder, https://github.com/CombatCovid/Open_Breath, via KiCad QA data (`qa/data/pcbnew/plugins/allegro/boards/OpenBreath_encoder_v174/`) | CC0-1.0 |
+| `altium/mini_backplane.PcbDoc` | Altium Designer board | White Rabbit switch low-jitter daughterboard mini backplane, via KiCad QA data (`qa/data/pcbnew/plugins/altium/wrs_low_jitter/` @ 65514020bee6) | CERN-OHL-1.2 (copy in `altium/mini_backplane-LICENSE.txt`) |
 | `eagle/adafruit-aht20.brd` | Eagle XML .brd (v9.6.1) | Adafruit AHT20 breakout, via KiCad QA data (`qa/data/pcbnew/plugins/eagle/Adafruit-AHT20-PCB/`) | CC-BY-SA-3.0 (Adafruit Industries) |
 | `eagle/blink1_b1a-binary-v5.brd` | Eagle binary .brd (pre-v6) | blink(1) by ThingM, https://github.com/todbot/blink1, via KiCad QA data (`qa/data/pcbnew/plugins/eagle_binary/blink1_b1a.brd`) | CC-BY-SA-3.0 |
 | `easyeda-pro/yuzuki-chameleon.epro` | EasyEDA Pro project | Yuzuki Chameleon by YuzukiHD, https://github.com/YuzukiHD/YuzukiChameleon, via KiCad QA data (`qa/data/pcbnew/plugins/easyedapro/`) | CERN-OHL-S-2.0 |

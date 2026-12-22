@@ -27,6 +27,7 @@
 //! | HyperLynx BoardSim | `.hyp` | [`hyperlynx`] |
 //! | IPC-2581 (plain or zipped) | `.xml`, `.zip`, `.cvg` | [`ipc2581`] |
 //! | Allegro ASCII extract (incl. Fabmaster style) | `.alg`, `.txt` | [`allegro`] |
+//! | Altium Designer board | `.PcbDoc` | [`altium`] |
 //! | EasyEDA Pro project | `.epro` | [`easyeda`] |
 //! | XZZ PCB (key supplied by the user) | `.pcb` | [`xzz`] |
 //! | Teboview (Tebo-ICT view) | `.tvw` | [`tvw`] |
@@ -35,11 +36,13 @@
 //! Export: [`export::bvr3`] writes BVR3.
 
 pub mod allegro;
+pub mod altium;
 pub mod asc_set;
 pub mod bdv;
 pub mod brd;
 pub mod brd2;
 pub mod bvr;
+mod cfb;
 pub mod cst;
 pub mod eagle;
 mod eagle_bin;
@@ -92,10 +95,11 @@ pub enum Format {
     Tvw,
     Cae,
     Cst,
+    Altium,
 }
 
 impl Format {
-    pub const ALL: [Format; 18] = [
+    pub const ALL: [Format; 19] = [
         Format::Brd,
         Format::Brd2,
         Format::Bdv,
@@ -114,6 +118,7 @@ impl Format {
         Format::Tvw,
         Format::Cae,
         Format::Cst,
+        Format::Altium,
     ];
 
     pub fn name(self) -> &'static str {
@@ -136,6 +141,7 @@ impl Format {
             Format::Tvw => "Teboview TVW",
             Format::Cae => "ASUS CAE",
             Format::Cst => "CST",
+            Format::Altium => "Altium Designer",
         }
     }
 
@@ -158,6 +164,7 @@ impl Format {
             Format::Tvw => &["tvw"],
             Format::Cae => &["cae"],
             Format::Cst => &["cst"],
+            Format::Altium => &["pcbdoc"],
         }
     }
 
@@ -187,6 +194,7 @@ impl Format {
             Format::Xzz => xzz::parse(bytes, options.xzz_key.as_ref()),
             Format::Tvw => tvw::parse(bytes),
             Format::Cst => cst::parse(bytes),
+            Format::Altium => altium::parse(bytes),
             Format::Cae => fz::parse(bytes, options.cae_key.as_ref()).map_err(|e| match e {
                 Error::FzKeyRequired => Error::CaeKeyRequired,
                 Error::FzKeyRejected => Error::CaeKeyRejected,
