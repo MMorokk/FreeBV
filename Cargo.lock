@@ -1738,6 +1738,7 @@ dependencies = [
 name = "freebv-app"
 version = "0.1.0-alpha.13"
 dependencies = [
+ "base64",
  "eframe",
  "egui",
  "freebv-ai",

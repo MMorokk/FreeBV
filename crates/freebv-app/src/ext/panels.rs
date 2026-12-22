@@ -2,6 +2,8 @@
 //! the main window code. Each gets read-only access to the board and the
 //! selection, and changes the app only by queueing [`Action`]s.
 
+use std::path::PathBuf;
+
 use crate::app::Action;
 use crate::scene::Scene;
 
@@ -25,6 +27,11 @@ pub trait Panel {
     /// A starting size for a resizable window; `None` fits the content.
     fn default_size(&self) -> Option<egui::Vec2> {
         None
+    }
+    /// Files were dropped on the window while this panel is open. Returns
+    /// true if the panel took them; else the app opens them as usual.
+    fn take_files(&mut self, _ctx: &egui::Context, _files: &[PathBuf]) -> bool {
+        false
     }
     fn ui(&mut self, ui: &mut egui::Ui, cx: &mut PanelCtx<'_>);
 }
@@ -80,6 +87,13 @@ impl Panels {
                 e.panel.on_event(ev);
             }
         }
+    }
+
+    /// Offers dropped files to the open panels; true if one took them.
+    pub fn take_files(&mut self, ctx: &egui::Context, files: &[PathBuf]) -> bool {
+        (self.list.iter_mut())
+            .filter(|e| e.open)
+            .any(|e| e.panel.take_files(ctx, files))
     }
 
     /// Shows the open panels as windows.

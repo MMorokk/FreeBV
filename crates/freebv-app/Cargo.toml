@@ -42,6 +42,8 @@ keyring = { version = "3", features = [
 ] }
 # Checks release signatures (the plugin host already uses it).
 minisign = { version = "0.11", default-features = false }
+# Photos for AI help, in the form the API takes (already used by ureq).
+base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 png = "0.18"
 qrcode = { version = "0.14", default-features = false }

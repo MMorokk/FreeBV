@@ -913,6 +913,31 @@ fn ai_shots(dir: &std::path::Path) {
     crate::ai::demo::press(crate::ai::walk::Outcome::NotAsExpected, "0.1 V");
     s.idle(&mut app, 30);
     s.shoot(&mut app, "32-ai-walkthrough");
+
+    // A made-up photo: a board with a big chip and a burnt spot.
+    let photo = |burnt: bool| {
+        image::DynamicImage::from(image::RgbImage::from_fn(640, 480, |x, y| {
+            let chip = (180..400).contains(&x) && (120..330).contains(&y);
+            let (dx, dy) = (x as f32 - 470.0, y as f32 - 230.0);
+            let scorch = (1.0 - (dx * dx + dy * dy).sqrt() / 70.0).max(0.0);
+            let k = if burnt { 1.0 - 0.9 * scorch } else { 1.0 };
+            let base = match (chip, (x / 24 + y / 24) % 5 == 0) {
+                (true, _) => [34.0, 34.0, 38.0],
+                (_, true) => [196.0, 176.0, 110.0],
+                _ => [22.0, 104.0, 62.0],
+            };
+            image::Rgb(base.map(|c: f32| (c * k) as u8))
+        }))
+    };
+    let mut ai = crate::ai::demo::photo_panel("What burnt here?", photo(true));
+    ai.demo_ask(&s.ctx.clone(), photo(false));
+    crate::ai::install(&mut app.panels, &mut app.overlays, ai);
+    app.panels.set_open(crate::ai::PANEL_ID, true);
+    for _ in 0..20 {
+        s.idle(&mut app, 1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.shoot(&mut app, "33-ai-photo");
 }
 
 /// 22-24. Board notes with #tags and a photo, the notes list and a device.
@@ -1615,6 +1640,7 @@ fn ui_symbols_have_glyphs() {
         include_str!("../ai/links.rs"),
         include_str!("../ai/walk.rs"),
         include_str!("../ai/marks.rs"),
+        include_str!("../ai/photos.rs"),
         include_str!("actions.rs"),
         include_str!("canvas.rs"),
         include_str!("frame.rs"),
