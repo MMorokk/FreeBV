@@ -30,6 +30,10 @@ const MAX_FOUND: usize = 40;
 /// Tool definitions, in a fixed order (keeps the prompt cache warm).
 pub fn specs() -> Vec<ToolSpec> {
     freebv_ai::help::tools()
+        .into_iter()
+        // Needs a server's search, which the app can't ask yet.
+        .filter(|t| t.name != freebv_ai::help::COMMUNITY_NOTES)
+        .collect()
 }
 
 /// Exact name, else the only case-insensitive match.
