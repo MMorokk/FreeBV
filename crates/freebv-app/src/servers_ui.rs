@@ -148,22 +148,9 @@ impl ServerList {
             std::fs::create_dir_all(d)?;
         }
         let data = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        freebv_store::write_atomic(path, &data)?;
-        restrict(path)
+        // Session tokens are in the file: keep other users out.
+        freebv_store::write_private(path, &data)
     }
-}
-
-/// Session tokens are in the file: keep other users out.
-#[cfg(unix)]
-fn restrict(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-}
-
-#[cfg(not(unix))]
-fn restrict(_path: &Path) -> std::io::Result<()> {
-    // %APPDATA% is per-user already.
-    Ok(())
 }
 
 // ------------------------------------------------------------------ state

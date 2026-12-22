@@ -208,3 +208,19 @@ fn corrupt_file_gives_default() {
     assert_eq!(store.load(&board).live_notes().count(), 0);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn private_files_are_never_readable_by_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("freebv-private-{}", std::process::id()));
+    let p = dir.join("servers.json");
+    // Left behind by a crash, open to everyone.
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("servers.json.tmp"), b"old").unwrap();
+    crate::write_private(&p, b"secret").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"secret");
+    let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    std::fs::remove_dir_all(&dir).ok();
+}

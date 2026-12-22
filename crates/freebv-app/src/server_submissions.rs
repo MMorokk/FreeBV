@@ -332,7 +332,7 @@ impl Submissions {
         }
         let id = sub.id;
         if self.reviewer {
-            self.review_ui(ui, s, id);
+            self.review_ui(ui, s, id, sub.updated);
         } else {
             let sure = self.confirm == Some(ReviewAction::Reject);
             let label = if sure {
@@ -356,7 +356,7 @@ impl Submissions {
         }
     }
 
-    fn review_ui(&mut self, ui: &mut egui::Ui, s: &SavedServer, id: Id) {
+    fn review_ui(&mut self, ui: &mut egui::Ui, s: &SavedServer, id: Id, seen: i64) {
         ui.add(
             egui::TextEdit::multiline(&mut self.message)
                 .hint_text("Message to the sender (needed to send it back or reject it)")
@@ -404,6 +404,8 @@ impl Submissions {
             let r = Review {
                 action,
                 message: self.message.trim().to_owned(),
+                // Refused if the sender changed it after it was opened here.
+                updated: Some(seen),
             };
             self.spawn(&ui.ctx().clone(), s, move |c| {
                 Reply::Changed(

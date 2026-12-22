@@ -23,7 +23,7 @@ sha2 = "0.10"
 thiserror.workspace = true
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 # 49+ needs Rust 1.96; the viewer's MSRV is 1.95.
-wasmtime = { version = ">=48.0.11, <49", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
+wasmtime = { version = ">=48.0.12, <49", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
 # Turns a core module built with wit-bindgen into a component.
 wit-component = { version = "0.264", default-features = false }
 

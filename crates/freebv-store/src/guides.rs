@@ -186,6 +186,13 @@ fn push_line(text: &mut String, line: &str) {
     text.push('\n');
 }
 
+/// Guides are shared around, so a `link:` may only open a web page, not a
+/// file or another program.
+fn is_web_link(v: &str) -> bool {
+    let v = v.to_ascii_lowercase();
+    v.starts_with("https://") || v.starts_with("http://")
+}
+
 impl Guide {
     /// Parses a guide. Returns `None` when there is no `# ` title.
     pub fn parse(src: &str) -> Option<Guide> {
@@ -232,7 +239,7 @@ impl Guide {
                         s.targets.push(Target::pin(part.trim(), pin.trim()));
                     }
                 }
-                (Some(s), Some((k, v))) if k == "link" && !v.is_empty() => {
+                (Some(s), Some((k, v))) if k == "link" && is_web_link(v) => {
                     s.links.push(v.to_string());
                 }
                 (Some(s), Some((k, v))) if k == "expect" => match Expect::parse(v) {
@@ -429,5 +436,16 @@ expect: diode 0.3..0.6 V
         assert_eq!(titles, ["Example: no power", "No power, 820-00165"]);
         assert_eq!(all[1].path, d.join("b.md"));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_web_links_become_links() {
+        let g = Guide::parse(
+            "# Check\n## One\nlink: file:///C:/tool.exe\nlink: ms-msdt:/id\nlink: HTTPS://example.com/a\n",
+        )
+        .unwrap();
+        assert_eq!(g.steps[0].links, ["HTTPS://example.com/a"]);
+        // Shown as text instead of dropped.
+        assert!(g.steps[0].text.contains("file:///C:/tool.exe"));
     }
 }
