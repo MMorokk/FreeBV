@@ -90,8 +90,8 @@ impl Fill {
                 Point::new(p.x.into(), p.y.into())
             }),
         );
-        let triangles: Vec<[Point; 3]> = (out.indices.chunks_exact(3))
-            .map(|t| [t[0], t[1], t[2]].map(|i| out.vertices[i as usize]))
+        let triangles: Vec<[Point; 3]> = (out.indices.as_chunks::<3>().0.iter())
+            .map(|t| t.map(|i| out.vertices[i as usize]))
             .collect();
         let bounds = (triangles.chunks(CHUNK))
             .filter_map(|c| Rect::from_points(c.iter().flatten().copied()))
