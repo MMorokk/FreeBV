@@ -367,7 +367,7 @@ pub fn parse_v3(bytes: &[u8]) -> Result<Board, Error> {
 pub(crate) mod tests {
     use super::*;
 
-    const V1: &str = "BVRAW_FORMAT_1
+    pub(crate) const V1: &str = "BVRAW_FORMAT_1
 <<Layout>>
 X\tY
 0.0,0.0

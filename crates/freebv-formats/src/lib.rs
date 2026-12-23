@@ -57,8 +57,11 @@ pub mod hyperlynx;
 pub mod ipc2581;
 mod json;
 pub mod kicad;
+#[cfg(test)]
+mod mutations;
 pub mod pads;
 pub mod registry;
+mod sanity;
 mod sexpr;
 mod text;
 pub mod tvw;
@@ -338,17 +341,18 @@ pub fn load_from(
             }
         })
         .ok_or(Error::UnknownFormat)?;
-    let board = handler.parse(bytes, options)?;
+    let mut board = handler.parse(bytes, options)?;
+    let invalid = |message: String| match handler.builtin() {
+        Some(format) => Error::Invalid { format, message },
+        None => Error::Handler {
+            format: handler.name().to_string(),
+            message,
+        },
+    };
     if board.parts.is_empty() && board.pins.is_empty() {
-        let message = "file contains no parts or pins".to_string();
-        return Err(match handler.builtin() {
-            Some(format) => Error::Invalid { format, message },
-            None => Error::Handler {
-                format: handler.name().to_string(),
-                message,
-            },
-        });
+        return Err(invalid("file contains no parts or pins".into()));
     }
+    sanity::check(&mut board).map_err(invalid)?;
     debug_assert_eq!(board.validate(), Ok(()));
     Ok(Loaded {
         format: handler.builtin(),

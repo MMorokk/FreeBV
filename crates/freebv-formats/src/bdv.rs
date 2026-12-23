@@ -180,10 +180,10 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const SAMPLE: &str = "<<format.asc>>\r
+    pub(crate) const SAMPLE: &str = "<<format.asc>>\r
 Board outline\r
 Unit: inch\r
 X Y\r

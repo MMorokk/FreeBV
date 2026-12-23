@@ -155,7 +155,10 @@ impl Grid {
         let h = bounds.height().max(1.0);
         // Aim for a handful of items per cell, capped so the grid stays small.
         let target_cells = (items as f64 / 4.0).clamp(1.0, 65_536.0);
-        let cell = ((w * h) / target_cells).sqrt().max(1.0);
+        // A long thin board (or one stray pin far away) must not get
+        // millions of cells along its length.
+        let longest = w.max(h) / 65_536.0;
+        let cell = ((w * h) / target_cells).sqrt().max(1.0).max(longest);
         let cols = ((w / cell).ceil() as usize).max(1);
         let rows = ((h / cell).ceil() as usize).max(1);
         Grid {
@@ -920,6 +923,15 @@ fn ear_clip(poly: &[Point]) -> Vec<[Point; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_thin_board_gets_a_small_grid() {
+        let long = Rect {
+            min: Point::new(0.0, 0.0),
+            max: Point::new(1e7, 1.0),
+        };
+        assert!(Grid::new(long, 1_000_000).cells.len() <= 65_536 * 2);
+    }
 
     #[test]
     fn shaped_pads_vias_and_hits() {

@@ -815,10 +815,10 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const SAMPLE: &str = r#"$HEADER
+    pub(crate) const SAMPLE: &str = r#"$HEADER
 GENCAD 1.4
 USER "FreeBV test fixture"
 UNITS MM

@@ -252,10 +252,10 @@ fn rect_path(a: Point, b: Point) -> Vec<Point> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    const SAMPLE: &str = "BRDOUT: 4 1000 500
+    pub(crate) const SAMPLE: &str = "BRDOUT: 4 1000 500
 0 0
 1000 0
 1000 500

@@ -999,6 +999,28 @@ pub mod synth {
         wrap(&names, &blocks, 0, b"")
     }
 
+    /// The plaintext of one part, for [`with_part`].
+    pub fn sample_part() -> Vec<u8> {
+        part_plain(&PartDef {
+            name: "U1",
+            value: Some("LDO 3V3"),
+            pins: &[("1", 100.0, 100.0, 1), ("2", 140.0, 100.0, 2)],
+            drill: 12.0,
+        })
+    }
+
+    /// A file whose first part block holds `plain`, encrypted with `key`;
+    /// a good part follows, so the key is seen to fit.
+    pub fn with_part(mut plain: Vec<u8>, key: &XzzKey) -> Vec<u8> {
+        let mut good = sample_part();
+        encrypt(&mut plain, key);
+        encrypt(&mut good, key);
+        let mut blocks = Vec::new();
+        block(&mut blocks, 0x07, &plain);
+        block(&mut blocks, 0x07, &good);
+        wrap(&["VCC", "GND"], &blocks, 0, &[])
+    }
+
     /// The board used by the tests.
     pub fn sample(key: &XzzKey, xor: u8) -> Vec<u8> {
         let parts = [
