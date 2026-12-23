@@ -75,4 +75,9 @@
     <icon name="freebv"/>
     <glob pattern="*.cst"/>
   </mime-type>
+  <mime-type type="application/x-freebv-pcbdoc">
+    <comment>Altium board</comment>
+    <icon name="freebv"/>
+    <glob pattern="*.pcbdoc"/>
+  </mime-type>
 </mime-info>

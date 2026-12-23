@@ -102,6 +102,12 @@
       <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.cst</string></array>
     </dict>
     <dict>
+      <key>CFBundleTypeName</key><string>Altium board</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Default</string>
+      <key>LSItemContentTypes</key><array><string>io.github.mmorokk.freebv.pcbdoc</string></array>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>Teboview boardview</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Default</string>
@@ -213,6 +219,13 @@
       <key>UTTypeConformsTo</key><array><string>public.data</string></array>
       <key>UTTypeTagSpecification</key>
       <dict><key>public.filename-extension</key><array><string>cst</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.pcbdoc</string>
+      <key>UTTypeDescription</key><string>Altium board</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>pcbdoc</string></array></dict>
     </dict>
     <dict>
       <key>UTTypeIdentifier</key><string>io.github.mmorokk.freebv.tvw</string>
