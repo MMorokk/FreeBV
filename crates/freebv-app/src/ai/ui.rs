@@ -319,6 +319,9 @@ impl AiHelp {
                     .color(theme.accent),
             );
         }
+        if let Some(t) = server::readers_notice(&st.read_by_plugins) {
+            ui.label(RichText::new(t).small().color(theme.accent));
+        }
         if st.needs_age_confirmation {
             ui.label(RichText::new("AI help on this server is for people 18 or older.").small());
             if ui
