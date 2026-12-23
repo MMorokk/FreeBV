@@ -1,10 +1,10 @@
 //! Turns Allegro blocks into a board.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use freebv_core::{
-    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartId, PartSpec, PinSpec, Point, Rect,
-    Side, Silk, SilkKind, SilkText, TrackSpec, ViaSpec,
+    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartId, PartSpec, PinSpec, Point, PourSpec,
+    Rect, Side, Silk, SilkKind, SilkText, TrackSpec, ViaSpec,
 };
 
 use super::file::{read_padstack, Block, File, Head, List, PadFigure, Padstack};
@@ -522,7 +522,11 @@ impl Reader<'_> {
 
     /// Outline of a drawn shape (`0x28`).
     fn polygon(&self, key: u32) -> Option<Vec<Point>> {
-        let list = shape_lines(&self.file.block_of(0x28, key)?)?;
+        self.closed(shape_lines(&self.file.block_of(0x28, key)?)?)
+    }
+
+    /// The closed path that a list of lines and arcs goes along.
+    fn closed(&self, list: List) -> Option<Vec<Point>> {
         let mut points: Vec<Point> = Vec::new();
         for (path, _) in self.lines(list).ok()? {
             points.extend(path);
@@ -602,7 +606,8 @@ impl Reader<'_> {
                 match item.kind {
                     0x05 => self.read_track(&item, net.as_deref())?,
                     0x33 => self.read_via(&item, net.as_deref()),
-                    // Pads are read with their part; the rest is pours.
+                    0x28 => self.read_pour(&item, net.as_deref()),
+                    // Pads are read with their part.
                     _ => {}
                 }
             }
@@ -611,14 +616,8 @@ impl Reader<'_> {
     }
 
     fn read_track(&mut self, block: &Block, net: Option<&str>) -> Result<(), Error> {
-        let layer = usize::from(block.head[2]);
-        if block.head[1] != ETCH || layer >= self.copper {
+        let Some(layer) = self.etch(block) else {
             return Ok(());
-        }
-        let layer = match layer {
-            0 => CopperLayer::Top,
-            n if n + 1 == self.copper => CopperLayer::Bottom,
-            n => CopperLayer::Inner(n as u16),
         };
         let list = (|| {
             let mut w = block.words.clone();
@@ -638,6 +637,60 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// Copper layer of a track or shape.
+    fn etch(&self, block: &Block) -> Option<CopperLayer> {
+        let layer = usize::from(block.head[2]);
+        (block.head[1] == ETCH && layer < self.copper).then(|| self.layer(layer))
+    }
+
+    /// Copper layer by its place from the top.
+    fn layer(&self, index: usize) -> CopperLayer {
+        match index {
+            0 => CopperLayer::Top,
+            n if n + 1 >= self.copper => CopperLayer::Bottom,
+            n => CopperLayer::Inner(n as u16),
+        }
+    }
+
+    fn read_pour(&mut self, block: &Block, net: Option<&str>) {
+        let (Some(layer), Some(outline)) = (
+            self.etch(block),
+            shape_lines(block).and_then(|l| self.closed(l)),
+        ) else {
+            return;
+        };
+        self.b.add_pour(PourSpec {
+            outline,
+            holes: self.holes(block),
+            layer,
+            net: net.map(str::to_owned),
+        });
+    }
+
+    /// The openings (`0x34`) in a filled shape.
+    fn holes(&self, shape: &Block) -> Vec<Vec<Point>> {
+        let mut next = shape_hole(shape);
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        while let Some(key) = next.filter(|k| *k != 0 && seen.insert(*k)) {
+            let Some(hole) = self.file.block_of(0x34, key) else {
+                break;
+            };
+            next = (|| {
+                let mut w = hole.words;
+                let end = w.word()?;
+                let next = w.word()?;
+                w.skip(1)?;
+                w.skip_from(172, 1)?;
+                w.skip(1)?;
+                let first = w.word()?;
+                out.extend(self.closed(List { first, end }));
+                Some(next)
+            })();
+        }
+        out
+    }
+
     fn read_via(&mut self, block: &Block, net: Option<&str>) {
         let place = (|| {
             let mut w = block.words.clone();
@@ -654,19 +707,13 @@ impl Reader<'_> {
         };
         let count = stack.pads.len();
         let through = count < 2 || count >= self.copper;
-        let side = match (first == 0, first + count >= self.copper) {
-            _ if through => Side::Both,
-            (true, true) => Side::Both,
-            (true, false) => Side::Top,
-            (false, true) => Side::Bottom,
-            // A buried via: seen from neither side.
-            (false, false) => return,
-        };
+        let layers = (!through).then(|| (self.layer(first), self.layer(first + count - 1)));
         let scale = self.file.scale;
         let width = (stack.pads.iter()).find(|f| f.kind != 0).map(|f| f.size[0]);
         self.b.add_via(ViaSpec {
             position: at,
-            side: Some(side),
+            side: None,
+            layers,
             net: net.map(str::to_owned),
             radius: width.filter(|w| *w > 0.0).map(|w| w * scale / 2.0),
             drill: Some(stack.hole[0] * scale).filter(|d| *d > 0.0),
@@ -837,4 +884,12 @@ fn shape_lines(block: &Block) -> Option<List> {
     w.skip_from(172, 2)?;
     let first = w.word()?;
     Some(List { first, end })
+}
+
+/// Key of the first opening (`0x34`) in a filled shape (`0x28`).
+fn shape_hole(block: &Block) -> Option<u32> {
+    let mut w = block.words.clone();
+    w.skip(6)?;
+    w.skip_from(172, 2)?;
+    w.word()
 }

@@ -387,6 +387,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
     for (at, net, drill) in vias {
         b.add_via(ViaSpec {
             position: at,
+            layers: None,
             side: None,
             net,
             radius: None,

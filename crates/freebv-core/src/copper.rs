@@ -1,4 +1,4 @@
-//! Copper tracks (traces) between pads and vias.
+//! Copper tracks (traces) between pads and vias, and copper pours.
 
 use crate::{NetId, Point, Side};
 
@@ -66,4 +66,38 @@ impl TrackSpec {
         self.net = Some(net.into());
         self
     }
+}
+
+/// A filled area of copper: a pour as it was poured, a teardrop, or any
+/// other drawn copper area.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pour {
+    /// Closed edge, without repeating the first point.
+    pub outline: Vec<Point>,
+    /// Openings in the copper, closed like the outline.
+    pub holes: Vec<Vec<Point>>,
+    pub layer: CopperLayer,
+    pub net: Option<NetId>,
+}
+
+/// Everything about a pour, for [`crate::BoardBuilder::add_pour`].
+#[derive(Debug, Clone)]
+pub struct PourSpec {
+    pub outline: Vec<Point>,
+    pub holes: Vec<Vec<Point>>,
+    pub layer: CopperLayer,
+    /// Net name; "no connection" names leave the pour unconnected.
+    pub net: Option<String>,
+}
+
+/// A closed path without its repeated points, or `None` when it is no area.
+pub(crate) fn closed_path(mut path: Vec<Point>) -> Option<Vec<Point>> {
+    if path.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return None;
+    }
+    path.dedup();
+    while path.len() > 1 && path.first() == path.last() {
+        path.pop();
+    }
+    (path.len() >= 3).then_some(path)
 }

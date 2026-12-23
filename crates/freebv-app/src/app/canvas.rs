@@ -105,7 +105,11 @@ impl FreeBv {
                     self.settings
                         .layers
                         .vias
-                        .then(|| scene.via_at(bp, aside, slack).map(Item::Via))
+                        .then(|| {
+                            scene
+                                .via_at(bp, aside, slack, self.settings.layers.buried_vias())
+                                .map(Item::Via)
+                        })
                         .flatten()
                 })
                 .or_else(|| scene.part_at(bp, aside, accept_part).map(Item::Part))

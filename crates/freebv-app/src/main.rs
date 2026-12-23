@@ -46,6 +46,7 @@ mod notes_ui;
 mod paths;
 mod perf;
 mod plugins;
+mod pours;
 mod readings_ui;
 mod release_sign;
 mod render;

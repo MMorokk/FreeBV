@@ -462,6 +462,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         let st = stacks.get(&ps);
         b.add_via(ViaSpec {
             position: at,
+            layers: None,
             side: None,
             net: Some(net),
             radius: st

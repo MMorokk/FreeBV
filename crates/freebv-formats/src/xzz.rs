@@ -654,6 +654,7 @@ pub fn parse(bytes: &[u8], key: Option<&XzzKey>) -> Result<Board, Error> {
             radius: Some(v.pad / 2.0),
             drill: Some(v.drill).filter(|d| *d > 0.0),
             position: v.pos,
+            layers: None,
             side: None,
         });
     }

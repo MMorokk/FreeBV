@@ -381,6 +381,7 @@ fn parse_text(text: &str) -> Result<Board, Error> {
                 let dia = attr_f(v, "diameter").filter(|d| *d > 0.0).map(|d| d * MM);
                 b.add_via(ViaSpec {
                     position: at,
+                    layers: None,
                     side: None,
                     net: Some(name.to_owned()),
                     radius: dia.or(drill.map(|d| d * 1.5)).map(|d| d / 2.0),

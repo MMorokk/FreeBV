@@ -95,7 +95,10 @@ pub(crate) fn to_wit(b: &freebv_core::Board) -> Board {
                 drill: p.drill,
             })
             .collect(),
+        // The interface has no layers: a buried via would pass for one
+        // through the board.
         vias: (b.vias.iter())
+            .filter(|v| !v.is_buried())
             .map(|v| Via {
                 position: pt(v.position),
                 side: side(v.side),

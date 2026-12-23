@@ -16,9 +16,9 @@ use crate::scene::Scene;
 use crate::settings::Settings;
 
 /// Inner layer tracks are drawn this much fainter than outer ones.
-const INNER_ALPHA: f32 = 0.55;
+pub const INNER_ALPHA: f32 = 0.55;
 /// Lit tracks on the far side of the board, seen through it.
-const FAR_ALPHA: f32 = 0.35;
+pub const FAR_ALPHA: f32 = 0.35;
 
 /// Collects track pieces into a glow mesh and a body mesh.
 #[derive(Default)]
@@ -116,7 +116,7 @@ fn cap(mesh: &mut Mesh, c: Pos2, r: f32, color: Color32) {
 
 /// Whether a track on `layer` shows when looking at `view`, and how
 /// strongly: outer layers of the side in view fully, inner ones fainter.
-fn layer_alpha(layer: CopperLayer, view: Side) -> Option<f32> {
+pub fn layer_alpha(layer: CopperLayer, view: Side) -> Option<f32> {
     match layer {
         CopperLayer::Inner(_) => Some(INNER_ALPHA),
         l if l.side().visible_from(view) => Some(1.0),
@@ -126,7 +126,7 @@ fn layer_alpha(layer: CopperLayer, view: Side) -> Option<f32> {
 
 /// `c` faded toward `bg` by `alpha`, opaque: overlapping pieces and their
 /// round ends then show no darker beads where they meet.
-fn mix(bg: Color32, c: Color32, alpha: f32) -> Color32 {
+pub fn mix(bg: Color32, c: Color32, alpha: f32) -> Color32 {
     let [br, bgc, bb, _] = bg.to_srgba_unmultiplied();
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     let t = alpha.clamp(0.0, 1.0) * a as f32 / 255.0;

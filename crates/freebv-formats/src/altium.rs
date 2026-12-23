@@ -17,15 +17,19 @@
 //!   being none.
 //!
 //! Binary coordinates are 1/10000 mil, absolute (also for pads on parts),
-//! with +Y up, and angles are counter-clockwise. Copper pours are skipped.
+//! with +Y up, and angles are counter-clockwise. A copper
+//! pour is an entry in `Polygons6` (what was drawn, with its net) and one or
+//! more regions with the copper as poured, or tracks if it is hatched. Only
+//! the poured copper is read. Internal planes (layers 39 to 54) are stored as
+//! what is *not* copper and are skipped.
 //! Pads that belong to no part become test points (nails), or vias when
 //! they have a plated hole.
 
 use std::collections::{HashMap, HashSet};
 
 use freebv_core::{
-    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartId, PartSpec, PinSpec, Point, Side,
-    Silk, SilkKind, SilkText, TrackSpec, ViaSpec,
+    Board, BoardBuilder, CopperLayer, Mount, PadShape, PartId, PartSpec, PinSpec, Point, PourSpec,
+    Side, Silk, SilkKind, SilkText, TrackSpec, ViaSpec,
 };
 
 use crate::cfb::Cfb;
@@ -51,6 +55,7 @@ const REC_PAD: u8 = 2;
 const REC_VIA: u8 = 3;
 const REC_TRACK: u8 = 4;
 const REC_TEXT: u8 = 5;
+const REC_FILL: u8 = 6;
 const REC_REGION: u8 = 11;
 
 fn err(message: impl Into<String>) -> Error {
@@ -510,29 +515,51 @@ fn read_text(blocks: &mut [Fields], wide: &HashMap<u32, String>) -> Option<Text>
     })
 }
 
-/// Outlines of the board cutouts in `Regions6`.
-fn cutouts(data: &[u8]) -> Result<Vec<Vec<Point>>, Error> {
+/// A filled area: copper, artwork or a cutout.
+struct Region {
+    head: Head,
+    board_cutout: bool,
+    /// `KIND`: 0 is a filled area, others are cutouts in pours and the like.
+    kind: f64,
+    outline: Vec<Point>,
+    holes: Vec<Vec<Point>>,
+}
+
+fn regions(data: &[u8]) -> Result<Vec<Region>, Error> {
+    let path = |r: &mut Fields| -> Option<Vec<Point>> {
+        let n = r.u32()? as usize;
+        (0..n)
+            .map(|_| Some(Point::new(r.f64()? / UNITS, r.f64()? / UNITS)))
+            .collect()
+    };
     let mut out = Vec::new();
     records(data, "Regions6", REC_REGION, 1, |b| {
         let r = &mut b[0];
-        Head::read(r)?;
-        r.skip(5)?;
+        let head = Head::read(r)?;
+        r.skip(1)?;
+        let holes = r.u16()?;
+        r.skip(2)?;
         let props = Props::parse(r.block()?.b);
-        if props.get("ISBOARDCUTOUT") != Some("TRUE") {
-            return Some(());
-        }
-        let n = r.u32()? as usize;
-        let mut path = Vec::new();
-        for _ in 0..n {
-            path.push(Point::new(r.f64()? / UNITS, r.f64()? / UNITS));
-        }
-        if path.len() >= 3 {
-            path.push(path[0]);
-            out.push(path);
-        }
+        out.push(Region {
+            head,
+            board_cutout: props.get("ISBOARDCUTOUT") == Some("TRUE"),
+            kind: props.num("KIND").unwrap_or(0.0),
+            outline: path(r)?,
+            holes: (0..holes).map(|_| path(r)).collect::<Option<_>>()?,
+        });
         Some(())
     })?;
     Ok(out)
+}
+
+/// A filled rectangle of `Fills6`.
+fn read_fill(r: &mut Fields) -> Option<(Head, Vec<Point>)> {
+    let head = Head::read(r)?;
+    let (a, c, rotation) = (r.point()?, r.point()?, r.f64()?);
+    let center = Point::new((a.x + c.x) / 2.0, (a.y + c.y) / 2.0);
+    let corners = [(a.x, a.y), (c.x, a.y), (c.x, c.y), (a.x, c.y)]
+        .map(|(x, y)| center + (Point::new(x, y) - center).rotated(rotation));
+    Some((head, corners.to_vec()))
 }
 
 /// Where a track or arc goes.
@@ -562,14 +589,39 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
     let components = Props::stream(&optional("Components6")?, "Components6")?;
     let nets = net_names(&Props::stream(&optional("Nets6")?, "Nets6")?);
     let net = |i: u16| -> Option<String> { nets.get(usize::from(i)).cloned() };
+    // What a pour is made of often has no net itself, only the pour has.
+    let pour_nets: Vec<Option<String>> = (Props::stream(&optional("Polygons6")?, "Polygons6")?
+        .iter())
+    .map(|p| net(p.num("NET").filter(|n| *n >= 0.0)? as u16))
+    .collect();
+    let copper_net = |head: &Head| -> Option<String> {
+        net(head.net).or_else(|| pour_nets.get(usize::from(head.polygon))?.clone())
+    };
+    let copper_layer = |layer: u8| match layer {
+        LAYER_TOP => Some(CopperLayer::Top),
+        LAYER_BOTTOM => Some(CopperLayer::Bottom),
+        2..=31 | 39..=54 => {
+            let n = layers.get(&layer).copied().unwrap_or(u16::from(layer) - 1);
+            Some(CopperLayer::Inner(n))
+        }
+        _ => None,
+    };
+    let signal_layer = |head: &Head| {
+        copper_layer(head.layer).filter(|_| head.layer <= LAYER_BOTTOM && !head.keepout)
+    };
 
     let mut b = BoardBuilder::new();
     let edge = outline(board_props);
     if !edge.is_empty() {
         b.add_outline_path(edge);
     }
-    for path in cutouts(&optional("Regions6")?)? {
-        b.add_outline_path(path);
+    let regions = regions(&optional("Regions6")?)?;
+    for r in regions.iter().filter(|r| r.board_cutout) {
+        if let [first, _, _, ..] = r.outline[..] {
+            let mut path = r.outline.clone();
+            path.push(first);
+            b.add_outline_path(path);
+        }
     }
 
     let wide = wide_strings(&optional("WideStrings6")?);
@@ -664,6 +716,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
             b.add_via(ViaSpec {
                 position: p.at,
                 side: None,
+                layers: None,
                 net: net(p.head.net),
                 radius: p.shape.map(|s| s.equivalent_radius()),
                 drill: Some(p.hole),
@@ -675,17 +728,22 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         let r = &mut r[0];
         let head = Head::read(r)?;
         let (at, diameter, hole) = (r.point()?, r.len()?, r.len()?);
-        let ends = [r.u8()?, r.u8()?];
-        let side = match (ends.contains(&LAYER_TOP), ends.contains(&LAYER_BOTTOM)) {
-            (true, false) => Side::Top,
-            (false, true) => Side::Bottom,
-            (true, true) => Side::Both,
-            // A buried via: seen from neither side.
-            (false, false) => return Some(()),
+        let ends = [copper_layer(r.u8()?), copper_layer(r.u8()?)];
+        let depth = |l: &CopperLayer| match l {
+            CopperLayer::Top => 0,
+            CopperLayer::Inner(n) => u32::from(*n),
+            CopperLayer::Bottom => u32::MAX,
+        };
+        let layers = match ends {
+            [Some(a), Some(b)] if depth(&a) <= depth(&b) => Some((a, b)),
+            [Some(a), Some(b)] => Some((b, a)),
+            // Not on copper.
+            _ => return Some(()),
         };
         b.add_via(ViaSpec {
             position: at,
-            side: Some(side),
+            side: None,
+            layers,
             net: net(head.net),
             radius: (diameter > 0.0).then_some(diameter / 2.0),
             drill: (hole > 0.0).then_some(hole),
@@ -697,15 +755,8 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         match head.layer {
             LAYER_TOP_OVERLAY => return Some(Place::Silk(Side::Top)),
             LAYER_BOTTOM_OVERLAY => return Some(Place::Silk(Side::Bottom)),
-            // Old boards draw their copper pours with tracks.
-            _ if head.keepout || head.polygon != NONE => return None,
-            LAYER_TOP => Some(CopperLayer::Top),
-            LAYER_BOTTOM => Some(CopperLayer::Bottom),
-            l @ 2..=31 => {
-                let n = layers.get(&l).copied().unwrap_or(u16::from(l) - 1);
-                Some(CopperLayer::Inner(n))
-            }
-            _ => None,
+            // Includes the lines of hatched pours.
+            _ => signal_layer(head),
         }
         .map(Place::Copper)
     };
@@ -713,7 +764,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         Some(Place::Copper(layer)) => {
             for w in path.windows(2) {
                 let mut t = TrackSpec::new(w[0], w[1], width.max(0.0), layer);
-                t.net = net(head.net);
+                t.net = copper_net(head);
                 b.add_track(t);
             }
         }
@@ -744,6 +795,27 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         }
         let from = center + Point::new(radius, 0.0).rotated(start);
         draw(&head, arc_from(center, from, sweep), width);
+        Some(())
+    })?;
+
+    let mut fill = |head: &Head, outline: Vec<Point>, holes: Vec<Vec<Point>>| {
+        if let Some(layer) = signal_layer(head) {
+            b.add_pour(PourSpec {
+                outline,
+                holes,
+                layer,
+                net: copper_net(head),
+            });
+        }
+    };
+    for r in regions {
+        if r.kind == 0.0 && !r.board_cutout {
+            fill(&r.head, r.outline, r.holes);
+        }
+    }
+    records(&optional("Fills6")?, "Fills6", REC_FILL, 1, |r| {
+        let (head, outline) = read_fill(&mut r[0])?;
+        fill(&head, outline, Vec::new());
         Some(())
     })?;
 

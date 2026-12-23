@@ -7,7 +7,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use crate::{NetId, PartId, Point, Rect, Side};
+use crate::{CopperLayer, NetId, PartId, Point, Rect, Side};
 
 /// Copper shape of a pad, centred on the pin position.
 ///
@@ -397,12 +397,24 @@ pub fn point_in_polygon(poly: &[Point], p: Point) -> bool {
 pub struct Via {
     pub position: Point,
     /// `Both` for a through via. Blind vias give the outer side they reach.
+    /// Buried vias ([`Via::is_buried`]) say `Both`, like inner tracks.
     pub side: Side,
+    /// First and last copper layer of a blind or buried via, from the top.
+    /// `None` for through vias, and when the file does not say.
+    #[serde(default)]
+    pub layers: Option<(CopperLayer, CopperLayer)>,
     pub net: Option<NetId>,
     /// Copper pad radius in mils, when known.
     pub radius: Option<f64>,
     /// Drill diameter in mils, when known.
     pub drill: Option<f64>,
+}
+
+impl Via {
+    /// Joins inner layers only: it shows on neither side of the board.
+    pub fn is_buried(&self) -> bool {
+        matches!(self.layers, Some((a, b)) if a.is_inner() && b.is_inner())
+    }
 }
 
 /// One piece of silkscreen artwork.

@@ -324,6 +324,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                 if let (Some(x), Some(y)) = (r.num(5), r.num(6)) {
                     b.add_via(ViaSpec {
                         position: Point::new(x, y),
+                        layers: None,
                         side: None,
                         net: r.text(3).filter(|n| !n.is_empty()).map(str::to_owned),
                         radius: r.num(8).filter(|d| *d > 0.0).map(|d| d / 2.0),
