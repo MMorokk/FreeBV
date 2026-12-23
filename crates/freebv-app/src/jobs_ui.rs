@@ -27,7 +27,8 @@ impl JobsUi {
         self.ensure_loaded();
     }
 
-    fn ensure_loaded(&mut self) {
+    /// Reads the saved jobs, once.
+    pub fn ensure_loaded(&mut self) {
         if !self.loaded {
             if let Some(p) = &self.path {
                 self.jobs = Jobs::load(p);

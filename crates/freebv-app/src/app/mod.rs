@@ -397,7 +397,7 @@ pub struct FreeBv {
     notes_shown: usize,
     /// A PDF given together with a board that is still loading: it becomes
     /// that board's schematic once the board is in.
-    pdf_for_board: Option<PathBuf>,
+    pdf_for_board: Option<(PathBuf, PathBuf)>,
     /// The open PDF was opened on its own, not as a board's schematic, so
     /// opening a board doesn't close it.
     pdf_without_board: bool,
@@ -629,8 +629,12 @@ impl FreeBv {
     }
 
     /// Saves the open board's view to its state file.
+    /// A note still being written is saved with the board, so opening
+    /// another board or quitting doesn't lose it.
     pub fn save_board_state(&mut self) {
-        if self.scene.is_some() {
+        if let Some(scene) = &self.scene {
+            self.notes.keep_draft(scene);
+            self.device.save_edits(self.notes.store.as_ref());
             let v = self.view_state();
             self.notes.save_view(v);
         }
@@ -687,8 +691,8 @@ impl FreeBv {
         }
         match (req.board, req.pdf) {
             (Some(board), Some(pdf)) => {
-                self.open(board);
-                self.pdf_for_board = Some(pdf);
+                self.open(board.clone());
+                self.pdf_for_board = Some((board, pdf));
             }
             (Some(board), None) => self.open(board),
             (None, Some(pdf)) => self.open_pdf(pdf),
@@ -704,8 +708,8 @@ impl FreeBv {
     /// Opens a PDF. With a board open (or loading) it becomes that board's
     /// schematic; without one it fills the window on its own.
     pub fn open_pdf(&mut self, path: PathBuf) {
-        if self.loading.is_some() {
-            self.pdf_for_board = Some(path);
+        if let Some((board, _)) = &self.loading {
+            self.pdf_for_board = Some((board.clone(), path));
             return;
         }
         match &self.scene {
@@ -801,7 +805,10 @@ impl FreeBv {
         self.pending_photos = photos;
         self.pending_fit = true;
         self.error = None;
-        if let Some(pdf) = self.pdf_for_board.take() {
+        // A PDF opened together with another board, which then didn't load,
+        // is not this board's schematic.
+        let pdf = (self.pdf_for_board.take()).filter(|(b, _)| *b == path_for_schematic);
+        if let Some((_, pdf)) = pdf {
             // Opened together with this board: it is the board's schematic.
             self.settings.schematic.per_board.insert(
                 path_for_schematic.to_string_lossy().into_owned(),
@@ -925,6 +932,8 @@ mod plugin_tests;
 mod plugins_glue;
 mod search_ui;
 mod settings_ui;
+#[cfg(test)]
+mod switch_tests;
 mod toolbar;
 mod widgets;
 mod windows;

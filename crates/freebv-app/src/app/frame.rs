@@ -171,6 +171,9 @@ impl FreeBv {
         };
         self.photo_cache.viewer(&ctx);
         let mut r_acts = Vec::new();
+        if self.readings_ui.sets_open {
+            self.jobs.ensure_loaded();
+        }
         let jobs = std::mem::take(&mut self.jobs.jobs);
         self.readings_ui
             .sets_window(&ctx, &self.notes, &jobs, &mut r_acts);
@@ -515,6 +518,15 @@ impl FreeBv {
     }
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
+        for p in freebv_store::file::take_set_aside() {
+            self.toast_error(
+                ctx,
+                format!(
+                    "A saved file could not be read, so FreeBV started a new one. The old one is kept as {}",
+                    p.display()
+                ),
+            );
+        }
         if let Some((path, rx)) = &self.loading {
             match rx.try_recv() {
                 Ok(Ok((scene, photos))) => {
@@ -726,8 +738,8 @@ impl FreeBv {
                     .cloned();
                 match (board, pdf) {
                     (Some(b), pdf) => {
-                        self.open(b);
-                        self.pdf_for_board = pdf;
+                        self.open(b.clone());
+                        self.pdf_for_board = pdf.map(|p| (b, p));
                     }
                     (None, Some(p)) => self.open_pdf(p),
                     (None, None) => {}

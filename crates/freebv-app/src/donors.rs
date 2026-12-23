@@ -102,9 +102,15 @@ pub fn index(board: &Board) -> Vec<DonorPart> {
 
 /// The query "like this part", or why there is none.
 pub fn like(part: &Part) -> Result<Query, String> {
-    if part.value.is_none() && part.package.is_none() {
+    let missing = match (&part.value, &part.package) {
+        (None, None) => "value or package",
+        (None, _) => "value",
+        (_, None) => "package",
+        _ => "",
+    };
+    if !missing.is_empty() {
         return Err(format!(
-            "{} has no value or package in this file, so there is nothing to match",
+            "{} has no {missing} in this file, and a match needs both. Type what you know in the search box instead.",
             part.name
         ));
     }
@@ -251,6 +257,7 @@ impl Panel for DonorsPanel {
             );
             if edit.changed() {
                 self.query = Query::Words(self.words.clone());
+                self.message = None;
             }
             let selected = cx.scene.and_then(|s| {
                 let name = cx.selection.parts.first()?;
@@ -282,7 +289,7 @@ impl Panel for DonorsPanel {
             ui.label(RichText::new(m).small());
         }
         let found = self.donors.search(&self.query);
-        let mut take = None;
+        let mut set = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             if found.offered.is_empty() && self.query != Query::Empty {
                 ui.label(RichText::new("No donor has a matching part left.").weak());
@@ -301,7 +308,7 @@ impl Panel for DonorsPanel {
                             .on_hover_text("Mark this part as taken off the donor")
                             .clicked()
                         {
-                            take = Some((m.donor.id, m.part.name.clone()));
+                            set = Some((m.donor.id, m.part.name.clone(), true));
                         }
                         ui.end_row();
                     }
@@ -311,6 +318,7 @@ impl Panel for DonorsPanel {
                     "Held back by the safety filter ({})",
                     found.held_back.len()
                 ))
+                .id_salt("donor-held-back")
                 .show(ui, |ui| {
                     for m in found.held_back.iter().take(200) {
                         ui.label(format!(
@@ -322,9 +330,30 @@ impl Panel for DonorsPanel {
                     }
                 });
             }
+            let taken: Vec<(u64, &str, &String)> = (self.donors.donors.iter())
+                .flat_map(|d| d.taken.iter().map(|p| (d.id, d.name.as_str(), p)))
+                .collect();
+            if !taken.is_empty() {
+                egui::CollapsingHeader::new(format!("Taken ({})", taken.len()))
+                    .id_salt("donor-taken")
+                    .show(ui, |ui| {
+                        for (id, donor, part) in taken.iter().take(500) {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{donor} {part}"));
+                                if ui
+                                    .small_button("Put back")
+                                    .on_hover_text("The part is still on the donor")
+                                    .clicked()
+                                {
+                                    set = Some((*id, part.to_string(), false));
+                                }
+                            });
+                        }
+                    });
+            }
         });
-        if let Some((id, part)) = take {
-            self.donors.set_taken(id, &part, true);
+        if let Some((id, part, taken)) = set {
+            self.donors.set_taken(id, &part, taken);
             self.save();
         }
     }
@@ -371,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn like_needs_a_value_or_package() {
+    fn like_needs_a_value_and_a_package() {
         let b = board();
         let q = like(&b.parts[0]).unwrap();
         assert_eq!(
@@ -383,8 +412,10 @@ mod tests {
             }
         );
         let mut bare = b.parts[0].clone();
-        bare.value = None;
         bare.package = None;
-        assert!(like(&bare).is_err());
+        // The search needs both, so one alone could never find anything.
+        assert!(like(&bare).unwrap_err().contains("no package"));
+        bare.value = None;
+        assert!(like(&bare).unwrap_err().contains("no value or package"));
     }
 }

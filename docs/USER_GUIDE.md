@@ -364,7 +364,8 @@ you can search every donor without opening them.
 Type a value or package (`10uF 0603`, `100n`) to find parts still on a
 donor, or select a part on the open board and click **Like selected part**
 to find ones with the same value, package and pin count. Spaces, case and
-`µ`/`u` do not matter. Click **Mark taken** when you take a part off.
+`µ`/`u` do not matter. Click **Mark taken** when you take a part off; the **Taken** list below
+has **Put back** in case it was a mistake.
 
 A safety filter holds back parts that should not be swapped from a donor
 without care: parts on RF nets (`ANT`, `RF`, `LNA`), on a regulator's

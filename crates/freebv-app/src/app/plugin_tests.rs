@@ -193,3 +193,31 @@ fn signed_package_installs_and_runs_without_developer_mode() {
     assert!(err.contains("changed on disk"), "{err}");
     std::fs::remove_dir_all(&hello).ok();
 }
+
+#[test]
+fn a_plugin_turned_on_later_sees_the_open_board() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(hello) = plugin_folder("examples/hello", "hello.wasm") else {
+        return;
+    };
+    let ctx = egui::Context::default();
+    let mut app = FreeBv {
+        headless: true,
+        ..FreeBv::default()
+    };
+    let mut b = freebv_core::BoardBuilder::new();
+    for name in ["U1", "R1", "C1"] {
+        b.add_part(freebv_core::PartSpec::new(name, Side::Top));
+    }
+    app.scene = Some(Scene::new(b.finish(), "x.brd".into(), "BRD"));
+    frames(&mut app, &ctx, |_| true);
+    install(&mut app, "hello", &hello);
+    app.start_plugins(&ctx);
+    frames(&mut app, &ctx, |a| a.commands.get("hello/count").is_some());
+    app.actions.push(Action::RunCommand("hello/count".into()));
+    frames(&mut app, &ctx, |a| {
+        matches!(a.plugins.loaded.get("hello").and_then(|l| l.running.as_ref()),
+            Some(crate::plugins::Running::Viewer(r)) if r.shared().logs.iter().any(|l| l.text.starts_with("3 parts")))
+    });
+    std::fs::remove_dir_all(&hello).ok();
+}

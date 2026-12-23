@@ -37,7 +37,13 @@ pub struct PluginPanel {
     pub shared: Arc<Mutex<Shared>>,
     pub tx: Sender<Msg>,
     /// Text being typed, by widget id, so typing never waits on the plugin.
-    edits: HashMap<String, String>,
+    edits: HashMap<String, Typed>,
+}
+
+/// A text box: what is in it, and the value the plugin last gave it.
+struct Typed {
+    text: String,
+    given: String,
 }
 
 impl PluginPanel {
@@ -112,7 +118,7 @@ fn widgets_ui(
     ui: &mut egui::Ui,
     ws: &[Widget],
     i: &mut usize,
-    edits: &mut HashMap<String, String>,
+    edits: &mut HashMap<String, Typed>,
     out: &mut Vec<Input>,
     depth: usize,
 ) {
@@ -162,10 +168,19 @@ fn widgets_ui(
                 }
             }
             Widget::TextInput(t) => {
-                let text = edits.entry(t.id.clone()).or_insert_with(|| t.value.clone());
-                let r = ui.add(egui::TextEdit::singleline(text).hint_text(&t.hint));
+                let e = edits.entry(t.id.clone()).or_insert_with(|| Typed {
+                    text: t.value.clone(),
+                    given: t.value.clone(),
+                });
+                let r = ui.add(egui::TextEdit::singleline(&mut e.text).hint_text(&t.hint));
                 if r.changed() {
-                    out.push(Input::Text((t.id.clone(), text.clone())));
+                    out.push(Input::Text((t.id.clone(), e.text.clone())));
+                }
+                // A new value from the plugin (it cleared the box, say)
+                // shows once the user is no longer typing in it.
+                if !r.has_focus() && e.given != t.value {
+                    e.text.clone_from(&t.value);
+                    e.given.clone_from(&t.value);
                 }
             }
             Widget::Checkbox(c) => {
@@ -371,7 +386,26 @@ mod tests {
             assert_eq!(i, ws.len());
         });
         o.textures_delta.clear();
-        assert_eq!(edits.get("t").map(String::as_str), Some("x"));
+        assert_eq!(edits["t"].text, "x");
+
+        // Typed text stays while the plugin says nothing new, and gives
+        // way to a new value, such as a box cleared after "Add".
+        let mut show = |value: &str, edits: &mut HashMap<String, Typed>| {
+            let ws = [Widget::TextInput(TextInput {
+                id: "t".into(),
+                value: value.into(),
+                hint: String::new(),
+            })];
+            let mut o = ctx.run_ui(egui::RawInput::default(), |ui| {
+                widgets_ui(ui, &ws, &mut 0, edits, &mut out, 0);
+            });
+            o.textures_delta.clear();
+        };
+        edits.get_mut("t").unwrap().text = "typed".into();
+        show("x", &mut edits);
+        assert_eq!(edits["t"].text, "typed");
+        show("", &mut edits);
+        assert_eq!(edits["t"].text, "");
     }
 
     #[test]

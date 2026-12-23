@@ -303,7 +303,12 @@ fn plugin_ui(
         });
     }
     ui.horizontal(|ui| {
-        if s.developer_mode && ui.small_button("Reload").clicked() {
+        // A plugin turned off after faults says to reload it here.
+        let stopped = matches!(
+            l.and_then(|l| l.running.as_ref()),
+            Some(Running::Viewer(r)) if r.shared().disabled
+        );
+        if (s.developer_mode || stopped) && ui.small_button("Reload").clicked() {
             out.push(PluginAction::Reload(id.to_owned()));
         }
         let used = p.storage(id).map_or(0, |st| st.used());

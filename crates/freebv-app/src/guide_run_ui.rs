@@ -176,18 +176,29 @@ pub fn step_controls(
     })
 }
 
+/// What a button in the results view asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultsAct {
+    /// To the list of guides.
+    Back,
+    StartAgain,
+    Delete(u64),
+}
+
 /// The results of the current run, with buttons to copy them or start
-/// again. Returns true for "All guides".
+/// again.
 pub fn results(
     ui: &mut egui::Ui,
     guide: &Guide,
-    runs: &mut Runs,
+    runs: &Runs,
     state: &mut RunState,
     board: &str,
-) -> bool {
-    let mut back = false;
+) -> Option<ResultsAct> {
+    let mut act = None;
     ui.horizontal(|ui| {
-        back = ui.small_button("All guides").clicked();
+        if ui.small_button("All guides").clicked() {
+            act = Some(ResultsAct::Back);
+        }
         ui.label(RichText::new(&guide.title).strong());
         if ui.small_button("Steps").clicked() {
             state.results = false;
@@ -203,7 +214,7 @@ pub fn results(
         .collect();
     if past.is_empty() {
         ui.label(RichText::new("No results yet for this board.").weak());
-        return back;
+        return act;
     }
     let id = state
         .id
@@ -222,7 +233,7 @@ pub fn results(
             });
     }
     let Some(run) = runs.get(id) else {
-        return back;
+        return act;
     };
     egui::ScrollArea::vertical()
         .max_height(280.0)
@@ -253,7 +264,6 @@ pub fn results(
         });
     ui.separator();
     let report = run.report();
-    let mut delete = false;
     ui.horizontal(|ui| {
         if ui
             .button("Copy report")
@@ -263,18 +273,13 @@ pub fn results(
             ui.ctx().copy_text(report);
         }
         if ui.button("Start again").clicked() {
-            state.id = None;
-            state.results = false;
+            act = Some(ResultsAct::StartAgain);
         }
         if ui.button("Delete these results").clicked() {
-            delete = true;
+            act = Some(ResultsAct::Delete(id));
         }
     });
-    if delete {
-        runs.remove(id);
-        state.id = None;
-    }
-    back
+    act
 }
 
 #[cfg(test)]

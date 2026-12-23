@@ -9,6 +9,7 @@ use freebv_store::jobs::Jobs;
 use freebv_store::{deviation_within, parse_reading, Lead, PowerState, Quantity, SetKind, Target};
 
 use crate::app::Action;
+use crate::edited::Edited;
 use crate::notes::{percent, Notes, ReadingsEdit};
 use crate::scene::Scene;
 
@@ -396,16 +397,17 @@ impl ReadingsUi {
                 .on_hover_text(
                     "Readings only compare with reference readings taken in the same power state",
                 );
-            let mut meter = e.meter.clone();
-            if ui
+            let id = ui.make_persistent_id("meter-name");
+            let mut meter = Edited::start(ui, id, &e.meter);
+            let r = ui
                 .add(
-                    egui::TextEdit::singleline(&mut meter)
+                    egui::TextEdit::singleline(&mut meter.text)
+                        .id(id)
                         .hint_text("meter")
                         .desired_width(70.0),
                 )
-                .on_hover_text("The meter used, saved with each reading")
-                .changed()
-            {
+                .on_hover_text("The meter used, saved with each reading");
+            if let Some(meter) = meter.finish(ui, &r) {
                 acts.push(Action::EditReadings(ReadingsEdit::Meter(meter)));
             }
             if q == Quantity::Diode {
@@ -462,12 +464,13 @@ impl ReadingsUi {
                         ui.label("");
                         ui.end_row();
                         for s in st.records.live_sets() {
-                            let mut name = s.name.clone();
+                            let id = ui.make_persistent_id(("set-name", s.id));
+                            let mut name = Edited::start(ui, id, &s.name);
                             let r = ui.add_sized(
                                 [180.0, ui.spacing().interact_size.y],
-                                egui::TextEdit::singleline(&mut name),
+                                egui::TextEdit::singleline(&mut name.text).id(id),
                             );
-                            if r.changed() {
+                            if let Some(name) = name.finish(ui, &r) {
                                 acts.push(Action::EditReadings(ReadingsEdit::RenameSet(
                                     s.id, name,
                                 )));

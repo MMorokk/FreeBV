@@ -185,6 +185,20 @@ impl Plugins {
         }
     }
 
+    /// The board on screen, for plugins started while it is open.
+    /// Without this they would see no board until the next one opens.
+    pub fn catch_up(
+        &mut self,
+        board: &Board,
+        format: &str,
+        selection: &crate::ext::SelectionInfo,
+        notes: Vec<NoteInfo>,
+    ) {
+        self.board = Some((Arc::new(board.clone()), format.to_owned()));
+        self.selection = Some(selection_of(selection));
+        self.notes = notes;
+    }
+
     /// (Re)starts one plugin from its settings entry.
     pub fn start(&mut self, id: &str, s: &PluginSettings, ctx: &egui::Context, ext: &mut Ext<'_>) {
         self.stop(id, ext);
@@ -421,6 +435,8 @@ impl Plugins {
     pub fn begin_install(&mut self, folder: PathBuf, s: &PluginSettings) {
         match read_folder(&folder) {
             Ok((manifest, _)) => {
+                // A package waiting for consent makes way for this folder.
+                self.pending = None;
                 let old = s.installed.get(&manifest.id);
                 let replaces = old.map(|e| e.version.clone());
                 let ticks = (manifest.permissions.iter())
