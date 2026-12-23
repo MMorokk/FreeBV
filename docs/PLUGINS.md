@@ -108,6 +108,8 @@ Unknown keys and unknown permissions are errors, not warnings.
 | `upload.read` | Check uploaded files: size, visibility, the uploader's role, first 1 MiB | Medium |
 | `submission.read` | See submissions waiting for review (name, submitter, counts) | Medium |
 | `search.read` | See the text of files being indexed, add search words | Medium |
+| `ai.reward` | Decide how many AI credits approved submissions earn | Medium |
+| `ai.read` | Read what members ask the server's AI, and refuse questions | High |
 | `file.open-picker`, `server.call`, `format.export` | Reserved for later | |
 
 A call without its permission returns an error naming the permission, for
@@ -146,12 +148,29 @@ the server calls each hook with one item in a fresh instance:
 | `upload.validate` | `upload.read` | hash, size, visibility, uploader's role, first 1 MiB | accept, or reject with a reason |
 | `submission.review` | `submission.read` | id, name, submitter, file and record counts | a verdict and a note for moderators |
 | `search.index` | `search.read` | hash, format, extracted names | extra search words (up to 1000) |
+| `ai.reward` | `ai.reward` | id, name, submitter, counts of files, notes and reading sets, length of the notes, credits so far | credits to give instead, and why |
+| `ai.request.filter` | `ai.read` | member, role, model, the conversation's text | allow, or refuse with a reason |
 
 Anything it keeps goes in its own key-value store on that server
 (`server.kv`; keys up to 256 bytes, values up to 1 MiB). It never sees the
 database, the blob store, accounts, tokens or other plugins. Server
 plugins may only hold server permissions, and app plugins may not hold
 them. `plugins/examples/upload-guard` is a small example.
+
+The two `ai.` hooks are for servers that share AI help. Build for the
+`server-ai-plugin` world instead of `server` to have them; a plugin that
+lists one without being built for it does not load.
+`plugins/examples/ai-rules` shows both.
+
+- `ai.reward` runs when a submission is approved. It starts from the
+  admin's reward table, and the server's monthly cap applies to whatever it
+  answers. If it fails, the table's amount stands. It can run again for the
+  same submission.
+- `ai.request.filter` runs on every request to the AI, before anything is
+  sent or charged, including the ones that carry tool results. If it fails,
+  the request is refused. It gets text only, never photos or the server's AI
+  key, and it can't change the request. Members see the names of plugins
+  that read their questions.
 
 ## Sign and publish
 

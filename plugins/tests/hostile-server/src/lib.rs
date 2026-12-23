@@ -15,12 +15,17 @@ struct Hostile;
 
 impl Guest for Hostile {
     fn hooks() -> Vec<String> {
-        vec![
+        let mut hooks: Vec<String> = vec![
             "upload.validate".into(),
             "submission.review".into(),
             "search.index".into(),
             "shell.exec".into(),
-        ]
+        ];
+        // A hook this plugin does not have.
+        if let Ok(Some(_)) = server_host::kv_get("claim-ai") {
+            hooks.push("ai.request.filter".into());
+        }
+        hooks
     }
 
     /// Spins forever.

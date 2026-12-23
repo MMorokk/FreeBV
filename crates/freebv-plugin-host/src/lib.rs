@@ -64,6 +64,22 @@ pub(crate) mod server_bindings {
     });
 }
 
+/// The AI hooks alone: they are optional, so they are looked up apart from
+/// the `server` world every server plugin has.
+pub(crate) mod server_ai_bindings {
+    wasmtime::component::bindgen!({
+        inline: "
+            package freebv:host-side;
+            world ai-hooks {
+                export freebv:plugin/server-ai@0.1.0;
+            }
+        ",
+        path: "../../wit",
+        world: "freebv:host-side/ai-hooks",
+        additional_derives: [PartialEq],
+    });
+}
+
 pub(crate) mod format_bindings {
     wasmtime::component::bindgen!({
         path: "../../wit",

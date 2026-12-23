@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use freebv_plugin_host::server::ai::{AiRequest, Message, Part, PartKind, RewardRequest};
 use freebv_plugin_host::server::wit::{IndexItem, Submission, Upload, Verdict};
 use freebv_plugin_host::server::{Kv, ServerPlugin};
 use freebv_plugin_host::{Error, Grants, Manifest, Permission};
@@ -238,4 +239,128 @@ fn hostile_server_plugin_is_contained() {
         .value;
     assert_eq!(terms.len(), 1000);
     assert!(terms.iter().all(|t| !t.is_empty() && t.len() <= 100));
+}
+
+fn reward_request(notes: u32, note_chars: u64, reading_sets: u32, credits: u64) -> RewardRequest {
+    RewardRequest {
+        submission: "s1".into(),
+        name: "Laptop".into(),
+        submitter: "ann".into(),
+        existing_device: false,
+        files: 1,
+        notes,
+        note_chars,
+        reading_sets,
+        size: 10,
+        credits,
+    }
+}
+
+fn question(text: &str) -> AiRequest {
+    AiRequest {
+        user: "ann".into(),
+        role: "reader".into(),
+        model: "claude-sonnet-5-5".into(),
+        conversation: vec![Message {
+            from_user: true,
+            parts: vec![Part {
+                kind: PartKind::Text,
+                text: text.into(),
+            }],
+        }],
+    }
+}
+
+#[test]
+fn ai_rules_change_rewards_and_refuse_questions() {
+    let Some(wasm) = plugin("ai_rules") else {
+        return;
+    };
+    let m = manifest("examples/ai-rules");
+    let p = ServerPlugin::load(&m, &wasm, Grants::new(m.permissions.clone()), None).unwrap();
+    assert_eq!(
+        p.hooks().collect::<Vec<_>>(),
+        ["ai.reward", "ai.request.filter"]
+    );
+
+    // Notes of a few letters earn nothing.
+    let r = p.ai_reward(&reward_request(2, 10, 0, 900)).unwrap().value;
+    assert_eq!(r.credits, 0);
+    assert!(r.reason.unwrap().contains("short"));
+    // Reading sets double it; anything else keeps the table's amount.
+    let r = p.ai_reward(&reward_request(2, 400, 1, 1000)).unwrap().value;
+    assert_eq!(r.credits, 2000);
+    let r = p.ai_reward(&reward_request(2, 400, 0, 900)).unwrap().value;
+    assert_eq!((r.credits, r.reason), (900, None));
+
+    let ask = |t: &str| p.filter_ai_request(&question(t)).unwrap().value;
+    assert_eq!(ask("What does U7 do @ 3.3 V?"), Ok(()));
+    assert!(ask("ann@example.com owns it")
+        .unwrap_err()
+        .contains("e-mail"));
+    // What the board's own notes say is not the member's doing.
+    let mut q = question("What does U7 do?");
+    q.conversation[0].parts.push(Part {
+        kind: PartKind::ToolResult,
+        text: "ann@example.com".into(),
+    });
+    assert_eq!(p.filter_ai_request(&q).unwrap().value, Ok(()));
+}
+
+#[test]
+fn ai_hooks_need_their_own_permissions() {
+    let Some(wasm) = plugin("ai_rules") else {
+        return;
+    };
+    let m = manifest("examples/ai-rules");
+    let with = |g: Vec<Permission>| ServerPlugin::load(&m, &wasm, Grants::new(g), None).unwrap();
+    let p = with(vec![Permission::AiReward]);
+    assert_eq!(p.hooks().collect::<Vec<_>>(), ["ai.reward"]);
+    assert!(matches!(
+        p.filter_ai_request(&question("x")),
+        Err(Error::Refused(_))
+    ));
+    let p = with(vec![Permission::AiRead]);
+    assert_eq!(p.hooks().collect::<Vec<_>>(), ["ai.request.filter"]);
+    assert!(matches!(
+        p.ai_reward(&reward_request(0, 0, 0, 1)),
+        Err(Error::Refused(_))
+    ));
+}
+
+#[test]
+fn hostile_ai_hooks_are_contained() {
+    let Some(wasm) = plugin("hostile_server_ai") else {
+        return;
+    };
+    let text = HOSTILE
+        .replace("hostile-server", "hostile-server-ai")
+        .replace("\"search.read\"", "\"ai.reward\", \"ai.read\"");
+    let m = Manifest::parse(&text).unwrap();
+    let p = ServerPlugin::load(&m, &wasm, Grants::new(m.permissions.clone()), None).unwrap();
+    assert!(matches!(
+        p.filter_ai_request(&question("x")),
+        Err(Error::Fault(_))
+    ));
+    // The number comes back as it is; the server caps it.
+    let r = p.ai_reward(&reward_request(0, 0, 0, 1)).unwrap().value;
+    assert_eq!(r.credits, u64::MAX);
+}
+
+#[test]
+fn naming_an_ai_hook_without_having_it_is_an_error() {
+    let Some(wasm) = plugin("hostile_server") else {
+        return;
+    };
+    // Told to, `hostile_server` lists `ai.request.filter`; it is built
+    // without it.
+    let kv = Arc::new(MemKv::default());
+    kv.set("claim-ai", b"1").unwrap();
+    let text = HOSTILE.replace("\"search.read\"", "\"search.read\", \"ai.read\"");
+    let m = Manifest::parse(&text).unwrap();
+    let e = ServerPlugin::load(&m, &wasm, Grants::new(m.permissions.clone()), Some(kv)).err();
+    assert!(
+        matches!(e, Some(Error::Load(ref why)) if why.contains("ai.request.filter")),
+        "{e:?}"
+    );
 }
