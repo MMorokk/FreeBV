@@ -8,11 +8,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use freebv_ai::{AiError, Provider, Request, Response, Usage};
-use freebv_client::api::ai::{AiStatus, TurnRequest};
+use freebv_ai::{AiError, OnText, Provider, Request, Response, Usage};
+use freebv_client::api::ai::{AiStatus, TurnReply, TurnRequest};
 use freebv_client::api::ErrorCode;
 use freebv_client::{Client, ClientError};
 
+use super::community::Source;
 use crate::servers_ui::{describe, poll, SavedServer, ServerList, Task};
 
 /// Credits left after the latest turn: allowance, bonus.
@@ -23,16 +24,49 @@ pub struct ServerAi {
     client: Client,
     name: String,
     tools: Vec<String>,
+    /// The server can send the answer as it is written.
+    streaming: bool,
     left: Left,
 }
 
 impl ServerAi {
-    pub fn new(client: Client, name: String, tools: Vec<String>, left: Left) -> ServerAi {
+    pub fn new(
+        client: Client,
+        name: String,
+        tools: Vec<String>,
+        streaming: bool,
+        left: Left,
+    ) -> ServerAi {
         ServerAi {
             client,
             name,
             tools,
+            streaming,
             left,
+        }
+    }
+
+    fn turn(&self, req: &Request) -> TurnRequest {
+        TurnRequest {
+            model: req.model.id.to_owned(),
+            messages: req.messages.clone(),
+            tools: self.tools.clone(),
+        }
+    }
+
+    fn done(&self, r: TurnReply) -> Response {
+        *self.left.lock().unwrap_or_else(|e| e.into_inner()) = Some((r.allowance_left, r.bonus));
+        Response {
+            content: r.content,
+            stop_reason: r.stop_reason,
+            refusal_category: r.refusal_category,
+            model: r.model,
+            usage: Usage {
+                input: r.usage.input,
+                output: r.usage.output,
+                cache_read: r.usage.cache_read,
+                cache_write: r.usage.cache_write,
+            },
         }
     }
 }
@@ -57,27 +91,18 @@ impl Provider for ServerAi {
     }
 
     fn send(&self, req: &Request) -> Result<Response, AiError> {
-        let r = self
-            .client
-            .ai_turn(&TurnRequest {
-                model: req.model.id.to_owned(),
-                messages: req.messages.clone(),
-                tools: self.tools.clone(),
-            })
+        let r = self.client.ai_turn(&self.turn(req)).map_err(ai_error)?;
+        Ok(self.done(r))
+    }
+
+    fn stream(&self, req: &Request, on_text: OnText<'_>) -> Result<Response, AiError> {
+        if !self.streaming {
+            return self.send(req);
+        }
+        let r = (self.client)
+            .ai_turn_stream(&self.turn(req), on_text)
             .map_err(ai_error)?;
-        *self.left.lock().unwrap_or_else(|e| e.into_inner()) = Some((r.allowance_left, r.bonus));
-        Ok(Response {
-            content: r.content,
-            stop_reason: r.stop_reason,
-            refusal_category: r.refusal_category,
-            model: r.model,
-            usage: Usage {
-                input: r.usage.input,
-                output: r.usage.output,
-                cache_read: r.usage.cache_read,
-                cache_write: r.usage.cache_write,
-            },
-        })
+        r.map(|r| self.done(r)).ok_or(AiError::Stopped)
     }
 }
 
@@ -105,6 +130,25 @@ impl Remote {
             .into_iter()
             .filter(|s| s.token.is_some())
             .collect();
+    }
+
+    /// Servers whose community notes can be searched: all signed-in ones,
+    /// or only `only`.
+    pub fn note_sources(&mut self, only: Option<&str>) -> Vec<Source> {
+        self.refresh_list();
+        (self.servers.iter())
+            .filter(|s| only.is_none_or(|a| a == s.address))
+            .filter_map(|s| {
+                Some(Source {
+                    name: if s.name.is_empty() {
+                        s.address.clone()
+                    } else {
+                        s.name.clone()
+                    },
+                    client: s.client().ok()?,
+                })
+            })
+            .collect()
     }
 
     pub fn server(&mut self, address: &str) -> Option<SavedServer> {
