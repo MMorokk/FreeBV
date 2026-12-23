@@ -13,7 +13,7 @@ use freebv_ai::{HttpReply, OnLine, Transport};
 use serde::{Deserialize, Serialize};
 
 /// Saved in `ai.json` next to the other FreeBV data.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiConfig {
     /// Off until the user turns it on; nothing is sent while off.
@@ -24,6 +24,19 @@ pub struct AiConfig {
     /// user's own Anthropic key.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub server: String,
+    /// Claude may search the notes published on the user's servers.
+    pub community_notes: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> AiConfig {
+        AiConfig {
+            enabled: false,
+            model: String::new(),
+            server: String::new(),
+            community_notes: true,
+        }
+    }
 }
 
 impl AiConfig {
@@ -279,6 +292,7 @@ mod tests {
             enabled: true,
             model: "claude-haiku-5-5".into(),
             server: String::new(),
+            community_notes: false,
         };
         c.save(&p).unwrap();
         assert_eq!(AiConfig::load(&p), c);
