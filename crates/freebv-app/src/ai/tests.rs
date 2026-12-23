@@ -333,7 +333,12 @@ impl Provider for Streaming {
 }
 
 /// Draws one frame.
-fn frame(p: &mut AiHelp, scene: &Scene, raw: egui::RawInput, ctx: &egui::Context) {
+fn frame(
+    p: &mut AiHelp,
+    scene: &Scene,
+    raw: egui::RawInput,
+    ctx: &egui::Context,
+) -> egui::FullOutput {
     let sel = SelectionInfo::default();
     let mut acts = Vec::new();
     let mut out = ctx.run_ui(raw, |ui| {
@@ -345,6 +350,7 @@ fn frame(p: &mut AiHelp, scene: &Scene, raw: egui::RawInput, ctx: &egui::Context
         p.ui(ui, &mut cx);
     });
     out.textures_delta.clear();
+    out
 }
 
 /// Asks a question and waits until the first piece of the answer shows.
@@ -480,4 +486,106 @@ fn a_pasted_picture_is_attached() {
     };
     frame(&mut p, &s, raw, &ctx);
     assert_eq!(p.photos.len(), 1);
+}
+
+/// A drawn panel of a fixed size with a running clock, to scroll and click.
+struct Screen {
+    ctx: egui::Context,
+    time: f64,
+    shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+impl Screen {
+    const SIZE: egui::Vec2 = egui::vec2(420.0, 700.0);
+
+    fn draw(&mut self, p: &mut AiHelp, s: &Scene, events: Vec<egui::Event>) {
+        self.time += 1.0 / 60.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Self::SIZE)),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        self.shapes = frame(p, s, raw, &self.ctx).shapes;
+    }
+
+    /// Where `text` can be seen, if it can.
+    fn find(&self, text: &str) -> Option<egui::Pos2> {
+        self.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                let at = t.visual_bounding_rect().center();
+                c.clip_rect.contains(at).then_some(at)
+            }
+            _ => None,
+        })
+    }
+
+    fn click(&mut self, p: &mut AiHelp, s: &Scene, at: egui::Pos2) {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        self.draw(p, s, vec![egui::Event::PointerMoved(at)]);
+        self.draw(p, s, vec![press(true)]);
+        self.draw(p, s, vec![press(false)]);
+    }
+}
+
+#[test]
+fn jump_to_latest_goes_to_the_newest_message_and_follows_it() {
+    let mut p = on(scripted);
+    let s = scene();
+    p.transcript.push(Entry::User("The oldest".into()));
+    for i in 0..60 {
+        p.transcript.push(Entry::User(format!("Question {i}")));
+    }
+    p.transcript.push(Entry::User("The newest".into()));
+    let mut scr = Screen {
+        ctx: egui::Context::default(),
+        time: 0.0,
+        shapes: Vec::new(),
+    };
+    for _ in 0..5 {
+        scr.draw(&mut p, &s, Vec::new());
+    }
+    assert!(scr.find("The newest").is_some(), "opens at the end");
+    assert!(scr.find("Jump to latest").is_none());
+
+    // Scroll up to the first message.
+    let middle = (Screen::SIZE / 2.0).to_pos2();
+    for _ in 0..60 {
+        let wheel = egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        };
+        scr.draw(&mut p, &s, vec![egui::Event::PointerMoved(middle), wheel]);
+    }
+    for _ in 0..60 {
+        scr.draw(&mut p, &s, Vec::new());
+    }
+    assert!(scr.find("The oldest").is_some());
+    assert!(scr.find("The newest").is_none());
+
+    let button = scr.find("Jump to latest").expect("a way back");
+    scr.click(&mut p, &s, button);
+    // An answer that grows while it jumps doesn't leave it short of the end.
+    p.transcript.push(Entry::User("Newer still".into()));
+    for _ in 0..5 {
+        scr.draw(&mut p, &s, Vec::new());
+    }
+    assert!(scr.find("The oldest").is_none(), "went to the top");
+    assert!(scr.find("Newer still").is_some());
+    assert!(scr.find("Jump to latest").is_none());
+
+    // And it keeps up with what comes after.
+    p.transcript.push(Entry::User("The very last".into()));
+    for _ in 0..5 {
+        scr.draw(&mut p, &s, Vec::new());
+    }
+    assert!(scr.find("The very last").is_some());
 }

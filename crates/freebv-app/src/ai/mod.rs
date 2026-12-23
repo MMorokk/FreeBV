@@ -103,8 +103,8 @@ pub struct AiHelp {
     input_height: f32,
     /// Frame the panel was last drawn in, to focus the box on opening.
     last_frame: u64,
-    /// Scroll the transcript to the newest message next frame.
-    jump: bool,
+    /// Scroll the transcript to its end, at this offset, next frame.
+    jump: Option<f32>,
     /// Server-shared AI: signed-in servers and the chosen one's status.
     remote: server::Remote,
 }
@@ -135,7 +135,7 @@ impl AiHelp {
             names: Default::default(),
             input_height: 90.0,
             last_frame: 0,
-            jump: false,
+            jump: None,
             remote: Default::default(),
         }
     }

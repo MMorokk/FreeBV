@@ -367,8 +367,9 @@ impl AiHelp {
             .min_scrolled_height(height)
             .auto_shrink([false, false])
             .stick_to_bottom(true);
-        if std::mem::take(&mut self.jump) {
-            area = area.vertical_scroll_offset(f32::MAX);
+        let jumping = self.jump.take();
+        if let Some(end) = jumping {
+            area = area.vertical_scroll_offset(end);
         }
         let out = area.show(ui, |ui| {
             if self.transcript.is_empty() {
@@ -471,8 +472,15 @@ impl AiHelp {
             }
         });
         // Scrolled up in a long chat: a way back to the newest message.
-        let rest = out.content_size.y - out.state.clamped_offset().y - out.inner_rect.height();
-        if rest > 40.0 {
+        // The end as measured, not a huge number: egui lays the text out at
+        // the offset it is given, and far out its height comes to nothing.
+        let end = out.content_size.y - out.inner_rect.height();
+        let rest = end - out.state.clamped_offset().y;
+        if jumping.is_some() && rest > 0.5 {
+            // More text came while jumping.
+            self.jump = Some(end);
+            ui.ctx().request_repaint();
+        } else if rest > 40.0 {
             let r = egui::Rect::from_min_size(
                 out.inner_rect.right_bottom() - egui::vec2(120.0, 32.0),
                 egui::vec2(110.0, 24.0),
@@ -482,7 +490,7 @@ impl AiHelp {
                 .on_hover_text("Scroll to the newest message")
                 .clicked()
             {
-                self.jump = true;
+                self.jump = Some(end);
             }
         }
     }
