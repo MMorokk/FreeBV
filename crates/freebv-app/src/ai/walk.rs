@@ -252,7 +252,10 @@ impl AiHelp {
                             "Send results so far"
                         };
                         let b = egui::Button::new(RichText::new(label).strong());
-                        if ui.add_enabled(self.pending.is_none(), b).clicked() {
+                        if ui
+                            .add_enabled(self.pending.is_none() && !self.photos.loading(), b)
+                            .clicked()
+                        {
                             send = true;
                         }
                     });
@@ -264,12 +267,15 @@ impl AiHelp {
             }
         }
         if send {
+            // A question being typed waits in the box.
+            let draft = std::mem::take(&mut self.input);
             if let Some(w) = &self.walk {
                 self.input = w.report(cx.scene);
             }
             self.walk = None;
             self.marks.borrow_mut().step = None;
             self.ask(ui.ctx());
+            self.input = draft;
         } else if close {
             self.walk = None;
             self.marks.borrow_mut().step = None;

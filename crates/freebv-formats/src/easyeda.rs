@@ -563,12 +563,14 @@ pub(crate) mod tests {
 ["POLY","s1",0,"",3,6,[-30,-40,"L",30,-40],0]
 "#;
 
+    pub(crate) const FILES: [(&str, &str); 3] = [
+        ("project.json", PROJECT),
+        ("PCB/p1.epcb", PCB),
+        ("FOOTPRINT/f1.efoo", FOOT),
+    ];
+
     pub fn sample() -> Vec<u8> {
-        crate::zip::tests::make_many(&[
-            ("project.json", PROJECT.as_bytes()),
-            ("PCB/p1.epcb", PCB.as_bytes()),
-            ("FOOTPRINT/f1.efoo", FOOT.as_bytes()),
-        ])
+        crate::zip::tests::make_many(&FILES.map(|(name, text)| (name, text.as_bytes())))
     }
 
     fn near(p: Point, x: f64, y: f64) -> bool {

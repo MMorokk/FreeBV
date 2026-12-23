@@ -72,7 +72,7 @@ impl<'a, 'b> Cursor<'a, 'b> {
     }
 
     fn skip(&mut self, n: usize) {
-        self.i = (self.i + n).min(self.lines.len());
+        self.i = self.i.saturating_add(n).min(self.lines.len());
     }
 
     fn done(&self) -> bool {
@@ -380,6 +380,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
             }
             // Texts and labels take three lines each (position, font,
             // string). Older files may differ, so find the first terminal.
+            let back = c.i;
             c.skip(texts.saturating_add(labels).saturating_mul(3));
             let is_terminal = |l: &Line| {
                 l.f[0]
@@ -387,8 +388,6 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     .is_some_and(|r| r.is_empty() || num(r).is_some())
             };
             if terminals > 0 {
-                let back =
-                    c.i.saturating_sub(texts.saturating_add(labels).saturating_mul(3));
                 if let Some(k) = (back..c.lines.len()).find(|&k| is_terminal(&c.lines[k])) {
                     c.i = k;
                 }
@@ -466,7 +465,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     i += 1;
                 }
             }
-            i = (i + sigpins).min(lines.len());
+            i = i.saturating_add(sigpins).min(lines.len());
             let mut pin_names = Vec::new();
             while pin_names.len() < pinnms && i < lines.len() {
                 pin_names.extend(lines[i].f.iter().map(|s| (*s).to_owned()));

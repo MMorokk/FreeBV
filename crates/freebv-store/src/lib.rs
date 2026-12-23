@@ -28,6 +28,7 @@ pub use freebv_proto::{
 
 pub mod devices;
 pub mod donors;
+pub mod file;
 pub mod guides;
 pub mod jobs;
 pub mod library;
@@ -485,19 +486,23 @@ impl Store {
     }
 }
 
-/// Reads a state file of any format, migrating older ones.
+/// Reads a state file of any format, migrating older ones. One that can't
+/// be read is moved aside (see [`file`]).
 fn read_state(path: &Path) -> Option<BoardState> {
-    let bytes = fs::read(path).ok()?;
+    file::read_with(path, parse_state)
+}
+
+fn parse_state(bytes: &[u8]) -> Option<BoardState> {
     #[derive(Deserialize)]
     struct Version {
         #[serde(default)]
         version: u32,
     }
-    let v: Version = serde_json::from_slice(&bytes).ok()?;
+    let v: Version = serde_json::from_slice(bytes).ok()?;
     if v.version < 2 {
-        return v1::migrate(&bytes);
+        return v1::migrate(bytes);
     }
-    serde_json::from_slice(&bytes).ok()
+    serde_json::from_slice(bytes).ok()
 }
 
 /// Writes through a temporary file and renames it into place.

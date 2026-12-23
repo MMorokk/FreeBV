@@ -103,6 +103,8 @@ pub struct AiHelp {
     photos: photos::Tray,
     /// Said with the next question: the board changed mid-conversation.
     board_note: Option<String>,
+    /// The board note sent with the last question.
+    sent_note: Option<String>,
     /// What Claude drew on the board, shared with [`marks::MarksOverlay`].
     marks: SharedMarks,
     walk: Option<Walkthrough>,
@@ -141,6 +143,7 @@ impl AiHelp {
             sources: Vec::new(),
             photos: Default::default(),
             board_note: None,
+            sent_note: None,
             marks: Rc::new(RefCell::new(Marks::default())),
             walk: None,
             names: Default::default(),
@@ -312,7 +315,8 @@ impl AiHelp {
         }
         let photos: Vec<_> = photos.into_iter().map(|(p, _)| p).collect();
         self.transcript.push(Entry::User(q.clone()));
-        let text = match self.board_note.take() {
+        self.sent_note = self.board_note.take();
+        let text = match &self.sent_note {
             Some(note) => format!("{note}\n\n{q}"),
             None => q,
         };
@@ -422,6 +426,10 @@ impl AiHelp {
             }
         };
         match self.conv.apply(resp) {
+            Step::Reply { text } if text.is_empty() => {
+                self.transcript
+                    .push(Entry::Notice("Claude had nothing to add.".into()));
+            }
             Step::Reply { text } => say(&mut self.transcript, text),
             Step::Tools { text, calls } => {
                 say(&mut self.transcript, text);
@@ -459,6 +467,11 @@ impl AiHelp {
             }
             Step::Continue => self.send(ctx),
             Step::Refused { category } => {
+                // The question went, and with it the news that the board
+                // changed: say it with the next one.
+                if self.board_note.is_none() && !self.conv.is_empty() {
+                    self.board_note = self.sent_note.take();
+                }
                 let why = category.map(|c| format!(" ({c})")).unwrap_or_default();
                 self.transcript.push(Entry::Notice(format!(
                     "Claude declined to answer that{why}. Try asking another way."
@@ -467,7 +480,7 @@ impl AiHelp {
             Step::Truncated { text } => {
                 say(&mut self.transcript, text);
                 self.transcript.push(Entry::Notice(
-                    "The answer was cut off. Ask a narrower question.".into(),
+                    "The answer was cut off. Ask a narrower question, or start a new chat.".into(),
                 ));
             }
             Step::TooManyRounds { text } => {

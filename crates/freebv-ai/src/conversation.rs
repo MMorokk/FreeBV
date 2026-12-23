@@ -161,6 +161,7 @@ impl Conversation {
             // Take the question back out, so the history stays valid and
             // the user can rephrase.
             self.messages.truncate(self.question_start);
+            self.drop_unanswered();
             return Step::Refused {
                 category: r.refusal_category,
             };
@@ -188,7 +189,7 @@ impl Conversation {
                 }
                 Step::Tools { text, calls }
             }
-            "max_tokens" => {
+            "max_tokens" | "model_context_window_exceeded" => {
                 self.close_calls(&calls, "Not run: the answer was cut off.");
                 Step::Truncated { text }
             }
@@ -196,6 +197,26 @@ impl Conversation {
                 self.close_calls(&calls, "Not run.");
                 Step::Reply { text }
             }
+        }
+    }
+
+    /// Takes questions with no answer off the end. One that failed or was
+    /// stopped shares a message with the question asked after it; left
+    /// behind, it could be declined again with every later question.
+    /// Tool results stay: the calls before them need them.
+    fn drop_unanswered(&mut self) {
+        let Some(last) = self.messages.last_mut() else {
+            return;
+        };
+        if last["role"] != "user" {
+            return;
+        }
+        let Some(blocks) = last["content"].as_array_mut() else {
+            return;
+        };
+        blocks.retain(|b| b["type"] == "tool_result");
+        if blocks.is_empty() {
+            self.messages.pop();
         }
     }
 
@@ -309,6 +330,48 @@ mod tests {
         assert_eq!(c.photos(), 2);
         c.apply(resp("refusal", json!([])));
         assert_eq!(c.photos(), 0);
+    }
+
+    #[test]
+    fn a_refusal_also_clears_a_question_that_failed_before_it() {
+        let mut c = Conversation::new();
+        c.ask("first");
+        c.apply(resp("end_turn", json!([{"type": "text", "text": "ok"}])));
+        // No answer came to this one, so the next question joins it.
+        c.ask("failed");
+        c.ask("again");
+        assert_eq!(c.messages().len(), 3);
+        c.apply(resp("refusal", json!([])));
+        assert_eq!(c.messages().len(), 2);
+        assert_eq!(c.messages()[1]["role"], "assistant");
+
+        // Results of tool calls that were already made must stay.
+        c.ask("look");
+        c.apply(resp(
+            "max_tokens",
+            json!([{"type": "tool_use", "id": "t1", "name": "x", "input": {}}]),
+        ));
+        c.ask("and now?");
+        c.apply(resp("refusal", json!([])));
+        let last = c.messages().last().unwrap();
+        assert_eq!(last["content"].as_array().unwrap().len(), 1);
+        assert_eq!(last["content"][0]["type"], "tool_result");
+    }
+
+    #[test]
+    fn a_full_context_window_is_a_cut_off_answer() {
+        let mut c = Conversation::new();
+        c.ask("q");
+        let step = c.apply(resp(
+            "model_context_window_exceeded",
+            json!([{"type": "text", "text": "half"}]),
+        ));
+        assert_eq!(
+            step,
+            Step::Truncated {
+                text: "half".into()
+            }
+        );
     }
 
     #[test]

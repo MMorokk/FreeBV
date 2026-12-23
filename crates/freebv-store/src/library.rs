@@ -198,10 +198,7 @@ impl Library {
 
     /// Loads the index from `path`; missing or broken gives an empty one.
     pub fn load(path: &Path) -> Library {
-        fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        crate::file::read_json(path).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {

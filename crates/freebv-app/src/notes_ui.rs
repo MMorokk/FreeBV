@@ -100,18 +100,8 @@ impl PhotoCache {
 }
 
 /// Decodes an image file to at most `side` pixels on its longest side.
-/// Refuses huge dimensions so a crafted file cannot exhaust memory.
 fn decode(path: &Path, side: u32) -> Option<ColorImage> {
-    let mut r = image::ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(20_000);
-    limits.max_image_height = Some(20_000);
-    limits.max_alloc = Some(512 << 20);
-    r.limits(limits);
-    let img = r.decode().ok()?;
+    let img = crate::pictures::decode(&std::fs::read(path).ok()?).ok()?;
     let img = if img.width() > side || img.height() > side {
         img.thumbnail(side, side)
     } else {
@@ -309,4 +299,17 @@ pub fn pdf_regions<'a>(
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_photos_are_shown_upright() {
+        let p = std::env::temp_dir().join(format!("freebv-turned-{}.jpg", std::process::id()));
+        std::fs::write(&p, crate::pictures::sideways()).unwrap();
+        assert_eq!(decode(&p, 200).unwrap().size, [32, 64]);
+        let _ = std::fs::remove_file(p);
+    }
 }

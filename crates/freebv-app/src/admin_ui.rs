@@ -19,6 +19,7 @@ use freebv_client::api::storage::{MoveState, StorageStatus, StorageTarget};
 use freebv_client::api::ErrorCode;
 use freebv_client::{Client, ClientError};
 
+use crate::edited::{split_list, Edited};
 use crate::servers_ui::{describe, join_mode_text, poll, SavedServer, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -717,20 +718,16 @@ impl AdminUi {
                         remove = Some(i);
                     }
                 });
-                let mut choices = q.choices.join(", ");
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut choices)
-                            .hint_text("Choices, separated by commas (empty: free text)")
-                            .desired_width(400.0),
-                    )
-                    .changed()
-                {
-                    q.choices = choices
-                        .split(',')
-                        .map(|c| c.trim().to_owned())
-                        .filter(|c| !c.is_empty())
-                        .collect();
+                let id = ui.make_persistent_id(("join-choices", &q.id));
+                let mut choices = Edited::start(ui, id, &q.choices.join(", "));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut choices.text)
+                        .id(id)
+                        .hint_text("Choices, separated by commas (empty: free text)")
+                        .desired_width(400.0),
+                );
+                if let Some(choices) = choices.finish(ui, &r) {
+                    q.choices = split_list(&choices);
                 }
             }
             if let Some(i) = remove {

@@ -11,7 +11,7 @@ use freebv_store::guides::{self, Guide};
 use freebv_store::runs::Runs;
 
 use crate::app::Action;
-use crate::guide_run_ui::RunState;
+use crate::guide_run_ui::{ResultsAct, RunState};
 
 #[derive(Default)]
 pub struct GuidesUi {
@@ -71,6 +71,10 @@ impl GuidesUi {
             return;
         }
         let to = (s as i64 + delta as i64).clamp(0, n as i64 - 1) as usize;
+        if to != s {
+            // What was typed belongs to the step it was typed for.
+            self.run.clear_inputs();
+        }
         self.current = Some((g, to));
         self.open = true;
         if let Some(t) = self.guides[g].steps[to].targets.first() {
@@ -79,21 +83,65 @@ impl GuidesUi {
     }
 
     fn start(&mut self, g: usize, acts: &mut Vec<Action>) {
-        // Pick up an unfinished run of this guide on this board.
-        let guide = &self.guides[g];
-        let open = (self.runs.of(&guide.title, &self.board).into_iter())
-            .find(|r| !r.finished)
-            .map(|r| (r.id, r.next_open(guide.steps.len()).unwrap_or(0)));
-        self.run = RunState::default();
-        let first = match open {
-            Some((id, step)) => {
-                self.run.id = Some(id);
-                step
-            }
-            None => 0,
-        };
+        self.run = self.open_run(g);
+        let first = (self.run.id)
+            .and_then(|id| self.runs.get(id)?.next_open(self.guides[g].steps.len()))
+            .unwrap_or(0);
         self.current = Some((g, first));
         self.step(0, acts);
+    }
+
+    /// The unfinished run of a guide on this board, to pick up again, or
+    /// a fresh state.
+    fn open_run(&self, g: usize) -> RunState {
+        RunState {
+            id: (self.runs.of(&self.guides[g].title, &self.board).into_iter())
+                .find(|r| !r.finished)
+                .map(|r| r.id),
+            ..RunState::default()
+        }
+    }
+
+    /// Results are kept per board: with another board open, the guide's
+    /// results go into that board's own run.
+    fn set_board(&mut self, board: &str) {
+        if self.board == board {
+            return;
+        }
+        self.board = board.to_string();
+        if let Some((g, _)) = self.current {
+            self.run = self.open_run(g);
+        }
+    }
+
+    fn save_runs(&mut self) {
+        if let Some(p) = &self.runs_path {
+            if let Err(e) = self.runs.save(p) {
+                self.error = Some(format!("Could not save the results: {e}"));
+            }
+        }
+    }
+
+    /// Does what a button under the results asked for.
+    fn results_action(&mut self, act: ResultsAct, acts: &mut Vec<Action>) {
+        match act {
+            ResultsAct::Back => {
+                self.current = None;
+                self.run = RunState::default();
+            }
+            ResultsAct::StartAgain => {
+                self.run = RunState::default();
+                if let Some((_, step)) = &mut self.current {
+                    *step = 0;
+                }
+                self.step(0, acts);
+            }
+            ResultsAct::Delete(id) => {
+                self.runs.remove(id);
+                self.run.id = None;
+                self.save_runs();
+            }
+        }
     }
 
     pub fn window(
@@ -106,11 +154,11 @@ impl GuidesUi {
         if !self.open {
             return;
         }
-        self.board = board.unwrap_or_default().to_string();
+        self.set_board(board.unwrap_or_default());
         let mut open = true;
         let mut start: Option<usize> = None;
         let mut delta: Option<i32> = None;
-        let mut back = false;
+        let mut act = None;
         let mut reload = false;
         let mut record = None;
         egui::Window::new("Guides")
@@ -168,10 +216,10 @@ impl GuidesUi {
                         );
                     }
                     Some((gi, _)) if self.run.results => {
-                        back = crate::guide_run_ui::results(
+                        act = crate::guide_run_ui::results(
                             ui,
                             &self.guides[gi],
-                            &mut self.runs,
+                            &self.runs,
                             &mut self.run,
                             &self.board,
                         );
@@ -179,7 +227,9 @@ impl GuidesUi {
                     Some((gi, si)) => {
                         let g = &self.guides[gi];
                         ui.horizontal(|ui| {
-                            back = ui.small_button("All guides").clicked();
+                            if ui.small_button("All guides").clicked() {
+                                act = Some(ResultsAct::Back);
+                            }
                             ui.label(RichText::new(&g.title).strong());
                             if ui.small_button("Results").clicked() {
                                 self.run.results = true;
@@ -251,9 +301,8 @@ impl GuidesUi {
         if reload {
             self.reload();
         }
-        if back {
-            self.current = None;
-            self.run = RunState::default();
+        if let Some(a) = act {
+            self.results_action(a, acts);
         }
         if let Some(rec) = record {
             self.record(rec, acts);
@@ -285,11 +334,7 @@ impl GuidesUi {
         let next = run.next_open(steps);
         run.finished = next.is_none();
         self.run.clear_inputs();
-        if let Some(p) = &self.runs_path {
-            if let Err(e) = self.runs.save(p) {
-                self.error = Some(format!("Could not save the results: {e}"));
-            }
-        }
+        self.save_runs();
         match next {
             None => self.run.results = true,
             Some(n) => {
@@ -300,5 +345,94 @@ impl GuidesUi {
                 self.step(after as i32 - si as i32, acts);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guide_run_ui::Record;
+    use freebv_store::runs::Outcome;
+
+    fn ui(name: &str) -> GuidesUi {
+        let dir = std::env::temp_dir().join(format!("freebv-gui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = Guide::parse("# Rails\n## A\n## B\n## C\n").unwrap();
+        GuidesUi {
+            guides: vec![g],
+            loaded: true,
+            runs_path: Some(dir.join("runs.json")),
+            board: "one.brd".into(),
+            ..GuidesUi::default()
+        }
+    }
+
+    fn pass() -> Record {
+        Record {
+            outcome: Outcome::Pass,
+            value: None,
+            note: String::new(),
+        }
+    }
+
+    fn saved(g: &GuidesUi) -> Runs {
+        Runs::load(g.runs_path.as_ref().unwrap())
+    }
+
+    #[test]
+    fn deleted_results_stay_deleted() {
+        let (mut g, mut acts) = (ui("delete"), Vec::new());
+        g.start(0, &mut acts);
+        g.record(pass(), &mut acts);
+        let id = g.run.id.unwrap();
+        assert_eq!(saved(&g).runs.len(), 1);
+        g.results_action(ResultsAct::Delete(id), &mut acts);
+        assert!(saved(&g).runs.is_empty());
+    }
+
+    #[test]
+    fn starting_again_goes_to_the_first_step() {
+        let (mut g, mut acts) = (ui("again"), Vec::new());
+        g.start(0, &mut acts);
+        for _ in 0..3 {
+            g.record(pass(), &mut acts);
+        }
+        assert!(g.run.results);
+        g.results_action(ResultsAct::StartAgain, &mut acts);
+        assert_eq!(g.current, Some((0, 0)));
+        assert!(!g.run.results);
+        g.record(pass(), &mut acts);
+        assert_eq!(saved(&g).runs.len(), 2);
+    }
+
+    #[test]
+    fn a_typed_reading_stays_with_its_step() {
+        let (mut g, mut acts) = (ui("typed"), Vec::new());
+        g.start(0, &mut acts);
+        g.run.reading = "3.3 V".into();
+        g.run.note = "hot".into();
+        g.step(1, &mut acts);
+        assert_eq!((g.run.reading.as_str(), g.run.note.as_str()), ("", ""));
+        // Already at the end: nothing moved, nothing is lost.
+        g.step(1, &mut acts);
+        g.run.reading = "1 V".into();
+        g.step(1, &mut acts);
+        assert_eq!(g.run.reading, "1 V");
+    }
+
+    #[test]
+    fn another_board_gets_its_own_results() {
+        let (mut g, mut acts) = (ui("boards"), Vec::new());
+        g.start(0, &mut acts);
+        g.record(pass(), &mut acts);
+        let first = g.run.id;
+        g.set_board("two.brd");
+        g.record(pass(), &mut acts);
+        let runs = saved(&g);
+        assert_eq!(runs.of("Rails", "one.brd")[0].results.len(), 1);
+        assert_eq!(runs.of("Rails", "two.brd")[0].results.len(), 1);
+        // Back on the first board its run goes on.
+        g.set_board("one.brd");
+        assert_eq!(g.run.id, first);
     }
 }

@@ -21,13 +21,24 @@ impl FreeBv {
         )
     }
 
+    /// Tells plugins about to start what is on screen.
+    fn plugins_catch_up(&mut self) {
+        let Some(scene) = &self.scene else { return };
+        let s = &self.sel;
+        let sel = crate::ext::SelectionInfo::new(&scene.board, s.net, s.pin, &s.parts);
+        let notes = self.plugin_notes();
+        (self.plugins).catch_up(&scene.board, &scene.format, &sel, notes);
+    }
+
     pub(super) fn start_plugins(&mut self, ctx: &egui::Context) {
+        self.plugins_catch_up();
         let settings = self.settings.plugins.clone();
         let (p, mut ext) = self.plugin_ext();
         p.start_all(&settings, ctx, &mut ext);
     }
 
     fn restart_plugin(&mut self, ctx: &egui::Context, id: &str) {
+        self.plugins_catch_up();
         let settings = self.settings.plugins.clone();
         let (p, mut ext) = self.plugin_ext();
         p.start(id, &settings, ctx, &mut ext);
@@ -281,7 +292,12 @@ impl FreeBv {
     }
 
     fn send_notes_to_plugins(&mut self) {
-        let notes = if self.scene.is_some() {
+        let notes = self.plugin_notes();
+        self.plugins.set_notes(notes);
+    }
+
+    fn plugin_notes(&self) -> Vec<NoteInfo> {
+        if self.scene.is_some() {
             (self.notes.state.records.live_notes())
                 .filter_map(|n| {
                     Some(NoteInfo {
@@ -292,8 +308,7 @@ impl FreeBv {
                 .collect()
         } else {
             Vec::new()
-        };
-        self.plugins.set_notes(notes);
+        }
     }
 
     fn plugin_request(&mut self, ctx: &egui::Context, id: &str, r: Request) {

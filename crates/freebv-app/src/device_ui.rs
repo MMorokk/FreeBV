@@ -10,6 +10,7 @@ use freebv_store::packs::{self, Export, Imported};
 use freebv_store::{BoardState, Device, DeviceFile, FileKind, Licence, Store};
 
 use crate::app::Action;
+use crate::edited::{split_list, Edited};
 
 /// A finished background job.
 pub enum TaskResult {
@@ -85,6 +86,27 @@ impl DeviceUi {
                 .map(|e| format!("Could not save the device: {e}"));
         }
         self.dirty = false;
+    }
+
+    /// A name typed and not saved yet.
+    #[cfg(test)]
+    pub fn type_name(&mut self, name: &str) {
+        if let Some(d) = self.device.as_mut() {
+            d.name = name.into();
+            self.dirty = true;
+        }
+    }
+
+    /// Saves what was typed into the fields, before the window or the
+    /// board closes.
+    pub fn save_edits(&mut self, store: Option<&Store>) {
+        if !self.dirty {
+            return;
+        }
+        if let Some(d) = self.device.as_mut() {
+            d.meta.touch();
+        }
+        self.save(store);
     }
 
     /// Makes a device for the open board, with the board and its schematic.
@@ -190,17 +212,22 @@ impl DeviceUi {
                     field(ui, "Brand", &mut d.brand, "Apple");
                     field(ui, "Model", &mut d.model, "A2338");
                     field(ui, "Board number", &mut d.board_number, "820-02020");
-                    let mut tags = d.tags.join(", ");
-                    field(ui, "Tags", &mut tags, "m1, usb-c");
-                    let new: Vec<String> = tags
-                        .split(',')
-                        .map(|t| t.trim().to_lowercase())
-                        .filter(|t| !t.is_empty())
-                        .take(32)
-                        .collect();
-                    if new != d.tags {
-                        d.tags = new;
+                    ui.label("Tags");
+                    let id = ui.make_persistent_id("device-tags");
+                    let mut tags = Edited::start(ui, id, &d.tags.join(", "));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut tags.text)
+                            .id(id)
+                            .hint_text("m1, usb-c")
+                            .desired_width(300.0),
+                    );
+                    lost_focus |= r.lost_focus();
+                    if let Some(tags) = tags.finish(ui, &r) {
+                        d.tags = split_list(&tags.to_lowercase());
+                        d.tags.truncate(32);
+                        self.dirty = true;
                     }
+                    ui.end_row();
                 });
                 ui.separator();
                 ui.strong("Files");
@@ -326,18 +353,20 @@ impl DeviceUi {
                     self.save(store);
                 }
             });
-        if self.dirty && !open {
-            if let Some(d) = self.device.as_mut() {
-                d.meta.touch();
-            }
-            self.save(store);
+        if !open {
+            self.save_edits(store);
         }
         if let Some(e) = &self.error {
+            let mut shown = true;
             egui::Window::new("Device error")
+                .open(&mut shown)
                 .collapsible(false)
                 .show(ctx, |ui| {
                     ui.colored_label(ui.visuals().error_fg_color, e);
                 });
+            if !shown {
+                self.error = None;
+            }
         }
         self.open = open;
     }

@@ -198,6 +198,8 @@ impl Guide {
     pub fn parse(src: &str) -> Option<Guide> {
         let mut g = Guide::default();
         let mut started = false;
+        // Windows Notepad may start a file with a byte order mark.
+        let src = src.strip_prefix('\u{feff}').unwrap_or(src);
         for raw in src.lines() {
             let line = raw.trim_end();
             if let Some(t) = line.strip_prefix("## ") {
@@ -273,6 +275,23 @@ impl Guide {
     }
 }
 
+/// A guide file's text: UTF-8, or UTF-16 with a byte order mark (Notepad's
+/// "Unicode"). Bytes that are neither show as `\u{fffd}`, so one odd
+/// character doesn't hide the whole guide.
+fn text(bytes: &[u8]) -> String {
+    let utf16 = |unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = (bytes[2..].chunks_exact(2))
+            .map(|c| unit([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, ..] => utf16(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => utf16(u16::from_be_bytes),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// Every guide (`.txt` or `.md`) in `dir`, sorted by title. Files that
 /// are not guides are skipped.
 pub fn load_dir(dir: &Path) -> Vec<Guide> {
@@ -288,8 +307,7 @@ pub fn load_dir(dir: &Path) -> Vec<Guide> {
                 .is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("md"))
         })
         .filter_map(|p| {
-            let src = fs::read_to_string(&p).ok()?;
-            let mut g = Guide::parse(&src)?;
+            let mut g = Guide::parse(&text(&fs::read(&p).ok()?))?;
             g.path = p;
             Some(g)
         })
@@ -435,6 +453,25 @@ expect: diode 0.3..0.6 V
         let titles: Vec<&str> = all.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(titles, ["Example: no power", "No power, 820-00165"]);
         assert_eq!(all[1].path, d.join("b.md"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn guides_from_any_editor_are_read() {
+        let d = std::env::temp_dir().join(format!("freebv-guides-enc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("a.txt"), "\u{feff}# A\n## One\n").unwrap();
+        // An old Windows code page: the degree sign is a single byte.
+        fs::write(d.join("b.txt"), b"# B\n## Heat to 90\xb0\n").unwrap();
+        let utf16: Vec<u8> = ("\u{feff}# C\r\n## Ω\r\n".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        fs::write(d.join("c.txt"), utf16).unwrap();
+        let all = load_dir(&d);
+        let titles: Vec<&str> = all.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles, ["A", "B", "C"]);
+        assert_eq!(all[2].steps[0].title, "Ω");
         let _ = fs::remove_dir_all(&d);
     }
 

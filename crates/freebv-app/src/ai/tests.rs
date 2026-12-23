@@ -704,3 +704,80 @@ fn photos_follow_the_servers_limit() {
     p.remote.status = Some((p.config.server.clone(), st(20)));
     assert_eq!(p.photo_room().0, photos::MAX_PER_QUESTION);
 }
+
+/// A panel with scripted answers, turned on.
+fn asking(input: &str) -> AiHelp {
+    let mut p = on(scripted);
+    p.input = input.into();
+    p
+}
+
+#[test]
+fn the_board_change_is_told_again_after_a_refusal() {
+    let answer =
+        |stop: &str, text: &str| json!({"stop": stop, "content": [{"type": "text", "text": text}]});
+    let _guard = script(vec![
+        answer("end_turn", "Hello."),
+        json!({"stop": "refusal", "content": []}),
+        answer("end_turn", "Yes."),
+        json!({"stop": "end_turn", "content": []}),
+    ]);
+    let (s, mut acts) = (scene(), Vec::new());
+    let ctx = egui::Context::default();
+    let mut p = asking("hi");
+    p.ask(&ctx);
+    settle(&mut p, &s, &mut acts);
+    p.on_event(&AppEvent::BoardOpened {
+        path: "/x/b.brd".into(),
+        format: "BRD".into(),
+    });
+    for q in ["declined", "again"] {
+        p.input = q.into();
+        p.ask(&ctx);
+        settle(&mut p, &s, &mut acts);
+    }
+    let seen = SEEN.lock().unwrap();
+    let last = seen[2].messages.last().unwrap()["content"].to_string();
+    assert!(
+        last.contains("b.brd") && !last.contains("declined"),
+        "{last}"
+    );
+    drop(seen);
+    // An answer with nothing in it is not silence.
+    p.input = "more".into();
+    p.ask(&ctx);
+    settle(&mut p, &s, &mut acts);
+    assert!(matches!(p.transcript.last(), Some(Entry::Notice(_))));
+}
+
+#[test]
+fn sending_results_keeps_a_question_being_typed() {
+    let _guard = script(vec![
+        json!({"stop": "end_turn", "content": [{"type": "text", "text": "Good."}]}),
+    ]);
+    let s = scene();
+    let mut p = asking("half a quest");
+    let step = walk::WalkStep {
+        text: "Look".into(),
+        expect: None,
+        target: None,
+    };
+    let mut w = Walkthrough::new("T".into(), vec![step]);
+    w.record(walk::Outcome::AsExpected);
+    p.walk = Some(w);
+    let mut screen = Screen {
+        ctx: egui::Context::default(),
+        time: 0.0,
+        shapes: Vec::new(),
+    };
+    for _ in 0..3 {
+        screen.draw(&mut p, &s, vec![]);
+    }
+    let at = screen.find("Send results to Claude").expect("the button");
+    screen.click(&mut p, &s, at);
+    assert!(p.walk.is_none());
+    assert_eq!(p.input, "half a quest");
+    assert!(matches!(&p.transcript[0], Entry::User(q) if q.contains("walkthrough")));
+    // Let the answer arrive before the next test takes the script.
+    settle(&mut p, &s, &mut Vec::new());
+}

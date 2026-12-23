@@ -187,7 +187,13 @@ impl Notes {
 
     /// Saves what the editor holds and closes it.
     pub fn commit(&mut self, scene: &Scene) {
-        let Some(ed) = self.editor.take() else { return };
+        let Some(mut ed) = self.editor.take() else {
+            return;
+        };
+        if ed.text.trim().is_empty() && !ed.photos.is_empty() {
+            // Photos can be all there is to say; a note needs some text.
+            ed.text = "Photo".into();
+        }
         let id = match ed.id {
             Some(id) => {
                 self.state.edit_note(id, &ed.text);
@@ -200,6 +206,18 @@ impl Notes {
         }
         self.rebuild_marks(scene);
         self.save();
+    }
+
+    /// Saves a note still being written, unless it is blank.
+    pub fn keep_draft(&mut self, scene: &Scene) {
+        let worth_it = |e: &Editor| {
+            let old = e.id.and_then(|id| self.state.records.note(id));
+            let same = old.is_some_and(|n| n.text == e.text && n.photos == e.photos);
+            !same && !(e.text.trim().is_empty() && e.photos.is_empty())
+        };
+        if self.editor.as_ref().is_some_and(worth_it) {
+            self.commit(scene);
+        }
     }
 
     pub fn delete(&mut self, scene: &Scene, id: Id) {

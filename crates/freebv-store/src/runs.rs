@@ -189,10 +189,7 @@ impl Runs {
     }
 
     pub fn load(path: &Path) -> Runs {
-        fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        crate::file::read_json(path).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
