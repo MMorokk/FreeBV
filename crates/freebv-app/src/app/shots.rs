@@ -2412,7 +2412,6 @@ fn servers_live() {
     // moderator gives someone credits, and the AI panel offers the server.
     let mut ai = c.ai_admin().unwrap().settings;
     ai.enabled = true;
-    ai.max_photos = 4;
     c.set_ai_settings(&ai).unwrap();
     c.set_ai_key(
         Some("sk-ant-api03-made-up-key-for-screenshots-7f3a"),
@@ -2733,64 +2732,5 @@ fn servers_live() {
     );
     app.servers.test_page(false);
     s.shoot(&mut app, "devices-4-sync");
-    community_notes_live(&c, &data.join("servers.json"));
     let _ = std::fs::remove_dir_all(data);
-}
-
-/// Publishes a note on the open board and finds it the way Claude does.
-fn community_notes_live(c: &freebv_client::Client, servers: &std::path::Path) {
-    use freebv_client::api::device::{Device, DeviceFile, FileKind, Licence};
-    use freebv_client::api::submission::{Review, ReviewAction, SubmitRequest};
-    use freebv_client::api::sync::{SyncItem, SyncRecord};
-    let board = fixture("gencad/meadow-f7-micro.cad");
-    let staged = c.upload_staged(&board).unwrap();
-    let mut d = Device::new("Meadow F7 Micro");
-    d.files.push(DeviceFile {
-        blob: staged.hash,
-        name: "meadow-f7-micro.cad".into(),
-        size: 0,
-        kind: FileKind::Boardview,
-        licence: Licence::Unknown,
-        label: String::new(),
-    });
-    let note = freebv_store::Note::new(
-        freebv_store::Target::net("/EN_3V3"),
-        "No 3.3 V: R22 was open. #replaced",
-    );
-    let sub = c
-        .submit(&SubmitRequest {
-            target: None,
-            device: d,
-            records: vec![SyncItem {
-                board: staged.hash,
-                record: SyncRecord::Note(note),
-            }],
-            message: String::new(),
-        })
-        .unwrap();
-    let published = sub.published.unwrap_or_else(|| {
-        let r = Review {
-            action: ReviewAction::Approve,
-            message: String::new(),
-            updated: None,
-        };
-        let done = c.review_submission(&sub.id, &r).unwrap();
-        done.published.unwrap()
-    });
-    for _ in 0..100 {
-        let v = crate::ai::demo::search_notes(servers, &board, "R22 3.3 V");
-        if let Some(n) = v["notes"].as_array().and_then(|n| n.first()) {
-            eprintln!("{v:#}");
-            assert_eq!(n["same_board_file"], true);
-            assert_eq!(n["on"]["name"], "/EN_3V3");
-            assert_eq!(n["by"], "morok");
-            // Gone at once with its device.
-            c.delete_device(&published).unwrap();
-            let v = crate::ai::demo::search_notes(servers, &board, "R22 3.3 V");
-            assert_eq!(v["notes"], serde_json::json!([]));
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    panic!("the published note was not found");
 }

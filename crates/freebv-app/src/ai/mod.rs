@@ -10,7 +10,6 @@
 //! AI help with its members ([`server`]); the panel then sends turns
 //! there, and still runs every tool here.
 
-mod community;
 mod links;
 mod marks;
 mod photos;
@@ -27,9 +26,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use freebv_ai::anthropic::{Anthropic, ApiKey};
-use freebv_ai::{
-    AiError, Conversation, Model, Provider, Response, Step, ToolCall, ToolOutput, ToolSpec, MODELS,
-};
+use freebv_ai::{AiError, Conversation, Model, Provider, Response, Step, ToolSpec, MODELS};
 
 use crate::ext::overlay::Overlay;
 use crate::ext::panels::{Panel, PanelCtx};
@@ -45,7 +42,7 @@ pub use setup::{config_path, AiConfig, KeyStore, Keychain};
 
 pub const PANEL_ID: &str = "ai-help";
 
-use freebv_ai::help::{COMMUNITY_NOTES, SYSTEM};
+use freebv_ai::help::SYSTEM;
 
 /// One line of the transcript as the user sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,8 +61,6 @@ enum Msg {
     /// More of the answer's text.
     Text(String),
     Done(Result<Response, AiError>),
-    /// Results of the community notes searches, in order.
-    Found(Vec<ToolOutput>),
 }
 
 /// Makes a provider for a key (replaced in tests).
@@ -95,10 +90,6 @@ pub struct AiHelp {
     pending: Option<Receiver<Msg>>,
     /// The answer being written, as far as it has come.
     live: String,
-    /// A community notes search is running for these calls.
-    waiting: Option<community::Waiting>,
-    /// Servers whose notes Claude may search in this chat.
-    sources: Vec<community::Source>,
     /// Photos to send with the next question.
     photos: photos::Tray,
     /// Said with the next question: the board changed mid-conversation.
@@ -112,8 +103,8 @@ pub struct AiHelp {
     input_height: f32,
     /// Frame the panel was last drawn in, to focus the box on opening.
     last_frame: u64,
-    /// Scroll the transcript to the newest message next frame.
-    jump: bool,
+    /// Scroll the transcript to its end, at this offset, next frame.
+    jump: Option<f32>,
     /// Server-shared AI: signed-in servers and the chosen one's status.
     remote: server::Remote,
 }
@@ -129,7 +120,7 @@ impl AiHelp {
             store,
             key: None,
             make_provider: anthropic,
-            tools: tools::specs(false),
+            tools: tools::specs(),
             conv: Conversation::new(),
             transcript: Vec::new(),
             input: String::new(),
@@ -137,8 +128,6 @@ impl AiHelp {
             show_settings: false,
             pending: None,
             live: String::new(),
-            waiting: None,
-            sources: Vec::new(),
             photos: Default::default(),
             board_note: None,
             marks: Rc::new(RefCell::new(Marks::default())),
@@ -146,7 +135,7 @@ impl AiHelp {
             names: Default::default(),
             input_height: 90.0,
             last_frame: 0,
-            jump: false,
+            jump: None,
             remote: Default::default(),
         }
     }
@@ -264,36 +253,8 @@ impl AiHelp {
             client,
             name,
             tools,
-            self.remote.status_of(&addr).is_some_and(|s| s.streaming),
             self.remote.left.clone(),
         )))
-    }
-
-    /// Settles which servers Claude may search, once per chat: changing
-    /// the tools in the middle would cost the prompt cache.
-    fn pick_sources(&mut self) {
-        self.sources = if self.config.community_notes {
-            let only = self.uses_server().then(|| self.config.server.clone());
-            self.remote.note_sources(only.as_deref())
-        } else {
-            Vec::new()
-        };
-        self.tools = tools::specs(!self.sources.is_empty());
-    }
-
-    /// Searches community notes on a worker thread.
-    fn search_notes(&mut self, ctx: &egui::Context, board: Option<PathBuf>, calls: Vec<ToolCall>) {
-        let sources = self.sources.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let found = (calls.iter())
-                .map(|c| community::run(&sources, board.as_deref(), c))
-                .collect();
-            let _ = tx.send(Msg::Found(found));
-            ctx.request_repaint();
-        });
-        self.pending = Some(rx);
     }
 
     /// Starts a question.
@@ -303,9 +264,6 @@ impl AiHelp {
             return;
         }
         self.input.clear();
-        if self.conv.is_empty() {
-            self.pick_sources();
-        }
         let photos = self.photos.take(ctx);
         for (_, thumb) in &photos {
             self.transcript.push(Entry::Photo(thumb.clone()));
@@ -330,10 +288,6 @@ impl AiHelp {
     /// An answer ended early: what was shown of it stays, for the user and
     /// for Claude.
     fn keep_partial(&mut self) {
-        // Every tool call needs a result before the chat can go on.
-        if let Some(w) = self.waiting.take() {
-            self.conv.add_tool_outputs(w.finish(Vec::new()));
-        }
         let text = std::mem::take(&mut self.live).trim().to_owned();
         self.conv.interrupted(&text);
         if !text.is_empty() {
@@ -344,19 +298,11 @@ impl AiHelp {
     /// How many more photos can go with the next question, and why no
     /// more when there is a limit to explain.
     fn photo_room(&self) -> (usize, &'static str) {
-        let mut most = photos::MAX_PER_CHAT;
         if self.uses_server() {
-            let allowed = (self.remote.status_of(&self.config.server)).map_or(0, |s| s.max_photos);
-            if allowed == 0 {
-                return (
-                    0,
-                    "This server doesn't take photos. Its admin can allow them, or use your own key.",
-                );
-            }
-            most = most.min(allowed as usize);
+            return (0, "FreeBV servers don't take photos yet. Use your own key.");
         }
         let now = self.photos.len();
-        let chat = most.saturating_sub(self.conv.photos() + now);
+        let chat = photos::MAX_PER_CHAT.saturating_sub(self.conv.photos() + now);
         let question = photos::MAX_PER_QUESTION.saturating_sub(now);
         if chat < question {
             (
@@ -370,7 +316,6 @@ impl AiHelp {
 
     fn new_chat(&mut self) {
         self.pending = None;
-        self.waiting = None;
         self.live.clear();
         self.photos = Default::default();
         self.conv = Conversation::new();
@@ -387,14 +332,6 @@ impl AiHelp {
             match rx.try_recv() {
                 Ok(Msg::Text(t)) => self.live.push_str(&t),
                 Ok(Msg::Done(r)) => break r,
-                Ok(Msg::Found(found)) => {
-                    self.pending = None;
-                    if let Some(w) = self.waiting.take() {
-                        self.conv.add_tool_outputs(w.finish(found));
-                        self.send(ctx);
-                    }
-                    return;
-                }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => break Err(AiError::Network("stopped".into())),
             }
@@ -426,7 +363,6 @@ impl AiHelp {
             Step::Tools { text, calls } => {
                 say(&mut self.transcript, text);
                 let mut outs = Vec::new();
-                let mut searches = Vec::new();
                 let mut marks = self.marks.borrow_mut();
                 let mut tcx = tools::ToolCx {
                     scene: cx.scene,
@@ -437,25 +373,11 @@ impl AiHelp {
                 };
                 for c in &calls {
                     self.transcript.push(Entry::Tool(tools::describe(c)));
-                    if c.name == COMMUNITY_NOTES && !self.sources.is_empty() {
-                        searches.push(c.clone());
-                        outs.push(None);
-                    } else {
-                        outs.push(Some(tools::run(&mut tcx, c)));
-                    }
+                    outs.push(tools::run(&mut tcx, c));
                 }
                 drop(marks);
-                let w = community::Waiting {
-                    outs,
-                    ids: searches.iter().map(|c| c.id.clone()).collect(),
-                };
-                if searches.is_empty() {
-                    self.conv.add_tool_outputs(w.finish(Vec::new()));
-                    self.send(ctx);
-                } else {
-                    self.waiting = Some(w);
-                    self.search_notes(ctx, cx.scene.map(|s| s.path.clone()), searches);
-                }
+                self.conv.add_tool_outputs(outs);
+                self.send(ctx);
             }
             Step::Continue => self.send(ctx),
             Step::Refused { category } => {
@@ -673,24 +595,6 @@ Send me the results when you are done.";
             .unwrap_or_else(|| address.to_owned());
         p.show_settings = true;
         p
-    }
-
-    /// What Claude gets when it searches the notes of the servers in
-    /// `servers.json`.
-    pub fn search_notes(
-        servers: &std::path::Path,
-        board: &std::path::Path,
-        text: &str,
-    ) -> serde_json::Value {
-        let mut r = server::Remote::default();
-        r.path = Some(servers.to_owned());
-        let call = ToolCall {
-            id: "t".into(),
-            name: COMMUNITY_NOTES.into(),
-            input: serde_json::json!({"text": text}),
-        };
-        let out = community::run(&r.note_sources(None), Some(board), &call);
-        serde_json::from_str(&out.content).unwrap_or_default()
     }
 
     /// Stops halfway through its answer and waits there.

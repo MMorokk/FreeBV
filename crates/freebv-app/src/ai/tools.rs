@@ -3,7 +3,6 @@
 //! by queueing [`Action`]s, like any panel or plugin, and draw on the
 //! board only through the panel's own [`Marks`] overlay.
 
-use freebv_ai::help::COMMUNITY_NOTES;
 use freebv_ai::{ToolCall, ToolOutput, ToolSpec};
 use serde_json::{json, Value};
 
@@ -29,11 +28,11 @@ const MAX_NET_PINS: usize = 300;
 const MAX_FOUND: usize = 40;
 
 /// Tool definitions, in a fixed order (keeps the prompt cache warm).
-/// `community`: there are servers whose notes Claude may search.
-pub fn specs(community: bool) -> Vec<ToolSpec> {
+pub fn specs() -> Vec<ToolSpec> {
     freebv_ai::help::tools()
         .into_iter()
-        .filter(|t| community || t.name != COMMUNITY_NOTES)
+        // Needs a server's search, which the app can't ask yet.
+        .filter(|t| t.name != freebv_ai::help::COMMUNITY_NOTES)
         .collect()
 }
 
@@ -325,12 +324,6 @@ pub fn describe(call: &ToolCall) -> String {
             }
         }
         "clear_marks" => "Cleared the marks".into(),
-        COMMUNITY_NOTES => {
-            format!(
-                "Searched community notes for \u{201c}{}\u{201d}",
-                arg("text")
-            )
-        }
         "start_walkthrough" => format!("Started the walkthrough \u{201c}{}\u{201d}", arg("title")),
         other => format!("Used {other}"),
     }
@@ -519,10 +512,9 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_schema_and_a_description() {
-        for t in specs(true) {
+        for t in specs() {
             assert_eq!(t.input_schema["type"], "object");
             assert!(describe(&call(&t.name, json!({}))).len() > 3);
         }
-        assert_eq!(specs(false).len() + 1, specs(true).len());
     }
 }

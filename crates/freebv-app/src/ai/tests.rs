@@ -333,7 +333,12 @@ impl Provider for Streaming {
 }
 
 /// Draws one frame.
-fn frame(p: &mut AiHelp, scene: &Scene, raw: egui::RawInput, ctx: &egui::Context) {
+fn frame(
+    p: &mut AiHelp,
+    scene: &Scene,
+    raw: egui::RawInput,
+    ctx: &egui::Context,
+) -> egui::FullOutput {
     let sel = SelectionInfo::default();
     let mut acts = Vec::new();
     let mut out = ctx.run_ui(raw, |ui| {
@@ -345,6 +350,7 @@ fn frame(p: &mut AiHelp, scene: &Scene, raw: egui::RawInput, ctx: &egui::Context
         p.ui(ui, &mut cx);
     });
     out.textures_delta.clear();
+    out
 }
 
 /// Asks a question and waits until the first piece of the answer shows.
@@ -482,117 +488,104 @@ fn a_pasted_picture_is_attached() {
     assert_eq!(p.photos.len(), 1);
 }
 
-/// `servers.json` with one signed-in server that hangs up on every
-/// connection. A closed port would do on Linux, but Windows retries one for
-/// about two seconds.
-fn unreachable_server(name: &str) -> PathBuf {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("https://{}", l.local_addr().unwrap());
-    std::thread::spawn(move || l.incoming().for_each(drop));
-    let dir = std::env::temp_dir().join(format!("freebv-ai-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("servers.json");
-    let list = json!({"servers": [
-        {"address": address, "name": "Shop", "token": "made-up"},
-        {"address": "https://127.0.0.1:2", "name": "Signed out"}
-    ]});
-    std::fs::write(&path, list.to_string()).unwrap();
-    path
+/// A drawn panel of a fixed size with a running clock, to scroll and click.
+struct Screen {
+    ctx: egui::Context,
+    time: f64,
+    shapes: Vec<egui::epaint::ClippedShape>,
 }
 
-fn searching_answer() -> Value {
-    json!({"stop": "tool_use", "content": [
-        {"type": "tool_use", "id": "a", "name": "search_community_notes",
-         "input": {"text": "U7100 short"}},
-        {"type": "tool_use", "id": "b", "name": "get_part", "input": {"name": "U7100"}}
-    ]})
-}
+impl Screen {
+    const SIZE: egui::Vec2 = egui::vec2(420.0, 700.0);
 
-#[test]
-fn community_notes_are_searched_off_the_ui_thread() {
-    let mut p = on(scripted).with_servers(Some(unreachable_server("search")));
-    let s = scene();
-    let ctx = egui::Context::default();
-    let _guard = script(vec![
-        searching_answer(),
-        json!({"stop": "end_turn", "content": [{"type": "text", "text": "Nothing found."}]}),
-    ]);
-    p.input = "Is this a known fault?".into();
-    p.ask(&ctx);
-    assert_eq!(p.sources.len(), 1, "only servers the user is signed in to");
-    settle(&mut p, &s, &mut Vec::new());
-    let seen = SEEN.lock().unwrap();
-    assert!(seen[0].tools.iter().any(|t| t.name == COMMUNITY_NOTES));
-    let r = &seen[1].messages.last().unwrap()["content"];
-    // In the order Claude asked, though the search ends last.
-    assert_eq!(
-        (&r[0]["tool_use_id"], &r[1]["tool_use_id"]),
-        (&json!("a"), &json!("b"))
-    );
-    let found: Value = serde_json::from_str(r[0]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(found["servers_not_searched"][0]["server"], "Shop");
-    assert!(p.transcript.contains(&Entry::Tool(
-        "Searched community notes for \u{201c}U7100 short\u{201d}".into()
-    )));
-    drop(seen);
+    fn draw(&mut self, p: &mut AiHelp, s: &Scene, events: Vec<egui::Event>) {
+        self.time += 1.0 / 60.0;
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Self::SIZE)),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        self.shapes = frame(p, s, raw, &self.ctx).shapes;
+    }
 
-    // Turned off: the next chat doesn't have the tool.
-    p.new_chat();
-    p.config.community_notes = false;
-    p.input = "Again?".into();
-    p.ask(&ctx);
-    settle(&mut p, &s, &mut Vec::new());
-    let seen = SEEN.lock().unwrap();
-    assert!(!seen[2].tools.iter().any(|t| t.name == COMMUNITY_NOTES));
+    /// Where `text` can be seen, if it can.
+    fn find(&self, text: &str) -> Option<egui::Pos2> {
+        self.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                let at = t.visual_bounding_rect().center();
+                c.clip_rect.contains(at).then_some(at)
+            }
+            _ => None,
+        })
+    }
+
+    fn click(&mut self, p: &mut AiHelp, s: &Scene, at: egui::Pos2) {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        self.draw(p, s, vec![egui::Event::PointerMoved(at)]);
+        self.draw(p, s, vec![press(true)]);
+        self.draw(p, s, vec![press(false)]);
+    }
 }
 
 #[test]
-fn stopping_a_notes_search_leaves_a_chat_that_can_go_on() {
-    let mut p = on(scripted).with_servers(Some(unreachable_server("stop")));
-    p.pick_sources();
-    p.conv.ask("Known fault?");
-    let Step::Tools { calls, .. } = p.conv.apply(Response {
-        content: searching_answer()["content"].as_array().unwrap().clone(),
-        stop_reason: "tool_use".into(),
-        refusal_category: None,
-        model: "test".into(),
-        usage: Default::default(),
-    }) else {
-        panic!("no tools");
-    };
-    let (_tx, rx) = std::sync::mpsc::channel();
-    p.pending = Some(rx);
-    p.waiting = Some(community::Waiting {
-        outs: vec![
-            None,
-            Some(ToolOutput {
-                id: calls[1].id.clone(),
-                content: "{}".into(),
-                is_error: false,
-            }),
-        ],
-        ids: vec![calls[0].id.clone()],
-    });
-    p.stop();
-    assert!(p.waiting.is_none() && !p.busy());
-    let c = &p.conv.messages().last().unwrap()["content"];
-    assert_eq!(c[0]["tool_use_id"], "a");
-    assert_eq!(c[0]["is_error"], true);
-    assert_eq!(c[1]["tool_use_id"], "b");
-}
-
-#[test]
-fn photos_follow_the_servers_limit() {
+fn jump_to_latest_goes_to_the_newest_message_and_follows_it() {
     let mut p = on(scripted);
-    p.config.server = "https://example.org:8443".into();
-    let st = |n| freebv_client::api::ai::AiStatus {
-        max_photos: n,
-        ..Default::default()
+    let s = scene();
+    p.transcript.push(Entry::User("The oldest".into()));
+    for i in 0..60 {
+        p.transcript.push(Entry::User(format!("Question {i}")));
+    }
+    p.transcript.push(Entry::User("The newest".into()));
+    let mut scr = Screen {
+        ctx: egui::Context::default(),
+        time: 0.0,
+        shapes: Vec::new(),
     };
-    p.remote.status = Some((p.config.server.clone(), st(0)));
-    assert!(p.photo_room().1.contains("doesn't take photos"));
-    p.remote.status = Some((p.config.server.clone(), st(2)));
-    assert_eq!(p.photo_room().0, 2);
-    p.remote.status = Some((p.config.server.clone(), st(20)));
-    assert_eq!(p.photo_room().0, photos::MAX_PER_QUESTION);
+    for _ in 0..5 {
+        scr.draw(&mut p, &s, Vec::new());
+    }
+    assert!(scr.find("The newest").is_some(), "opens at the end");
+    assert!(scr.find("Jump to latest").is_none());
+
+    // Scroll up to the first message.
+    let middle = (Screen::SIZE / 2.0).to_pos2();
+    for _ in 0..60 {
+        let wheel = egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        };
+        scr.draw(&mut p, &s, vec![egui::Event::PointerMoved(middle), wheel]);
+    }
+    for _ in 0..60 {
+        scr.draw(&mut p, &s, Vec::new());
+    }
+    assert!(scr.find("The oldest").is_some());
+    assert!(scr.find("The newest").is_none());
+
+    let button = scr.find("Jump to latest").expect("a way back");
+    scr.click(&mut p, &s, button);
+    // An answer that grows while it jumps doesn't leave it short of the end.
+    p.transcript.push(Entry::User("Newer still".into()));
+    for _ in 0..5 {
+        scr.draw(&mut p, &s, Vec::new());
+    }
+    assert!(scr.find("The oldest").is_none(), "went to the top");
+    assert!(scr.find("Newer still").is_some());
+    assert!(scr.find("Jump to latest").is_none());
+
+    // And it keeps up with what comes after.
+    p.transcript.push(Entry::User("The very last".into()));
+    for _ in 0..5 {
+        scr.draw(&mut p, &s, Vec::new());
+    }
+    assert!(scr.find("The very last").is_some());
 }

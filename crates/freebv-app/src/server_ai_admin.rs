@@ -227,13 +227,6 @@ impl AiAdminTab {
                 );
                 small(
                     ui,
-                    "Photos per conversation (0: none)",
-                    &mut e.max_photos,
-                    0,
-                    freebv_client::api::ai::MAX_PHOTOS_LIMIT,
-                );
-                small(
-                    ui,
                     "Questions per member per minute",
                     &mut e.turns_per_minute,
                     1,
