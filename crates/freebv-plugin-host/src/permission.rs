@@ -40,6 +40,10 @@ pub enum Permission {
     SubmissionRead,
     /// Server plugins: the text of files being indexed.
     SearchRead,
+    /// Server plugins: set what an approved submission earns in AI credits.
+    AiReward,
+    /// Server plugins: AI conversations on their way to the AI service.
+    AiRead,
 }
 
 /// How much a permission could hurt if misused.
@@ -72,6 +76,8 @@ impl Permission {
             "upload.read" => UploadRead,
             "submission.read" => SubmissionRead,
             "search.read" => SearchRead,
+            "ai.reward" => AiReward,
+            "ai.read" => AiRead,
             _ => {
                 let host = s.strip_prefix("net:")?;
                 if !valid_host(host) {
@@ -104,21 +110,26 @@ impl Permission {
             UploadRead => "Check files people upload".into(),
             SubmissionRead => "Look at submissions waiting for review".into(),
             SearchRead => "Read files' text while they are indexed".into(),
+            AiReward => "Decide how many AI credits approved submissions earn".into(),
+            AiRead => "Read what members ask the server's AI, and refuse questions".into(),
         }
     }
 
     /// Only server plugins may hold it.
     pub fn server_only(&self) -> bool {
         use Permission::*;
-        matches!(self, ServerKv | UploadRead | SubmissionRead | SearchRead)
+        matches!(
+            self,
+            ServerKv | UploadRead | SubmissionRead | SearchRead | AiReward | AiRead
+        )
     }
 
     pub fn risk(&self) -> Risk {
         use Permission::*;
         match self {
-            Net(_) => Risk::High,
+            Net(_) | AiRead => Risk::High,
             NotesRead | NotesWrite | FileOpenPicker | ServerCall | UploadRead | SubmissionRead
-            | SearchRead => Risk::Medium,
+            | SearchRead | AiReward => Risk::Medium,
             _ => Risk::Low,
         }
     }
@@ -145,6 +156,8 @@ impl fmt::Display for Permission {
             UploadRead => "upload.read",
             SubmissionRead => "submission.read",
             SearchRead => "search.read",
+            AiReward => "ai.reward",
+            AiRead => "ai.read",
             Net(h) => return write!(f, "net:{h}"),
         };
         f.write_str(s)
@@ -226,6 +239,8 @@ mod tests {
             "upload.read",
             "submission.read",
             "search.read",
+            "ai.reward",
+            "ai.read",
             "net:api.example.com",
         ] {
             assert_eq!(Permission::parse(s).unwrap().to_string(), s);

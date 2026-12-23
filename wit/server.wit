@@ -72,7 +72,91 @@ interface server-plugin {
     index-terms: func(item: index-item) -> list<string>;
 }
 
+/// Hooks for the AI help a server shares with its members. Optional: build
+/// for the `server-ai-plugin` world to have them, and add their names to `hooks`.
+/// No hook ever sees the server's AI key.
+interface server-ai {
+    /// An approved submission about to earn AI credits (`ai.reward`, needs
+    /// the permission `ai.reward`).
+    record reward-request {
+        /// The submission's id.
+        submission: string,
+        /// What it is about, e.g. a device name.
+        name: string,
+        submitter: string,
+        /// It adds to a device that was already public.
+        existing-device: bool,
+        files: u32,
+        notes: u32,
+        /// Characters in all the notes together.
+        note-chars: u64,
+        reading-sets: u32,
+        /// Bytes of all the files together.
+        size: u64,
+        /// What it earns so far: by the admin's reward table, then by any
+        /// plugin asked before this one.
+        credits: u64,
+    }
+
+    record reward {
+        /// Credits to give instead. The server's monthly cap still applies.
+        credits: u64,
+        /// Why, shown to the submitter beside the credits.
+        reason: option<string>,
+    }
+
+    enum part-kind {
+        text,
+        /// The AI's reasoning, sent back with the conversation.
+        thinking,
+        /// The AI asked FreeBV to look something up: the tool's name, a
+        /// space and its input as JSON.
+        tool-call,
+        /// What FreeBV answered, from the open board.
+        tool-result,
+        /// A photo. Its `text` is empty: plugins never get the picture.
+        photo,
+    }
+
+    record part {
+        kind: part-kind,
+        text: string,
+    }
+
+    record message {
+        /// From the member and their app, not from the AI. The app sends
+        /// the whole conversation, so a changed app could make up the AI's
+        /// messages too.
+        from-user: bool,
+        parts: list<part>,
+    }
+
+    /// A question about to go to the AI (`ai.request.filter`, needs
+    /// `ai.read`). One question can take several requests: the app sends
+    /// the conversation again with each round of tool results.
+    record ai-request {
+        user: string,
+        /// Their role id.
+        role: string,
+        model: string,
+        /// Oldest first; the last message is the new one.
+        conversation: list<message>,
+    }
+
+    /// May run more than once for a submission, also when the approval
+    /// then fails.
+    decide-reward: func(r: reward-request) -> reward;
+    /// `err` refuses the request, with a reason shown to the member.
+    filter-request: func(r: ai-request) -> result<_, string>;
+}
+
 world server {
     import server-host;
     export server-plugin;
+}
+
+/// A server plugin with AI hooks.
+world server-ai-plugin {
+    include server;
+    export server-ai;
 }

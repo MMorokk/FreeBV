@@ -10,6 +10,10 @@ use wasmtime::{Store, StoreLimits, StoreLimitsBuilder};
 use crate::bindings::freebv::plugin::types::{self, Level};
 use crate::engine::{compile, engine, Limits};
 use crate::manifest::{Kind, Manifest};
+use crate::server_ai_bindings::exports::freebv::plugin::server_ai::{
+    AiRequest, Reward, RewardRequest,
+};
+use crate::server_ai_bindings::AiHooksPre;
 use crate::server_bindings::exports::freebv::plugin::server_plugin::{
     IndexItem, Review, Submission, Upload, Verdict,
 };
@@ -17,10 +21,17 @@ use crate::server_bindings::freebv::plugin::server_host;
 use crate::server_bindings::{Server, ServerPre};
 use crate::{Error, Grants, Permission};
 
+pub use crate::server_ai_bindings::exports::freebv::plugin::server_ai as ai;
 pub use crate::server_bindings::exports::freebv::plugin::server_plugin as wit;
 
 /// Hook names, as plugins list them.
-pub const HOOKS: &[&str] = &["upload.validate", "submission.review", "search.index"];
+pub const HOOKS: &[&str] = &[
+    "upload.validate",
+    "submission.review",
+    "search.index",
+    "ai.reward",
+    "ai.request.filter",
+];
 /// Bytes of an upload a validator sees.
 pub const UPLOAD_HEAD: usize = 1 << 20;
 
@@ -89,6 +100,8 @@ impl server_host::Host for State {
 pub struct ServerPlugin {
     id: String,
     pre: ServerPre<State>,
+    /// Set when it is built with the AI hooks.
+    ai: Option<AiHooksPre<State>>,
     grants: Grants,
     kv: Option<Arc<dyn Kv>>,
     hooks: Vec<String>,
@@ -125,10 +138,12 @@ impl ServerPlugin {
         let pre = l
             .instantiate_pre(c)
             .map_err(|e| Error::Load(format!("{e:#}")))?;
+        let ai = AiHooksPre::new(pre.clone()).ok();
         let pre = ServerPre::new(pre).map_err(|e| Error::Load(format!("{e:#}")))?;
         let mut p = ServerPlugin {
             id: manifest.id.clone(),
             pre,
+            ai,
             grants,
             kv,
             hooks: Vec::new(),
@@ -142,6 +157,14 @@ impl ServerPlugin {
             .into_iter()
             .filter(|h| HOOKS.contains(&h.as_str()))
             .collect();
+        // A check it promises but can't run must not go unnoticed.
+        if p.ai.is_none() {
+            if let Some(h) = p.hooks.iter().find(|h| h.starts_with("ai.")) {
+                return Err(Error::Load(format!(
+                    "it lists {h} but is not built for the server-ai-plugin world"
+                )));
+            }
+        }
         Ok(p)
     }
 
@@ -166,6 +189,18 @@ impl ServerPlugin {
         limits: Limits,
         f: impl FnOnce(&Server, &mut Store<State>) -> wasmtime::Result<R>,
     ) -> Result<Called<R>, Error> {
+        self.run_in(limits, |s| {
+            let i = self.pre.instantiate(&mut *s)?;
+            f(&i, s)
+        })
+    }
+
+    /// Runs `f` with a fresh store under `limits`.
+    fn run_in<R>(
+        &self,
+        limits: Limits,
+        f: impl FnOnce(&mut Store<State>) -> wasmtime::Result<R>,
+    ) -> Result<Called<R>, Error> {
         let state = State {
             grants: self.grants.clone(),
             limits: StoreLimitsBuilder::new()
@@ -184,11 +219,7 @@ impl ServerPlugin {
         store.epoch_deadline_trap();
         let _ = store.set_fuel(limits.fuel);
         store.set_epoch_deadline(limits.ticks());
-        let inst = self
-            .pre
-            .instantiate(&mut store)
-            .map_err(|e| Error::Fault(format!("{e:#}")))?;
-        let value = f(&inst, &mut store).map_err(|e| {
+        let value = f(&mut store).map_err(|e| {
             Error::Fault(match e.downcast_ref::<wasmtime::Trap>() {
                 Some(wasmtime::Trap::OutOfFuel) => "ran out of its instruction budget".to_owned(),
                 Some(wasmtime::Trap::Interrupt) => "took too long".to_owned(),
@@ -234,6 +265,33 @@ impl ServerPlugin {
         r.value.retain(|t| !t.is_empty() && t.len() <= 100);
         Ok(r)
     }
+
+    fn ai(&self, hook: &str) -> Result<&AiHooksPre<State>, Error> {
+        self.check(hook)?;
+        self.ai
+            .as_ref()
+            .ok_or_else(|| Error::Refused(format!("{} has no {hook}", self.id)))
+    }
+
+    /// What an approved submission earns. Any number can come back; the
+    /// server applies its own cap.
+    pub fn ai_reward(&self, r: &RewardRequest) -> Result<Called<Reward>, Error> {
+        let ai = self.ai("ai.reward")?;
+        self.run_in(Limits::SERVER, |s| {
+            let i = ai.instantiate(&mut *s)?;
+            i.freebv_plugin_server_ai().call_decide_reward(s, r)
+        })
+    }
+
+    /// Whether a request may go to the AI; the inner `Err` is the reason
+    /// it may not.
+    pub fn filter_ai_request(&self, r: &AiRequest) -> Result<Called<Result<(), String>>, Error> {
+        let ai = self.ai("ai.request.filter")?;
+        self.run_in(Limits::SERVER, |s| {
+            let i = ai.instantiate(&mut *s)?;
+            i.freebv_plugin_server_ai().call_filter_request(s, r)
+        })
+    }
 }
 
 /// The permission a hook needs.
@@ -241,6 +299,8 @@ pub fn hook_permission(hook: &str) -> Permission {
     match hook {
         "upload.validate" => Permission::UploadRead,
         "submission.review" => Permission::SubmissionRead,
+        "ai.reward" => Permission::AiReward,
+        "ai.request.filter" => Permission::AiRead,
         _ => Permission::SearchRead,
     }
 }
