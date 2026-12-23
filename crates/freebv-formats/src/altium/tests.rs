@@ -112,7 +112,7 @@ fn text(component: u16, designator: bool, comment: bool, index: u32, plain: &str
 /// A small board: U1 on top (its schematic calls it U9), J1 through the
 /// board, R1 on the bottom.
 pub fn sample() -> Vec<u8> {
-    let board = "|ORIGINX=0mil|LAYER1NEXT=3|LAYER3NEXT=32|LAYER32NEXT=0\
+    let board = "|ORIGINX=0mil|LAYER1NEXT=3|LAYER3NEXT=39|LAYER39NEXT=32|LAYER32NEXT=0\
         |KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1=1000mil|VY1=0mil\
         |KIND2=1|VX2=1000mil|VY2=400mil|CX2=900mil|CY2=400mil|R2=100mil|SA2=0|EA2=90\
         |KIND3=0|VX3=0mil|VY3=12.7mm";
@@ -120,7 +120,8 @@ pub fn sample() -> Vec<u8> {
         (LAYER_TOP, 0, NONE, NONE),
         (3, 1, NONE, NONE),
         (LAYER_BOTTOM, 1, NONE, NONE),
-        (LAYER_TOP, 0, 4, NONE), // part of a copper pour
+        (LAYER_TOP, NONE, 0, NONE), // line of a hatched pour
+        (39, 0, NONE, NONE),        // where a plane has no copper
         (LAYER_TOP_OVERLAY, NONE, NONE, 0),
         (57, NONE, NONE, NONE), // mechanical layer
     ]
@@ -142,7 +143,7 @@ pub fn sample() -> Vec<u8> {
     let mut arcs = vec![REC_ARC];
     block(&mut arcs, &arc);
     let mut vias = Vec::new();
-    for ends in [[1, 32], [1, 3], [3, 4]] {
+    for ends in [[1, 32], [1, 3], [39, 3], [1, 57]] {
         let mut via = head(LAYER_MULTI, 0, NONE, NONE);
         mils(&mut via, &[300.0, 100.0, 20.0, 10.0]);
         via.extend_from_slice(&ends);
@@ -170,6 +171,35 @@ pub fn sample() -> Vec<u8> {
     }
     let mut regions = vec![REC_REGION];
     block(&mut regions, &cutout);
+    let square = |a: f64, b: f64| [a, a, b, a, b, b, a, b];
+    for (layer, kind, net) in [
+        (3, 0, NONE),              // takes the net of its pour
+        (LAYER_BOTTOM, 0, 1),      // has its own
+        (LAYER_TOP, 1, 1),         // keeps pours away
+        (LAYER_TOP_OVERLAY, 0, 1), // artwork
+    ] {
+        let mut region = head(layer, net, 1, NONE);
+        region.push(0);
+        region.extend_from_slice(&1u16.to_le_bytes());
+        region.extend_from_slice(&[0; 2]);
+        block(
+            &mut region,
+            format!("|KIND={kind}|ISBOARDCUTOUT=FALSE\0").as_bytes(),
+        );
+        for path in [square(100.0, 300.0), square(150.0, 200.0)] {
+            region.extend_from_slice(&4u32.to_le_bytes());
+            for v in path {
+                region.extend_from_slice(&f64::to_le_bytes(v * UNITS));
+            }
+        }
+        regions.push(REC_REGION);
+        block(&mut regions, &region);
+    }
+    let mut fill = head(LAYER_TOP, 0, NONE, NONE);
+    mils(&mut fill, &[100.0, 100.0, 140.0, 120.0]);
+    fill.extend_from_slice(&90f64.to_le_bytes());
+    let mut fills = vec![REC_FILL];
+    block(&mut fills, &fill);
     storages(&[
         ("Board6", props(&[board])),
         (
@@ -212,6 +242,8 @@ pub fn sample() -> Vec<u8> {
         ("WideStrings6", wide),
         ("Texts6", texts.concat()),
         ("Regions6", regions),
+        ("Fills6", fills),
+        ("Polygons6", props(&["|LAYER=TOP|NET=1", "|LAYER=MID2|NET=0"])),
     ])
 }
 
@@ -277,18 +309,34 @@ fn reads_pad_shapes() {
 #[test]
 fn reads_copper_silkscreen_and_outline() {
     let b = parse(&sample()).unwrap();
-    let straight: Vec<_> = b.tracks[..3].iter().map(|t| t.layer).collect();
+    let straight: Vec<_> = b.tracks[..4].iter().map(|t| t.layer).collect();
     assert_eq!(
         straight,
-        [CopperLayer::Top, CopperLayer::Inner(1), CopperLayer::Bottom]
+        [
+            CopperLayer::Top,
+            CopperLayer::Inner(1),
+            CopperLayer::Bottom,
+            CopperLayer::Top
+        ]
     );
+    let name = |net: Option<freebv_core::NetId>| net.map(|n| b.net(n).name.as_str());
+    assert_eq!(name(b.tracks[3].net), Some("RST"), "the net of its pour");
     // The arc turns from straight down to the right.
-    let arc = &b.tracks[3..];
+    let arc = &b.tracks[4..];
     assert!(arc[0].start.distance(Point::new(300.0, 250.0)) < 1e-6);
     assert!(arc[arc.len() - 1].end.distance(Point::new(350.0, 300.0)) < 1e-6);
-    // Through, blind; the buried one is left out.
-    let sides: Vec<_> = b.vias[1..].iter().map(|v| v.side).collect();
-    assert_eq!(sides, [Side::Both, Side::Top]);
+    // Through, blind and buried; the last one is not on copper.
+    let vias: Vec<_> = b.vias[1..].iter().map(|v| (v.side, v.layers)).collect();
+    let inner = CopperLayer::Inner;
+    assert_eq!(
+        vias,
+        [
+            (Side::Both, None),
+            (Side::Top, Some((CopperLayer::Top, inner(1)))),
+            (Side::Both, Some((inner(1), inner(2)))),
+        ]
+    );
+    assert!(b.vias[3].is_buried());
     assert_eq!(
         (b.vias[1].radius, b.vias[1].drill),
         (Some(10.0), Some(10.0))
@@ -310,6 +358,29 @@ fn reads_copper_silkscreen_and_outline() {
         .collect();
     assert_eq!(texts, [("U1", Some(PartId(0))), ("REV A", None)]);
     assert_eq!(b.silkscreen.len(), 3);
+}
+
+#[test]
+fn reads_copper_areas() {
+    let b = parse(&sample()).unwrap();
+    let pours: Vec<_> = (b.pours.iter())
+        .map(|p| (p.layer, b.net(p.net.unwrap()).name.as_str(), p.holes.len()))
+        .collect();
+    assert_eq!(
+        pours,
+        [
+            (CopperLayer::Inner(1), "GND", 1),
+            (CopperLayer::Bottom, "RST", 1),
+            (CopperLayer::Top, "GND", 0),
+        ]
+    );
+    let p = Point::new;
+    assert_eq!(b.pours[0].outline[2], p(300.0, 300.0));
+    assert_eq!(b.pours[0].holes[0][0], p(150.0, 150.0));
+    // 40 x 20, turned upright.
+    let fill = freebv_core::Rect::from_points(b.pours[2].outline.iter().copied()).unwrap();
+    assert!(fill.min.distance(p(110.0, 90.0)) < 1e-6);
+    assert!(fill.max.distance(p(130.0, 130.0)) < 1e-6);
 }
 
 #[test]

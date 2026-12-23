@@ -498,6 +498,53 @@ fn allegro_boards_match_their_extracts() {
     }
 }
 
+/// Copper pours, their openings, and the area of copper in square mils. The
+/// areas were checked against KiCad (Altium) and against the `SHAPE` records
+/// of the extracts (Allegro), layer by layer and net by net.
+#[test]
+fn copper_pours() {
+    let area = |path: &[freebv_core::Point]| {
+        let next = path.iter().cycle().skip(1);
+        let twice: f64 = (path.iter().zip(next))
+            .map(|(a, b)| a.x * b.y - b.x * a.y)
+            .sum();
+        twice.abs() / 2.0
+    };
+    for (rel, format, pours, holes, copper) in [
+        (
+            "altium/mini_backplane.PcbDoc",
+            Format::Altium,
+            12,
+            4,
+            897_502.0,
+        ),
+        (
+            "external/CutiePi_V2_3.brd",
+            Format::AllegroBrd,
+            77,
+            1363,
+            68_198_354.0,
+        ),
+        (
+            "external/BeagleBone-AI.brd",
+            Format::AllegroBrd,
+            369,
+            8233,
+            37_936_647.0,
+        ),
+    ] {
+        let Some(b) = load(rel, format) else {
+            continue;
+        };
+        let open = b.pours.iter().map(|p| p.holes.len()).sum::<usize>();
+        assert_eq!((b.pours.len(), open), (pours, holes), "{rel}");
+        let have: f64 = (b.pours.iter())
+            .map(|p| area(&p.outline) - p.holes.iter().map(|h| area(h)).sum::<f64>())
+            .sum();
+        assert!((have / copper - 1.0).abs() < 1e-3, "{rel}: {have}");
+    }
+}
+
 /// In PADS files each routed connection names its two pins and starts and
 /// ends on them, which checks part placement, rotation and mirroring.
 #[test]

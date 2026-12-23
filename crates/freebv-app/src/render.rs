@@ -466,10 +466,13 @@ pub fn draw_board(
 
     // Copper tracks under the parts; the selected net's come later, lit.
     let lit = lit_nets(scene, settings, hl, pal);
+    let is_lit = |n: Option<NetId>| n.is_some() && lit.iter().any(|&(l, _)| Some(l) == n);
+    if layers.pours {
+        crate::pours::draw_board_pours(&painter, xf, scene, pal, visible, is_lit);
+    }
+    crate::pours::draw_lit_pours(&painter, xf, scene, &lit, pal.background, visible);
     if layers.tracks {
-        crate::tracks::draw_board_tracks(&painter, xf, scene, settings, pal, visible, |n| {
-            n.is_some() && lit.iter().any(|&(l, _)| Some(l) == n)
-        });
+        crate::tracks::draw_board_tracks(&painter, xf, scene, settings, pal, visible, is_lit);
     }
 
     // Each part's opacity, or None when hidden. Worked out once here, not
@@ -819,7 +822,7 @@ pub fn draw_board(
     text.flush(&painter);
 }
 
-/// Nets whose copper tracks are lit, with their colours: the selected net
+/// Nets whose copper tracks and pours are lit, with their colours: the selected net
 /// and the nets traced from it. Ground and not-connected nets are left
 /// out, as they are from net lines: they would light the whole board.
 fn lit_nets(
@@ -831,7 +834,8 @@ fn lit_nets(
     let Some(net) = hl.net.filter(|_| settings.trace.lit_tracks) else {
         return Vec::new();
     };
-    if scene.board.tracks.is_empty() || scene.ground[net.index()] || scene.nc[net.index()] {
+    let no_copper = scene.board.tracks.is_empty() && scene.board.pours.is_empty();
+    if no_copper || scene.ground[net.index()] || scene.nc[net.index()] {
         return Vec::new();
     }
     let line = net_line_color(scene, settings, pal, net);
@@ -1151,9 +1155,16 @@ fn draw_vias(
         let c = xf.to_screen(via.position);
         let r = xf.px(scene.via_radius[i]);
         let on_net = hl.net.is_some() && via.net == hl.net;
+        let buried = via.is_buried();
+        if buried && !on_net && !settings.layers.buried_vias() {
+            continue;
+        }
         let mut color = if on_net { pal.pin_selected } else { pal.via };
         if !on_net && hl.hover_net.is_some() && via.net == hl.hover_net {
             color = pal.part_highlight;
+        }
+        if buried {
+            color = crate::tracks::mix(pal.background, color, crate::tracks::INNER_ALPHA);
         }
         if r < 1.0 {
             // Too small to see as a ring. Still show vias on the picked net.

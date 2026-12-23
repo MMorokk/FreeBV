@@ -245,6 +245,8 @@ pub struct Scene {
     /// Board fill as triangles (board coordinates), from the closed
     /// outline paths.
     pub fill_triangles: Vec<[Point; 3]>,
+    /// Copper pours, cut into triangles when first drawn.
+    pub pours: Vec<crate::pours::PourGeom>,
     pub ground: Vec<bool>,
     /// Per net: its name says "not connected" (see `Net::is_nc`).
     pub nc: Vec<bool>,
@@ -419,6 +421,8 @@ impl Scene {
         let pins_top = board.pins.iter().filter(|p| p.side == Side::Top).count();
         let pins_bottom = board.pins.iter().filter(|p| p.side == Side::Bottom).count();
 
+        let pours = board.pours.iter().map(|_| Default::default()).collect();
+
         Scene {
             board,
             path,
@@ -433,6 +437,7 @@ impl Scene {
             silk_extra_text,
             parts,
             fill_triangles,
+            pours,
             ground,
             nc,
             kinds,
@@ -490,7 +495,8 @@ impl Scene {
     }
 
     /// The via under `p` on a side visible from `view`, nearest first.
-    pub fn via_at(&self, p: Point, view: Side, slack: f64) -> Option<usize> {
+    /// Buried vias only count when `buried` ones are shown.
+    pub fn via_at(&self, p: Point, view: Side, slack: f64, buried: bool) -> Option<usize> {
         let mut ids = Vec::new();
         self.vias_in(Rect { min: p, max: p }.expanded(slack), &mut ids);
         ids.into_iter()
@@ -498,7 +504,10 @@ impl Scene {
             .filter_map(|i| {
                 let v = &self.board.vias[i];
                 let d = v.position.distance(p);
-                (v.side.visible_from(view) && d <= self.via_radius[i] + slack).then_some((i, d))
+                (v.side.visible_from(view)
+                    && (buried || !v.is_buried())
+                    && d <= self.via_radius[i] + slack)
+                    .then_some((i, d))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
@@ -960,6 +969,12 @@ mod tests {
                 ..PinSpec::at(Point::new(100.0, 100.0))
             },
         );
+        let inner = freebv_core::CopperLayer::Inner;
+        b.add_via(ViaSpec {
+            position: Point::new(300.0, 0.0),
+            layers: Some((inner(1), inner(2))),
+            ..Default::default()
+        });
         let scene = Scene::new(b.finish(), PathBuf::from("t"), "GenCAD");
 
         // The equivalent radius is 5, but the pad reaches out to x = 40.
@@ -980,15 +995,21 @@ mod tests {
         assert!(scene.pads[1].is_none());
 
         assert_eq!(
-            scene.via_at(Point::new(203.0, 0.0), Side::Top, 0.0),
+            scene.via_at(Point::new(203.0, 0.0), Side::Top, 0.0, false),
             Some(0)
         );
         assert_eq!(
-            scene.via_at(Point::new(203.0, 0.0), Side::Bottom, 0.0),
+            scene.via_at(Point::new(203.0, 0.0), Side::Bottom, 0.0, false),
             Some(0)
         );
-        assert_eq!(scene.via_at(Point::new(260.0, 0.0), Side::Top, 0.0), None);
+        assert_eq!(
+            scene.via_at(Point::new(260.0, 0.0), Side::Top, 0.0, false),
+            None
+        );
         assert!(scene.via_radius[0] > 5.0);
+        // The buried via only takes clicks when it is shown.
+        let buried = |shown| scene.via_at(Point::new(300.0, 0.0), Side::Top, 0.0, shown);
+        assert_eq!((buried(false), buried(true)), (None, Some(1)));
     }
 
     #[test]

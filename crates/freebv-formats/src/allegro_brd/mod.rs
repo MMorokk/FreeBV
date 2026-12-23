@@ -14,7 +14,8 @@
 //! [`board`] turns the blocks into a board. Coordinates are whole numbers
 //! of a unit named in the header, with +Y up; angles are thousandths of a
 //! degree, counter-clockwise. Pads are placed relative to their part;
-//! everything else is absolute. Copper pours are skipped.
+//! everything else is absolute. Copper pours are read as poured
+//! (the shapes on their net), not as drawn (class BOUNDARY).
 
 mod board;
 mod file;

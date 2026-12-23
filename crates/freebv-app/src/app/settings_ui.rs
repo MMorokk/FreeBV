@@ -284,7 +284,7 @@ fn navigation_tab(ui: &mut egui::Ui, s: &mut Settings) {
     );
     ui.checkbox(
         &mut t.lit_tracks,
-        "Light up the net's copper tracks on every layer (files with tracks)",
+        "Light up the net's copper tracks and pours on every layer (files that have them)",
     );
     ui.checkbox(
         &mut t.kind_colors,

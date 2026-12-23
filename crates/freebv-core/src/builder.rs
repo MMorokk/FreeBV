@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
+use crate::copper::closed_path;
 use crate::{
-    Board, Mount, Nail, Net, NetId, PadShape, Part, PartId, Path, Pin, PinId, Point, Rect, Side,
-    Silk, Via,
+    Board, CopperLayer, Mount, Nail, Net, NetId, PadShape, Part, PartId, Path, Pin, PinId, Point,
+    Rect, Side, Silk, Via,
 };
 
 /// Margin around the pins used for a generated outline, in mils.
@@ -57,8 +58,10 @@ pub struct PinSpec {
 #[derive(Debug, Clone, Default)]
 pub struct ViaSpec {
     pub position: Point,
-    /// Defaults to `Both` (a through via).
+    /// Defaults to `Both` (a through via), or to what `layers` say.
     pub side: Option<Side>,
+    /// First and last copper layer, when it is not a through via.
+    pub layers: Option<(CopperLayer, CopperLayer)>,
     /// Net name; "no connection" names leave the via unconnected.
     pub net: Option<String>,
     pub radius: Option<f64>,
@@ -124,6 +127,7 @@ impl BoardBuilder {
             nails: Vec::new(),
             vias: Vec::new(),
             tracks: Vec::new(),
+            pours: Vec::new(),
         });
         self.net_index.insert(name.to_owned(), id);
         Some(id)
@@ -203,9 +207,17 @@ impl BoardBuilder {
         if let Some(net) = net {
             self.board.nets[net.index()].vias.push(idx);
         }
+        let through = Some((CopperLayer::Top, CopperLayer::Bottom));
+        let layers = spec.layers.filter(|_| spec.layers != through);
+        let side = match layers {
+            Some((CopperLayer::Top, _)) => Side::Top,
+            Some((_, CopperLayer::Bottom)) => Side::Bottom,
+            _ => Side::Both,
+        };
         self.board.vias.push(Via {
             position: spec.position,
-            side: spec.side.unwrap_or(Side::Both),
+            side: spec.side.unwrap_or(side),
+            layers,
             net,
             radius: spec.radius,
             drill: spec.drill,
@@ -228,6 +240,25 @@ impl BoardBuilder {
             start: spec.start,
             end: spec.end,
             width: spec.width,
+            layer: spec.layer,
+            net,
+        });
+    }
+
+    /// Adds an area of copper. Areas and holes of fewer than three points,
+    /// or with a non-finite one, are dropped.
+    pub fn add_pour(&mut self, spec: crate::PourSpec) {
+        let Some(outline) = closed_path(spec.outline) else {
+            return;
+        };
+        let idx = self.board.pours.len();
+        let net = spec.net.as_deref().and_then(|n| self.net(n));
+        if let Some(net) = net {
+            self.board.nets[net.index()].pours.push(idx);
+        }
+        self.board.pours.push(crate::Pour {
+            outline,
+            holes: spec.holes.into_iter().filter_map(closed_path).collect(),
             layer: spec.layer,
             net,
         });
@@ -320,6 +351,34 @@ mod tests {
             net: Some("NC".into()),
             ..Default::default()
         });
+        for (a, b2) in [
+            (CopperLayer::Top, CopperLayer::Bottom),
+            (CopperLayer::Top, CopperLayer::Inner(1)),
+            (CopperLayer::Inner(1), CopperLayer::Bottom),
+            (CopperLayer::Inner(1), CopperLayer::Inner(2)),
+        ] {
+            b.add_via(ViaSpec {
+                position: Point::new(160.0, 60.0),
+                layers: Some((a, b2)),
+                ..Default::default()
+            });
+        }
+        let square = [
+            (0.0, 0.0),
+            (90.0, 0.0),
+            (90.0, 90.0),
+            (0.0, 90.0),
+            (0.0, 0.0),
+        ]
+        .map(|(x, y)| Point::new(x, y));
+        for outline in [square.to_vec(), square[..2].to_vec()] {
+            b.add_pour(crate::PourSpec {
+                outline,
+                holes: vec![square[..3].to_vec(), square[..1].to_vec()],
+                layer: CopperLayer::Top,
+                net: Some("GND".into()),
+            });
+        }
         b.add_pin(
             r1,
             PinSpec {
@@ -346,6 +405,18 @@ mod tests {
         assert_eq!(board.net(vcc).vias, vec![0]);
         assert_eq!(board.vias[0].side, Side::Both);
         assert_eq!(board.vias[1].net, None);
+        let vias: Vec<_> = (board.vias[2..].iter())
+            .map(|v| (v.side, v.layers.is_some(), v.is_buried()))
+            .collect();
+        assert_eq!(
+            vias,
+            [
+                (Side::Both, false, false),
+                (Side::Top, true, false),
+                (Side::Bottom, true, false),
+                (Side::Both, true, true),
+            ]
+        );
         assert!(board.silkscreen.is_empty(), "one-point path is dropped");
         let r1 = board.find_part("R1").unwrap();
         let p3 = board.find_pin(r1, "3").unwrap();
@@ -353,6 +424,9 @@ mod tests {
         let gnd = board.find_net("GND").unwrap();
         assert!(board.net(gnd).is_ground());
         assert_eq!(board.net(gnd).nails, vec![0]);
+        assert_eq!(board.net(gnd).pours, vec![0], "a line is no pour");
+        let pour = &board.pours[0];
+        assert_eq!((pour.outline.len(), pour.holes.len()), (4, 1));
 
         let j1 = board.find_part("J1").unwrap();
         let a1 = board.find_pin(j1, "A1").unwrap();

@@ -275,6 +275,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                     let drill = item.nums("drill");
                     b.add_via(ViaSpec {
                         position: at,
+                        layers: None,
                         side: None,
                         net: net_name(item, &nets),
                         radius: size.first().map(|s| s * MM / 2.0),

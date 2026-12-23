@@ -270,7 +270,7 @@ impl FreeBv {
                         }
                         ui.checkbox(&mut t.dashed, "Dashed");
                         ui.checkbox(&mut t.dim_others, "Fade other pads");
-                        ui.checkbox(&mut t.lit_tracks, "Light up tracks");
+                        ui.checkbox(&mut t.lit_tracks, "Light up copper");
                         ui.checkbox(&mut t.kind_colors, "Colour by net kind")
                             .on_hover_text("Power rails amber, clocks violet, resets peach (guessed from net names)");
                     });
@@ -692,7 +692,10 @@ pub(super) fn layers_menu(ui: &mut egui::Ui, l: &mut crate::settings::Layers) {
             ui.add_enabled(
                 l.tracks,
                 egui::Checkbox::new(&mut l.inner_tracks, "Inner layer tracks"),
-            );
+            )
+            .on_hover_text("Also shows buried vias");
+            ui.checkbox(&mut l.pours, "Copper pours")
+                .on_hover_text("Filled copper of the side in view, when the file has it");
             ui.checkbox(&mut l.test_points, "Test points");
             ui.add_space(4.0);
             heading(ui, "Parts");

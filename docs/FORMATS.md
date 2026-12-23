@@ -20,9 +20,9 @@ program made it (but don't attach files you are not allowed to share).
 | PADS PowerPCB / Layout ASCII | `.asc` | pad shapes, vias, part outlines, board outline |
 | HyperLynx BoardSim | `.hyp` | pad shapes, vias, outline; lists only connected pins |
 | IPC-2581 (B and C), plain or zipped | `.xml`, `.cvg`, `.zip` | pad shapes, vias, silkscreen, outline |
-| Allegro board (saved by Allegro 16.0 and later) | `.brd` | pad shapes, copper tracks, vias, part values, silkscreen, outline; copper pours are not drawn; checked on boards from 16.6 to 19, so please report others that do not open; for older files, open and save them again in Allegro 16 or later |
+| Allegro board (saved by Allegro 16.0 and later) | `.brd` | pad shapes, copper tracks and pours, vias (blind and buried too), part values, silkscreen, outline; checked on boards from 16.6 to 19, so please report others that do not open; for older files, open and save them again in Allegro 16 or later |
 | Allegro ASCII extract (including Fabmaster style) | `.alg`, `.txt` | pad shapes, vias, silkscreen, outline |
-| Altium Designer board (Altium Designer 6 and later) | `.PcbDoc` | pad shapes, copper tracks, vias, silkscreen, outline with cutouts; copper pours are not drawn |
+| Altium Designer board (Altium Designer 6 and later) | `.PcbDoc` | pad shapes, copper tracks and pours, vias, silkscreen, outline with cutouts; internal plane layers are not drawn, because the file only says where they have no copper |
 | EasyEDA Pro project | `.epro` | pad shapes, vias, silkscreen, outline; first board of the project |
 | XZZ PCB | `.pcb` | needs a key you supply, see the [user guide](USER_GUIDE.md#opening-files); pad shapes, vias, test pads, copper tracks, silkscreen, outline, diode readings and extra part values from the plain-text tail (`=342=U1(A29)` lines and its JSON section; readings that match no part or pin are skipped); the file draws both board sides next to each other: FreeBV folds them into top and bottom when outlines, vias or pin order show how they fit, and otherwise shows them as drawn; folding is written from public notes and tested only on made-up files so far |
 | Teboview (Tebo-ICT view) | `.tvw` | pad shapes, copper tracks on every layer, vias, routed outline, part values; written from public notes and tested only on made-up files so far, so please report files that do not open |

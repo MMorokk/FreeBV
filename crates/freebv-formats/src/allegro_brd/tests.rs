@@ -139,14 +139,16 @@ impl Writer {
         );
     }
 
-    /// A pad stack with the same figure on each of `layers`.
-    fn stack(&mut self, key: u32, layers: u32, hole: i32, figure: [i32; 7]) {
+    /// A pad stack with the same figure on each of its layers: the first
+    /// one, and how many.
+    fn stack(&mut self, key: u32, span: [u8; 2], hole: i32, figure: [i32; 7]) {
+        let layers = u32::from(span[1]);
         let [kind, w, h, corner, x, y, shape] = figure;
         let holes = [mil(hole)];
         let plated = hole > 0;
         self.block(
             0x1c,
-            [0, 1, 0],
+            [0, 1, span[0]],
             &[
                 All(&[key, 0, 0]),
                 Until(172, &holes),
@@ -248,6 +250,34 @@ impl Writer {
                 All(&[0]),
                 Until(172, &[0]),
                 All(&[refdes, 0, 0, 0, 0]),
+            ],
+        );
+    }
+
+    fn shape(&mut self, key: u32, next: u32, layer: [u8; 2], hole: u32, line: u32) {
+        self.block(
+            0x28,
+            [0, layer[0], layer[1]],
+            &[
+                All(&[key, next, 0, 0]),
+                From(172, &[0, 0]),
+                All(&[0, 0, hole, line, 0]),
+                Until(172, &[0]),
+                All(&[0, 0]),
+                From(172, &[0]),
+                All(&Z[..4]),
+            ],
+        );
+    }
+
+    fn hole(&mut self, key: u32, next: u32, shape: u32, line: u32) {
+        self.block(
+            0x34,
+            [0; 3],
+            &[
+                All(&[key, next, shape]),
+                From(172, &[0]),
+                All(&[0, line, 0, 0]),
             ],
         );
     }
@@ -402,26 +432,28 @@ pub fn sample(ver: u16, magic: u32) -> Vec<u8> {
     w.track(0x223, 0x224, [6, 3], 0x233);
     w.line(0x233, 0, 6, [0, 60], [10, 60]);
     // Not copper: a void in a plane.
-    w.track(0x224, 0x211, [0x14, 0], 0x233);
+    w.track(0x224, 0x225, [0x14, 0], 0x233);
+    // A pour with two openings, as poured and as drawn.
+    w.shape(0x225, 0x226, [6, 1], 0x240, 0x234);
+    w.shape(0x226, 0x227, [0x15, 1], 0, 0x234);
+    w.line(0x234, 0x235, 0, [0, 0], [90, 0]);
+    w.line(0x235, 0x236, 0, [90, 0], [0, 90]);
+    w.line(0x236, 0x225, 0, [0, 90], [0, 0]);
+    w.hole(0x240, 0x241, 0x225, 0x242);
+    w.arc(0x242, false, [30, 20], [30, 20], [20.0, 20.0]);
+    w.hole(0x241, 0, 0x225, 0x243);
+    w.line(0x243, 0x244, 0, [40, 10], [50, 10]);
+    w.line(0x244, 0x245, 0, [50, 10], [40, 20]);
+    w.line(0x245, 0x241, 0, [40, 20], [40, 10]);
+    w.via(0x227, 0x211, [160, -50], 0x304);
 
     // Pads: rounded rectangle off its pin, hole, blind via, drawn shape.
-    w.stack(0x300, 1, 0, [0x1b, 40, 20, 5, 10, 0, 0]);
-    w.stack(0x301, 4, 30, [2, 60, 60, 0, 0, 0, 0]);
-    w.stack(0x302, 2, 8, [2, 16, 16, 0, 0, 0, 0]);
-    w.stack(0x303, 1, 0, [0x16, 1, 1, 0, 0, 0, 0x310]);
-    w.block(
-        0x28,
-        [0; 3],
-        &[
-            All(&[0x310, 0, 0, 0]),
-            From(172, &[0, 0]),
-            All(&[0, 0, 0, 0x311, 0]),
-            Until(172, &[0]),
-            All(&[0, 0]),
-            From(172, &[0]),
-            All(&Z[..4]),
-        ],
-    );
+    w.stack(0x300, [0, 1], 0, [0x1b, 40, 20, 5, 10, 0, 0]);
+    w.stack(0x301, [0, 4], 30, [2, 60, 60, 0, 0, 0, 0]);
+    w.stack(0x302, [0, 2], 8, [2, 16, 16, 0, 0, 0, 0]);
+    w.stack(0x303, [0, 1], 0, [0x16, 1, 1, 0, 0, 0, 0x310]);
+    w.stack(0x304, [1, 2], 8, [2, 16, 16, 0, 0, 0, 0]);
+    w.shape(0x310, 0, [0; 2], 0, 0x311);
     w.line(0x311, 0x312, 0, [0, 0], [30, 0]);
     w.line(0x312, 0x313, 0, [30, 0], [0, 10]);
     w.line(0x313, 0x310, 0, [0, 10], [0, 0]);
@@ -606,8 +638,20 @@ fn check(b: &Board, ver: u16) {
         .fold(f64::MAX, f64::min);
     assert!(near < 5.0, "{ver}: {near}");
     let via = &b.vias[0];
-    assert_eq!((b.vias.len(), via.side), (1, Side::Top), "blind");
+    let inner = CopperLayer::Inner;
+    assert_eq!(via.side, Side::Top, "blind");
+    assert_eq!(via.layers, Some((CopperLayer::Top, inner(1))));
+    assert_eq!(b.vias.len(), 2);
+    assert_eq!(b.vias[1].layers, Some((inner(1), inner(2))), "buried");
     assert_eq!((via.radius, via.drill), (Some(8.0), Some(8.0)));
+
+    assert_eq!(b.pours.len(), 1, "{ver}: only what was poured");
+    let pour = &b.pours[0];
+    assert_eq!((pour.layer, pour.net), (inner(1), b.find_net("SDA")));
+    assert_eq!((pour.outline.len(), pour.holes.len()), (3, 2));
+    let from_centre = |p: &Point| (p.distance(Point::new(20.0, 20.0)) - 10.0).abs();
+    assert!(pour.holes[0].len() > 8 && pour.holes[0].iter().all(|p| from_centre(p) < 1e-6));
+    assert_eq!(pour.holes[1].len(), 3);
 
     assert!(!b.outline_is_generated);
     assert_eq!(b.outline.len(), 2, "edge and slot");

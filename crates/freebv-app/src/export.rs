@@ -102,7 +102,7 @@ pub fn svg(scene: &Scene, side: Side) -> String {
         }
     }
     for (i, via) in board.vias.iter().enumerate() {
-        if via.side.visible_from(side) {
+        if via.side.visible_from(side) && !via.is_buried() {
             let _ = writeln!(
                 out,
                 r##"<circle cx="{:.2}" cy="{:.2}" r="{:.2}" fill="#a08c46"/>"##,

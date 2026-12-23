@@ -646,6 +646,15 @@ default), **Everything** and **Minimal**. When your choice matches none of
 them, **Custom** is ticked. The **View** menu shows or hides the Inspector
 (`Ctrl+Alt+I`), the minimap, the pin colour legend and the toolbar labels.
 
+![A selected power rail with its copper pours lit on every layer](screenshots/guide-copper-pours.png)
+
+Some files also hold the copper itself. **Copper tracks** and **Copper
+pours** (filled areas) show it for the side you are looking at, and **Inner
+layer tracks** adds what runs inside the board, with the buried vias that
+never reach a surface. When you select a net, its tracks and pours light up
+on every layer, even with these turned off. Pours are read from Altium and
+Allegro boards.
+
 ## Themes and colours
 
 ![Themes](screenshots/guide-themes.png)

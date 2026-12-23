@@ -623,6 +623,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
         let (drill, size) = vias.get(&name).copied().unwrap_or_default();
         b.add_via(ViaSpec {
             position: p,
+            layers: None,
             side: None,
             net: Some(net),
             radius: (size > 0.0).then_some(size / 2.0),

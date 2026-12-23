@@ -639,6 +639,7 @@ pub fn parse(bytes: &[u8]) -> Result<Board, Error> {
                 t.get(1).cloned().unwrap_or_default(),
                 ViaSpec {
                     position: pt(2)?,
+                    layers: None,
                     side: Some(match t.get(4).map(|s| s.to_ascii_uppercase()).as_deref() {
                         Some("TOP") => Side::Top,
                         Some("BOTTOM") => Side::Bottom,

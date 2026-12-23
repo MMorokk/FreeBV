@@ -236,6 +236,14 @@ pub(super) fn item_details(ui: &mut egui::Ui, scene: &Scene, item: Item) {
                     .map(|id| b.net(id).name.as_str())
                     .unwrap_or("not connected")
             ));
+            if let Some((from, to)) = v.layers {
+                let name = |l: freebv_core::CopperLayer| match l {
+                    freebv_core::CopperLayer::Top => "top".to_owned(),
+                    freebv_core::CopperLayer::Bottom => "bottom".to_owned(),
+                    freebv_core::CopperLayer::Inner(n) => format!("inner {n}"),
+                };
+                ui.label(format!("Layers: {} to {}", name(from), name(to)));
+            }
             if let Some(d) = v.drill {
                 ui.label(format!("Drill: {:.1} mil ({:.2} mm)", d, d * 0.0254));
             }

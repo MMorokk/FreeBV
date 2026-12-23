@@ -1456,6 +1456,69 @@ fn track_shots() {
     }
 }
 
+/// Copper pours: the whole board, zoomed in, a power rail lit, and the
+/// inner tracks with the buried vias. Prints how long drawing takes, first
+/// with the pours still to be cut into triangles and then again. Boards
+/// come from `FREEBV_SHOT_BOARDS` (paths split by `:`) when it is set.
+///
+/// ```text
+/// FREEBV_SHOT_DIR=/tmp/shots cargo test -p freebv-app --release pour_shots -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn pour_shots() {
+    let Some(dir) = std::env::var_os("FREEBV_SHOT_DIR").map(PathBuf::from) else {
+        eprintln!("set FREEBV_SHOT_DIR");
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    let boards = match std::env::var_os("FREEBV_SHOT_BOARDS") {
+        Some(list) => std::env::split_paths(&list).collect(),
+        None => vec![
+            fixture("altium/mini_backplane.PcbDoc"),
+            fixture("external/CutiePi_V2_3.brd"),
+            fixture("external/BeagleBone-AI.brd"),
+        ],
+    };
+    let mut s = Shooter::new(dir);
+    for path in boards {
+        if !path.exists() {
+            eprintln!("skip {}", path.display());
+            continue;
+        }
+        let tag = path.file_stem().unwrap().to_string_lossy().into_owned();
+        for look in ["fit", "zoom", "rail", "inner"] {
+            let mut app = new_app();
+            app.settings.layers.pours = look != "rail";
+            app.settings.layers.tracks = true;
+            app.settings.layers.inner_tracks = look == "inner";
+            app.settings.layers.part_fill = false;
+            app.open(path.clone());
+            s.wait_loaded(&mut app);
+            let sc = app.scene.as_ref().unwrap();
+            if look == "rail" {
+                let b = &sc.board;
+                let rail = (0..b.nets.len())
+                    .map(|n| freebv_core::NetId(n as u32))
+                    .filter(|n| !sc.ground[n.index()] && !sc.nc[n.index()])
+                    .max_by_key(|&n| b.net(n).pours.len());
+                app.actions.extend(rail.map(Action::SelectNet));
+            }
+            if look == "zoom" || look == "inner" {
+                app.cam.center = sc.bounds.center();
+                app.cam.scale *= 6.0;
+            }
+            for run in ["first", "again"] {
+                let start = std::time::Instant::now();
+                s.idle(&mut app, 1);
+                eprintln!("{tag} {look} {run}: {:.1?}", start.elapsed());
+            }
+            s.idle(&mut app, 3);
+            s.shoot(&mut app, &format!("pours-{tag}-{look}"));
+        }
+    }
+}
+
 /// A made-up XZZ file with two halves: folded from the top, flipped, and in
 /// the butterfly view.
 ///

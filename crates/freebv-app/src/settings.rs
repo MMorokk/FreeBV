@@ -262,6 +262,8 @@ pub struct Layers {
     pub tracks: bool,
     /// Tracks on inner layers too, fainter.
     pub inner_tracks: bool,
+    /// Copper pours of the side being viewed, when the file has them.
+    pub pours: bool,
     pub silkscreen: bool,
     /// Silkscreen texts other than reference designators (values).
     pub silk_values: bool,
@@ -304,6 +306,7 @@ impl Layers {
             vias: on,
             tracks: on,
             inner_tracks: on,
+            pours: on,
             silkscreen: on,
             silk_values: on,
             grid: on,
@@ -317,6 +320,13 @@ impl Layers {
             diode_values: on,
             legend: on,
         }
+    }
+}
+
+impl Layers {
+    /// Buried vias show with the inner tracks they join.
+    pub fn buried_vias(&self) -> bool {
+        self.tracks && self.inner_tracks
     }
 }
 
@@ -342,6 +352,7 @@ impl Default for Layers {
             vias: true,
             tracks: false,
             inner_tracks: false,
+            pours: false,
             silkscreen: true,
             silk_values: false,
             grid: false,
