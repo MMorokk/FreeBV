@@ -135,6 +135,7 @@ mod tests {
         b.vias.push(freebv_core::Via {
             position: Point::new(f64::NAN, 0.0),
             side: freebv_core::Side::Both,
+            layers: None,
             net: None,
             radius: None,
             drill: None,
