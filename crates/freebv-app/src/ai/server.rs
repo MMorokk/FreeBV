@@ -213,6 +213,20 @@ impl Remote {
     }
 }
 
+/// Tells a member which server plugins read what they ask.
+pub fn readers_notice(plugins: &[String]) -> Option<String> {
+    let names = plugins.join(", ");
+    match plugins.len() {
+        0 => None,
+        1 => Some(format!(
+            "This server's {names} plugin reads your questions and can refuse them."
+        )),
+        _ => Some(format!(
+            "This server's {names} plugins read your questions and can refuse them."
+        )),
+    }
+}
+
 /// "1,234" style credit counts.
 pub fn credits(n: i64) -> String {
     let s = n.unsigned_abs().to_string();

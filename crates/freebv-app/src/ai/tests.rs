@@ -781,3 +781,17 @@ fn sending_results_keeps_a_question_being_typed() {
     // Let the answer arrive before the next test takes the script.
     settle(&mut p, &s, &mut Vec::new());
 }
+
+#[test]
+fn members_are_told_which_plugins_read_along() {
+    let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert_eq!(server::readers_notice(&[]), None);
+    assert_eq!(
+        server::readers_notice(&names(&["AI rules"])).unwrap(),
+        "This server's AI rules plugin reads your questions and can refuse them."
+    );
+    assert_eq!(
+        server::readers_notice(&names(&["AI rules", "Word filter"])).unwrap(),
+        "This server's AI rules, Word filter plugins read your questions and can refuse them."
+    );
+}
